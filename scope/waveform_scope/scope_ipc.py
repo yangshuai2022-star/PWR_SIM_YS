@@ -1,0 +1,154 @@
+"""Single-instance local IPC and auto-open/reload helpers for Waveform Scope."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from typing import Iterable
+
+from PySide6 import QtCore, QtNetwork
+
+DEFAULT_IPC_NAME = "simys-scope"
+
+
+def resolve_ipc_name(server_name: str | None = None) -> str:
+    return server_name or os.environ.get("SIMYS_SCOPE_IPC") or DEFAULT_IPC_NAME
+
+
+class ScopeIpcServer(QtCore.QObject):
+    """Receives file open/reload requests from external simulations via QLocalServer."""
+
+    open_requested = QtCore.Signal(str)
+
+    def __init__(self, server_name: str | None = None, parent: QtCore.QObject | None = None):
+        super().__init__(parent)
+        self.server_name = resolve_ipc_name(server_name)
+        self.server = QtNetwork.QLocalServer(self)
+        self.server.newConnection.connect(self._on_new_connection)
+        self.listening = False
+
+    def start(self) -> bool:
+        probe = QtNetwork.QLocalSocket()
+        probe.connectToServer(self.server_name)
+        if probe.waitForConnected(120):
+            probe.abort()
+            return False
+        QtNetwork.QLocalServer.removeServer(self.server_name)
+        self.listening = self.server.listen(self.server_name)
+        return self.listening
+
+    def close(self) -> None:
+        if self.server.isListening():
+            self.server.close()
+        if self.listening:
+            QtNetwork.QLocalServer.removeServer(self.server_name)
+            self.listening = False
+
+    @QtCore.Slot()
+    def _on_new_connection(self) -> None:
+        while self.server.hasPendingConnections():
+            sock = self.server.nextPendingConnection()
+            if sock is None:
+                continue
+            if not sock.waitForReadyRead(250) and not sock.bytesAvailable():
+                sock.abort()
+                sock.deleteLater()
+                continue
+            raw = bytes(sock.readAll()).decode("utf-8", errors="replace")
+            ok = False
+            for line in raw.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(msg, dict) and msg.get("action") == "open" and isinstance(msg.get("path"), str):
+                    self.open_requested.emit(msg["path"])
+                    ok = True
+            sock.write(b"OK\n" if ok else b"ERR\n")
+            sock.flush()
+            if sock.bytesToWrite() > 0 and sock.state() == QtNetwork.QLocalSocket.LocalSocketState.ConnectedState:
+                sock.waitForBytesWritten(200)
+            sock.disconnectFromServer()
+            sock.deleteLater()
+
+
+def notify_running_scope(
+    paths: Iterable[str | Path],
+    *,
+    server_name: str | None = None,
+    timeout_ms: int = 400,
+) -> bool:
+    """Send open/reload request(s) to an active Scope instance. Returns True if acknowledged."""
+    name = resolve_ipc_name(server_name)
+    resolved = [str(Path(p).expanduser().resolve()) for p in paths if str(p).strip()]
+    if not resolved:
+        return False
+
+    sock = QtNetwork.QLocalSocket()
+    sock.connectToServer(name)
+    if not sock.waitForConnected(timeout_ms):
+        return False
+
+    payload = "".join(
+        json.dumps({"action": "open", "path": p}) + "\n"
+        for p in resolved
+    ).encode("utf-8")
+    sock.write(payload)
+    sock.flush()
+    if sock.bytesToWrite() > 0 and not sock.waitForBytesWritten(timeout_ms):
+        sock.abort()
+        return False
+    if sock.bytesAvailable() == 0:
+        sock.waitForReadyRead(timeout_ms)
+    reply = bytes(sock.readAll()).decode("utf-8", errors="replace")
+    sock.disconnectFromServer()
+    return "OK" in reply
+
+
+def open_or_reload_scope(
+    wfs_path: str | Path,
+    *,
+    repo_root: str | Path | None = None,
+    python_exe: str | None = None,
+    server_name: str | None = None,
+) -> str:
+    """Reload an open Scope if running, otherwise launch Scope detached in the background."""
+    target = Path(wfs_path).expanduser().resolve()
+    if notify_running_scope([target], server_name=server_name):
+        return "reloaded"
+
+    if os.environ.get("QT_QPA_PLATFORM") == "offscreen" or os.environ.get("SIMYS_NO_AUTO_SCOPE") == "1":
+        return "skipped"
+
+    root = Path(repo_root).resolve() if repo_root else Path(__file__).resolve().parents[2]
+    py = python_exe or sys.executable
+    env = os.environ.copy()
+    py_paths = [str(root), str(root / "scope")]
+    if existing := env.get("PYTHONPATH"):
+        py_paths.append(existing)
+    env["PYTHONPATH"] = os.pathsep.join(py_paths)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if server_name:
+        env["SIMYS_SCOPE_IPC"] = server_name
+
+    launcher_module = (
+        "scope.adapters.scope_launcher"
+        if (root / "scope" / "adapters" / "scope_launcher.py").is_file()
+        else "waveform_scope"
+    )
+    subprocess.Popen(
+        [py, "-m", launcher_module, str(target)],
+        cwd=str(root),
+        env=env,
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return "launched"

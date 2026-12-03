@@ -1,0 +1,54 @@
+{
+  "project_name": "buck_vmc_starter",
+  "mode": "closed-loop",
+  "plant": {
+    "vin_v": 48.0,
+    "vref_target_v": 12.0,
+    "l_h": 22e-6,
+    "r_l_ohm": 0.02,
+    "c_out_f": 220e-6,
+    "r_esr_ohm": 0.025,
+    "r_load_init_ohm": 4.0,
+    "r_load_step_ohm": 2.0,
+    "load_step_t_s": 0.005,
+    "coss_f": 500e-12,
+    "mosfet_g_on_s": 50.0
+  },
+  "dsp_peripherals": {
+    "clk_hz": 200e6,
+    "f_sw_hz": 100e3,
+    "deadband_red_ns": 50.0,
+    "deadband_fed_ns": 50.0,
+    "isr_exec_delay_s": 5e-6,
+    "softstart_time_s": 2e-3,
+    "ocp_limit_a": 18.0,
+    "adc_vout_span_v": 24.0,
+    "adc_il_span_a": 20.0,
+    "duty_min": 0.02,
+    "duty_max": 0.90,
+    "open_loop_duty": 0.258
+  },
+  "simulation": {
+    "t_stop_s": 0.008,
+    "steady_window_start_s": 0.007,
+    "steady_window_stop_s": 0.008,
+    "sample_period_s": 500e-9,
+    "rtol": 1e-5,
+    "max_step_s": 2e-6
+  },
+  "fra": {
+    "enabled": false,
+    "mode": "complete_loop",
+    "f_start_hz": 100.0,
+    "f_stop_hz": 45000.0,
+    "points": 20,
+    "amp": 0.02,
+    "settle_cycles": 6,
+    "meas_cycles": 8,
+    "warm_t_stop_s": 0.0045,
+    "auto_design": true,
+    "controller_kind": "3p3z",
+    "target_fc_hz": 7000.0,
+    "target_pm_deg": 55.0
+  }
+}

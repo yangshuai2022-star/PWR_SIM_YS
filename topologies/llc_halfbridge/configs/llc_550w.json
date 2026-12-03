@@ -1,0 +1,36 @@
+{
+  "source": "LLC_TOOLS at 749e936c1a02d06683eb33e264576aac7ef7d180",
+  "topology": "ideal half bridge",
+  "primary_to_main_secondary": 4.0,
+  "aux_to_main_secondary": 0.333,
+  "rated_output_v": 50.0,
+  "rated_output_w": 550.0,
+  "rated_aux_v": 16.0,
+  "llc_parameters": {
+    "vin_v": 400.0,
+    "lr_h": 2.6e-05,
+    "cr_f": 3.3e-07,
+    "lm_h": 0.00022,
+    "turns_ratio": 4.0,
+    "co_f": 0.0022,
+    "load_ohm": 4.545454545454546,
+    "output_cap_esr_ohm": 0.002,
+    "series_ohm": 0.2,
+    "rectifier_drop_v": 0.6
+  },
+  "pwm_frequency_command_hz": 51650.0,
+  "pfm": {
+    "adc_span_v": 64.0,
+    "kp": 0.006,
+    "ti_s": 0.000155,
+    "tbprd_min": 500,
+    "tbprd_max": 1363,
+    "soft_step": 0.001,
+    "soft_ceiling": 1.1
+  },
+  "aux_rectifier": {
+    "topology": "assumed full-wave equivalent",
+    "drop_v": 0.6,
+    "series_ohm": 2.0
+  }
+}
