@@ -300,9 +300,20 @@ def run_fra_sweep(
     return meta
 
 
+def _default_runner() -> Path:
+    for cand in (
+        ROOT / "build" / "buck_vmc_sim",
+        ROOT / "bin" / "buck_vmc_sim",
+        ROOT / "bin" / "buck_vmc_sim.exe",
+    ):
+        if cand.is_file():
+            return cand
+    return ROOT / "build" / "buck_vmc_sim"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Multi-core parallel Virtual FRA sweep for SIM_YS.")
-    parser.add_argument("--runner", type=Path, default=ROOT / "build" / "buck_vmc_sim")
+    parser.add_argument("--runner", type=Path, default=_default_runner())
     parser.add_argument("--mode", choices=("complete_loop", "plant"), default="complete_loop")
     parser.add_argument("--sim-mode", choices=("open-loop", "closed-loop"), default=None)
     parser.add_argument("--ctrl-json", type=Path, default=None)
