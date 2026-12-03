@@ -259,6 +259,8 @@ Power Electronics · Digital Power · Embedded Control · Control Algorithms
 - **WeChat**：`maileyang`
 - **技术公众号**：**开关电源仿真与实用设计**（*Switching Power Supply Simulation & Practical Design*）
 
+![公众号与微信二维码（开关电源仿真与实用设计）](DC/assets/wechat_official_account.jpg)
+
 > 反馈 Bug 或建议时，请尽量附上操作系统、Python 版本、使用的拓扑/配置文件（`01_sim_config.json`）、预期结果、实际报错输出及示波器截图。涉及**商业授权与定制合作**请通过 Email 或微信直接联系作者。
 
 ---

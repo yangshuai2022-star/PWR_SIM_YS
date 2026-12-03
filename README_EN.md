@@ -259,6 +259,8 @@ Power Electronics · Digital Power · Embedded Control · Control Algorithms
 - **WeChat**: `maileyang`
 - **Technical Blog / WeChat Official Account**: **开关电源仿真与实用设计** (*Switching Power Supply Simulation & Practical Design*)
 
+![WeChat Official Account QR (Switching Power Supply Simulation & Practical Design)](DC/assets/wechat_official_account.jpg)
+
 > For bug reports, please include your OS, Python version, config file (`01_sim_config.json`), expected behavior, actual output/error, and Scope screenshots where applicable. For **commercial licensing or custom collaboration**, please contact the author directly via Email or WeChat.
 
 ---
