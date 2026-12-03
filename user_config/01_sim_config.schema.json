@@ -1,0 +1,340 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/yangshuai2022-star/PWR_SIM_YS/user_config/01_sim_config.schema.json",
+  "title": "SIM_YS / PWR_SIM_YS Step 1 Simulation Configuration",
+  "description": "Step-by-step 电源拓扑、DSP 外设、求解器与 Virtual FRA 扫频配置（统一使用国际单位制 SI：V/A/H/F/Ω/s/Hz/S）",
+  "type": "object",
+  "required": ["project_name", "mode", "plant", "dsp_peripherals", "simulation"],
+  "additionalProperties": true,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "JSON Schema 相对路径，供 VS Code / Cursor 自动补全与悬停提示",
+      "default": "../../01_sim_config.schema.json"
+    },
+    "project_name": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_.-]+$",
+      "description": "工程名（仅建议字母/数字/下划线/短横线），决定 out/<project_name>_<mode>.wfs 输出文件名"
+    },
+    "mode": {
+      "type": "string",
+      "enum": ["open-loop", "closed-loop"],
+      "description": "默认仿真模式：open-loop（固定开环占空比，建议先验证功率级）或 closed-loop（DSP ISR 闭环）",
+      "default": "closed-loop"
+    },
+    "plant": {
+      "type": "object",
+      "description": "Step 1 功率级物理参数（均采用 SI 单位）",
+      "required": [
+        "vin_v", "vref_target_v", "l_h", "r_l_ohm", "c_out_f", "r_esr_ohm",
+        "r_load_init_ohm", "r_load_step_ohm", "load_step_t_s", "coss_f", "mosfet_g_on_s"
+      ],
+      "properties": {
+        "vin_v": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 2000,
+          "description": "直流输入母线电压 Vin [V]。对于 Buck 拓扑应满足 vin_v > vref_target_v。",
+          "default": 48.0
+        },
+        "vref_target_v": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 2000,
+          "description": "目标稳态输出电压参考值 Vref [V]。须小于 dsp_peripherals.adc_vout_span_v（建议预留 >= 1.2x 裕量）。",
+          "default": 12.0
+        },
+        "l_h": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1.0,
+          "description": "功率电感感量 L [H]（例如 22e-6 表示 22 µH）。",
+          "default": 22e-6
+        },
+        "r_l_ohm": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100.0,
+          "description": "功率电感直流绕组电阻 DCR [Ω]（可设为 0，推荐 0.005~0.1 Ω）。",
+          "default": 0.02
+        },
+        "c_out_f": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1.0,
+          "description": "输出滤波电容容值 Cout [F]（例如 220e-6 表示 220 µF）。",
+          "default": 220e-6
+        },
+        "r_esr_ohm": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10.0,
+          "description": "输出电容等效串联电阻 ESR [Ω]（直接影响输出纹波与零点位置）。",
+          "default": 0.025
+        },
+        "r_load_init_ohm": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1e6,
+          "description": "负载阶跃前的初始负载电阻 [Ω]（例如 12V/4Ω = 3A）。",
+          "default": 4.0
+        },
+        "r_load_step_ohm": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1e6,
+          "description": "在 load_step_t_s 时刻切换后的负载电阻 [Ω]（例如 12V/2Ω = 6A）。",
+          "default": 2.0
+        },
+        "load_step_t_s": {
+          "type": "number",
+          "minimum": 0,
+          "description": "负载阶跃发生时间 [s]。建议晚于软启动结束并早于稳态统计窗（设 >= t_stop_s 可禁能阶跃）。",
+          "default": 0.005
+        },
+        "coss_f": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1e-6,
+          "description": "高低侧 MOSFET 开关节点等效寄生电容 Coss [F]（例如 500e-12 表示 500 pF；0 表示纯理想开关）。",
+          "default": 500e-12
+        },
+        "mosfet_g_on_s": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1e5,
+          "description": "MOSFET 导通电导 G_on = 1 / R_ds(on) [S]（例如 20 mΩ 对应 50.0 S，10 mΩ 对应 100.0 S）。",
+          "default": 50.0
+        }
+      }
+    },
+    "dsp_peripherals": {
+      "type": "object",
+      "description": "DSP 外设、时基、ADC 量程、死区与保护配置",
+      "required": [
+        "clk_hz", "f_sw_hz", "deadband_red_ns", "deadband_fed_ns",
+        "isr_exec_delay_s", "softstart_time_s", "ocp_limit_a",
+        "adc_vout_span_v", "adc_il_span_a", "duty_min", "duty_max", "open_loop_duty"
+      ],
+      "properties": {
+        "clk_hz": {
+          "type": "number",
+          "minimum": 1e6,
+          "maximum": 2e9,
+          "description": "PWM/外设系统时钟频率 [Hz]（如 TI C2000 常用 200e6，即 5 ns/count）。",
+          "default": 200e6
+        },
+        "f_sw_hz": {
+          "type": "number",
+          "minimum": 1e3,
+          "maximum": 5e6,
+          "description": "功率级开关频率 [Hz]。必须与 02_user_controller.h 中 USER_CTRL_FS_HZ 一致，且满足 clk_hz/(2*f_sw_hz) >= 20。",
+          "default": 100e3
+        },
+        "deadband_red_ns": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10000,
+          "description": "高侧开通上升沿死区 RED [ns]（受限于 (RED+FED) < 40% 开关周期）。",
+          "default": 50.0
+        },
+        "deadband_fed_ns": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10000,
+          "description": "低侧开通下降沿死区 FED [ns]（受限于 (RED+FED) < 40% 开关周期）。",
+          "default": 50.0
+        },
+        "isr_exec_delay_s": {
+          "type": "number",
+          "minimum": 0,
+          "description": "ADCINT 中断进入控制律并写入影子寄存器的 CPU 执行延时 [s]（默认 5e-6；必须小于开关周期 1/f_sw_hz）。",
+          "default": 5e-6
+        },
+        "softstart_time_s": {
+          "type": "number",
+          "minimum": 0,
+          "description": "输出电压参考斜坡软启动时间 [s]（闭环模式下 Vref 从 0 线性爬升至 vref_target_v）。",
+          "default": 2e-3
+        },
+        "ocp_limit_a": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "硬件比较器过流保护（OST 封波）阈值 [A]。必须满足 0 < ocp_limit_a <= adc_il_span_a。",
+          "default": 18.0
+        },
+        "adc_vout_span_v": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "输出电压 ADC 满量程物理跨度 [V]（12-bit 4096 码对应值；必须大于 vref_target_v）。",
+          "default": 24.0
+        },
+        "adc_il_span_a": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "电感电流采样 ADC 满量程物理跨度 [A]（必须 >= ocp_limit_a 且大于峰值电流）。",
+          "default": 20.0
+        },
+        "duty_min": {
+          "type": "number",
+          "minimum": 0.0,
+          "exclusiveMaximum": 1.0,
+          "description": "最小允许占空比下限 [pu]，范围 [0, duty_max)。",
+          "default": 0.02
+        },
+        "duty_max": {
+          "type": "number",
+          "exclusiveMinimum": 0.0,
+          "maximum": 1.0,
+          "description": "最大允许占空比上限 [pu]，范围 (duty_min, 1.0]。",
+          "default": 0.90
+        },
+        "open_loop_duty": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0,
+          "description": "open-loop 模式下的固定占空比命令 [pu]（应落在 [duty_min, duty_max] 内）。",
+          "default": 0.258
+        }
+      }
+    },
+    "simulation": {
+      "type": "object",
+      "description": "时域 TR-BDF2 求解与自动稳态统计窗口配置",
+      "required": ["t_stop_s", "steady_window_start_s", "steady_window_stop_s", "sample_period_s", "rtol", "max_step_s"],
+      "properties": {
+        "t_stop_s": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 10.0,
+          "description": "时域仿真总时长 [s]。",
+          "default": 0.008
+        },
+        "steady_window_start_s": {
+          "type": "number",
+          "minimum": 0,
+          "description": "稳态指标统计窗口起始时间 [s]（必须 < steady_window_stop_s）。",
+          "default": 0.007
+        },
+        "steady_window_stop_s": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "稳态指标统计窗口结束时间 [s]（必须 <= t_stop_s）。",
+          "default": 0.008
+        },
+        "sample_period_s": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "基础均匀录波采样周期 [s]（叠加事件边沿采样；建议 <= 0.25/f_sw_hz，常用 500e-9）。",
+          "default": 500e-9
+        },
+        "rtol": {
+          "type": "number",
+          "minimum": 1e-9,
+          "maximum": 1e-2,
+          "description": "TR-BDF2 相对积分容差（推荐 1e-5 ~ 1e-6，过紧会降低速度，过松降低精度）。",
+          "default": 1e-5
+        },
+        "max_step_s": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "求解器允许的最大连续时间步长 [s]（建议 <= 0.5/f_sw_hz，常用 2e-6）。",
+          "default": 2e-6
+        }
+      }
+    },
+    "fra": {
+      "type": "object",
+      "description": "原生多核 Virtual FRA 扫频与自动控制器综合配置",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "执行 04_run_sim.py 时是否自动附带运行 Virtual FRA（也可通过命令行 --fra 开启）。",
+          "default": false
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["complete_loop", "plant"],
+          "description": "扫频模式：complete_loop（闭环环路增益 L(jw)）或 plant（开环对象 G(jw)）。",
+          "default": "complete_loop"
+        },
+        "f_start_hz": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "对数扫频起始频率 [Hz]（必须 < f_stop_hz）。",
+          "default": 100.0
+        },
+        "f_stop_hz": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "对数扫频终止频率 [Hz]（必须 < f_sw_hz / 2，即低于奈奎斯特频率）。",
+          "default": 45000.0
+        },
+        "points": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 5000,
+          "description": "扫频频率点数（默认 240 点以消除高频相位步长告警，最少 5 点）。",
+          "default": 240
+        },
+        "amp": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 0.25,
+          "description": "初始正弦注入扰动幅值 [pu]（占空比域扰动，触发饱和时自动减半重扫；推荐 0.005~0.05）。",
+          "default": 0.02
+        },
+        "settle_cycles": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "description": "每个频点正式积分前跳过的建立周期数。",
+          "default": 6
+        },
+        "meas_cycles": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500,
+          "description": "每个频点用于 3x3 最小二乘正交解调的严格整数扰动周期数。",
+          "default": 8
+        },
+        "warm_t_stop_s": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "热启动稳态快照采集时间 [s]。应晚于 softstart_time_s 且避开 load_step_t_s 瞬态。",
+          "default": 0.0045
+        },
+        "auto_design": {
+          "type": "boolean",
+          "description": "是否启用基于反嵌对象的自动控制器综合。",
+          "default": true
+        },
+        "controller_kind": {
+          "type": "string",
+          "enum": [
+            "pi", "pif", "pid", "pidf",
+            "type_ii", "type_iii", "modified_pi",
+            "lead", "lag", "1p1z", "2p2z", "3p3z"
+          ],
+          "description": "自动整定生成的控制器结构（电压模式 Buck 常用 3p3z / type_iii，电流模式常用 2p2z / type_ii）。",
+          "default": "3p3z"
+        },
+        "target_fc_hz": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "自动整定目标穿越频率 Fc [Hz]（通常取 f_sw/20 ~ f_sw/8，须 < f_sw/2）。",
+          "default": 7000.0
+        },
+        "target_pm_deg": {
+          "type": "number",
+          "minimum": 15.0,
+          "maximum": 85.0,
+          "description": "自动整定目标相位裕度 PM [deg]（推荐 45°~65°）。",
+          "default": 55.0
+        }
+      }
+    }
+  }
+}

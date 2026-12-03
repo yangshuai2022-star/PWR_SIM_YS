@@ -1,4 +1,5 @@
 {
+  "$schema": "../../01_sim_config.schema.json",
   "project_name": "buck_vmc_starter",
   "mode": "closed-loop",
   "plant": {
@@ -41,7 +42,7 @@
     "mode": "complete_loop",
     "f_start_hz": 100.0,
     "f_stop_hz": 45000.0,
-    "points": 20,
+    "points": 240,
     "amp": 0.02,
     "settle_cycles": 6,
     "meas_cycles": 8,

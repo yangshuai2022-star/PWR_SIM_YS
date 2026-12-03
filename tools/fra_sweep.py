@@ -120,7 +120,7 @@ def run_fra_sweep(
     ctrl_json: Path | None = None,
     f_start: float = 100.0,
     f_stop: float = 45000.0,
-    points: int = 24,
+    points: int = 240,
     amp: float = 0.020,
     settle_cycles: int = 6,
     meas_cycles: int = 8,
@@ -171,7 +171,7 @@ def run_fra_sweep(
             results = [_run_single_point(t) for t in tasks]
         else:
             with ProcessPoolExecutor(max_workers=max_workers) as pool:
-                results = list(pool.map(_run_single_point, tasks))
+                results = list(pool.map(_run_single_point, tasks, chunksize=1))
 
     results.sort(key=lambda r: float(r["freq_hz"]))
 
@@ -308,7 +308,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ctrl-json", type=Path, default=None)
     parser.add_argument("--f-start", type=float, default=100.0)
     parser.add_argument("--f-stop", type=float, default=45000.0)
-    parser.add_argument("--points", type=int, default=24)
+    parser.add_argument("--points", type=int, default=240)
     parser.add_argument("--amp", type=float, default=0.020)
     parser.add_argument("--settle-cycles", type=int, default=6)
     parser.add_argument("--meas-cycles", type=int, default=8)
@@ -352,6 +352,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(json.dumps({
         "out_csv": str(args.out_csv),
+        "points": len(meta["points"]),
+        "median_points_per_decade": round(meta["quality_summary"]["median_points_per_decade"], 2),
         "elapsed_s": round(meta["elapsed_s"], 3),
         "workers": meta["workers"],
         "saturated_points": len(meta["saturated_points"]),

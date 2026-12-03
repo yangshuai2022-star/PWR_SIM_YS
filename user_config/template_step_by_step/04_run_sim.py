@@ -143,9 +143,23 @@ def _sub_env(core_lib: Path | None) -> dict[str, str]:
 
 
 def run_project(project_dir: Path, *, mode: str | None = None, run_fra: bool = False,
-                open_scope: bool = False, force_static: bool = False) -> dict:
+                open_scope: bool = False, force_static: bool = False,
+                validate_only: bool = False) -> dict:
+    from tools.validate_user_config import validate_project_config
+
     cfg_path = project_dir / "01_sim_config.json"
     cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    errors, warnings = validate_project_config(project_dir, check_fra=bool(run_fra or cfg.get("fra", {}).get("enabled", False)))
+    for w in warnings:
+        print(f"[WARNING] {w}", file=sys.stderr)
+    if errors:
+        for e in errors:
+            print(f"[ERROR] {e}", file=sys.stderr)
+        raise SystemExit(2)
+    if validate_only:
+        print(f"Config validation PASSED: {cfg_path} ({len(warnings)} warning(s)).")
+        return {"validated": True, "warnings": warnings}
+
     out_dir = project_dir / "out"
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -190,7 +204,7 @@ def run_project(project_dir: Path, *, mode: str | None = None, run_fra: bool = F
             "--sim-mode", eff_mode,
             "--f-start", str(fra_cfg.get("f_start_hz", 100.0)),
             "--f-stop", str(fra_cfg.get("f_stop_hz", 45000.0)),
-            "--points", str(fra_cfg.get("points", 20)),
+            "--points", str(fra_cfg.get("points", 240)),
             "--amp", str(fra_cfg.get("amp", 0.02)),
             "--settle-cycles", str(fra_cfg.get("settle_cycles", 6)),
             "--meas-cycles", str(fra_cfg.get("meas_cycles", 8)),
@@ -216,10 +230,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fra", action="store_true", help="Also run parallel Virtual FRA sweep.")
     parser.add_argument("--open-scope", action="store_true", help="Launch Scope GUI on outputs.")
     parser.add_argument("--static-source", action="store_true", help="Link internal core/*.c (private repo only).")
+    parser.add_argument("--validate-only", action="store_true", help="Validate 01_sim_config.json & 02_user_controller.h without compiling.")
     args = parser.parse_args(argv)
 
     summary = run_project(PROJECT_DIR, mode=args.mode, run_fra=args.fra,
-                          open_scope=args.open_scope, force_static=args.static_source)
+                          open_scope=args.open_scope, force_static=args.static_source,
+                          validate_only=args.validate_only)
+    if args.validate_only:
+        return 0
     vout = summary["analysis"]["channels"]["vout_v"]
     gate = summary["analysis"]["gate_pairs"][0]
     print(f"Summary: vout_mean={vout['window_mean']:.3f} V, vout_pp={vout['window_p2p']:.4f} V, "

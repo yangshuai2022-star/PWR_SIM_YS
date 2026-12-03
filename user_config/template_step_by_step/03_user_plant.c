@@ -216,35 +216,64 @@ static int load_ctrl_json(const char *path, double expected_fs_hz,
     }
     double fs_hz = expected_fs_hz;
     sim_json_get_double(root, "fs_hz", &fs_hz);
+    sim_json_get_double(root, "u_min", &u_min);
+    sim_json_get_double(root, "u_max", &u_max);
 
+    int ok = 0;
+    const SimJsonValue *sos = sim_json_get(root, "sos");
     const SimJsonValue *b_arr = sim_json_get(root, "b");
     const SimJsonValue *a_arr = sim_json_get(root, "a");
-    if (b_arr == NULL || a_arr == NULL || b_arr->type != SIM_JSON_ARRAY ||
-        a_arr->type != SIM_JSON_ARRAY || b_arr->count == 0u || a_arr->count == 0u ||
-        b_arr->count > SIM_DTF_MAX_ORDER + 1u || a_arr->count > SIM_DTF_MAX_ORDER + 1u) {
-        fprintf(stderr, "Controller JSON %s missing valid b[]/a[] arrays\n", path);
-        sim_json_free(root);
-        return 0;
-    }
-    double b[SIM_DTF_MAX_ORDER + 1u];
-    double a[SIM_DTF_MAX_ORDER + 1u];
-    for (size_t i = 0u; i < b_arr->count; ++i) {
-        if (b_arr->items[i].type != SIM_JSON_NUMBER) {
-            sim_json_free(root);
-            return 0;
+
+    if (sos != NULL && sos->type == SIM_JSON_ARRAY && sos->count > 0u &&
+        sos->count <= SIM_DTF_MAX_STAGES) {
+        SimDiscreteTfConfig cfg;
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.fs_hz = fs_hz;
+        cfg.u_min = u_min;
+        cfg.u_max = u_max;
+        cfg.num_stages = (uint32_t)sos->count;
+        int valid = 1;
+        for (size_t i = 0u; i < sos->count && valid; ++i) {
+            const SimJsonValue *row = &sos->items[i];
+            if (row->type != SIM_JSON_ARRAY || row->count != 6u) { valid = 0; break; }
+            for (size_t k = 0u; k < 6u; ++k) {
+                if (row->items[k].type != SIM_JSON_NUMBER) { valid = 0; break; }
+            }
+            if (!valid || fabs(row->items[3].num_val) < 1e-30) { valid = 0; break; }
+            double a0 = row->items[3].num_val;
+            cfg.stages[i].b0 = row->items[0].num_val / a0;
+            cfg.stages[i].b1 = row->items[1].num_val / a0;
+            cfg.stages[i].b2 = row->items[2].num_val / a0;
+            cfg.stages[i].a1 = row->items[4].num_val / a0;
+            cfg.stages[i].a2 = row->items[5].num_val / a0;
         }
-        b[i] = b_arr->items[i].num_val;
-    }
-    for (size_t j = 0u; j < a_arr->count; ++j) {
-        if (a_arr->items[j].type != SIM_JSON_NUMBER) {
-            sim_json_free(root);
-            return 0;
+        if (valid && sim_dtf_init_sos(out, &cfg) == 0) {
+            ok = 1;
         }
-        a[j] = a_arr->items[j].num_val;
+    } else if (b_arr != NULL && a_arr != NULL &&
+               b_arr->type == SIM_JSON_ARRAY && a_arr->type == SIM_JSON_ARRAY &&
+               b_arr->count > 0u && a_arr->count > 0u &&
+               b_arr->count <= SIM_DTF_MAX_ORDER + 1u &&
+               a_arr->count <= SIM_DTF_MAX_ORDER + 1u) {
+        double b[SIM_DTF_MAX_ORDER + 1u];
+        double a[SIM_DTF_MAX_ORDER + 1u];
+        int valid = 1;
+        for (size_t i = 0u; i < b_arr->count; ++i) {
+            if (b_arr->items[i].type != SIM_JSON_NUMBER) valid = 0;
+            b[i] = b_arr->items[i].num_val;
+        }
+        for (size_t j = 0u; j < a_arr->count; ++j) {
+            if (a_arr->items[j].type != SIM_JSON_NUMBER) valid = 0;
+            a[j] = a_arr->items[j].num_val;
+        }
+        if (valid && sim_dtf_init_ba(out, b, b_arr->count, a, a_arr->count, fs_hz, u_min, u_max) == 0) {
+            ok = 1;
+        }
     }
     sim_json_free(root);
 
-    if (sim_dtf_init_ba(out, b, b_arr->count, a, a_arr->count, fs_hz, u_min, u_max) != 0) {
+    if (!ok) {
+        fprintf(stderr, "Invalid controller coefficients in %s\n", path);
         return 0;
     }
     if (sim_dtf_validate_fs(out, expected_fs_hz, 1e-4) != 0) {
@@ -689,7 +718,10 @@ int main(int argc, char **argv)
         if (!ok || !wfs_writer_finish(log.wfs, wfs_out)) ok = 0;
         wfs_writer_destroy(log.wfs);
     }
-    if (!ok) return 1;
+    if (!ok) {
+        fprintf(stderr, "USER_SIM failed (wfs_out=%s)\n", wfs_out ? wfs_out : "(none)");
+        return 1;
+    }
 
     if (ctrl.fra_enabled) {
         DspFraResult res;

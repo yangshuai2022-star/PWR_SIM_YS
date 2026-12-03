@@ -1,0 +1,186 @@
+# Step 1–4 用户配置参数字典与 SDK 接入手册
+
+本手册面向**不熟悉底层仿真器源码的新用户**，系统说明 `user_config/template_step_by_step/` 中 4 个文件（Step 1 → Step 4）每一步做什么、每个参数的物理单位与合法取值范围、触发报错前的自动校验方法，以及更换电路拓扑时需要调用的公开 SDK 接口。
+
+---
+
+## 1. 我应该改哪几步？（决策树）
+
+```text
+cp -r user_config/template_step_by_step user_config/projects/<你的工程名>
+```
+
+| 你的需求 | Step 1 `01_sim_config.json` | Step 2 `02_user_controller.h` | Step 3 `03_user_plant.c` | Step 4 `04_run_sim.py` |
+| :--- | :---: | :---: | :---: | :---: |
+| **同为同步 Buck，仅改输入/输出电压、L/C、负载、开关频率、死区或扫频参数** | **改这里** | 若改了 `f_sw_hz`，同步改 `USER_CTRL_FS_HZ` | **不用改** | **不用改**，直接运行 |
+| **更换自己的数字控制算法（PI/2P2Z/3P3Z/前馈/状态机），仍为 Buck 拓扑** | 改参数 / 确保 `f_sw_hz` 匹配 | **改这里**（或直接 `#include` 自动整定生成的 `.h`） | **不用改** | **不用改**，直接运行 |
+| **用自动整定生成的 `ctrl_tuned.json` 做开关级复验** | 确认 `fra.*` 参数 | 不用改（运行时传 `--ctrl-json` 覆盖） | **不用改** | 直接跑 `out/user_sim` 或 `tools/fra_sweep.py` |
+| **更换拓扑（如 Boost / PCMC Buck / LLC / 移相全桥 / DAB）** | 按需调整/增删配置 | 改控制律与物理单位含义 | **改这里**（重写状态方程与外设连接） | 通常不用改 |
+
+---
+
+## 2. Step 1：`01_sim_config.json` 完整参数字典
+
+所有工程文件默认在首行声明 `"$schema": "../../01_sim_config.schema.json"`。在 **VS Code / Cursor** 中打开 `01_sim_config.json` 时，**鼠标悬停在任意字段名上即可看到中文说明、单位与允许范围**，类型或边界写错会直接提示。
+
+运行前也可使用零依赖命令行先做静默体检（不触发编译与仿真）：
+
+```sh
+python3 tools/validate_user_config.py user_config/projects/<工程名> --fra
+# 或通过 Step 4 脚本：
+python3 user_config/projects/<工程名>/04_run_sim.py --validate-only --fra
+```
+
+> **单位铁律**：除明确标有 `ns`、`deg`、`Hz`、`pu` 的字段外，所有电压、电流、电感、电容、电阻、时间均采用**国际单位制 SI**（`V`、`A`、`H`、`F`、`Ω`、`s`、`S`）。
+
+### 2.1 `plant` 功率级参数
+
+| 字段名 | 物理含义与单位 | 允许范围（校验边界） | 推荐初值 / 换算方法 |
+| :--- | :--- | :--- | :--- |
+| `vin_v` | 直流输入母线电压 `[V]` | `(0, 2000]` | Buck 拓扑应满足 `vin_v > vref_target_v` |
+| `vref_target_v` | 目标稳态输出参考电压 `[V]` | `(0, 2000]` | **必须** `< adc_vout_span_v`（建议留 ≥ 1.2× 裕量防启动过冲削顶） |
+| `l_h` | 功率电感感量 `[H]` | `(0, 1.0]` | 例：`22 µH` 填 `22e-6` |
+| `r_l_ohm` | 电感直流绕组电阻 DCR `[Ω]` | `[0, 100]` | 推荐 `0.005 ~ 0.1` |
+| `c_out_f` | 输出滤波电容容值 `[F]` | `(0, 1.0]` | 例：`220 µF` 填 `220e-6` |
+| `r_esr_ohm` | 输出电容等效串联电阻 ESR `[Ω]` | `[0, 10]` | 例：`25 mΩ` 填 `0.025` |
+| `r_load_init_ohm` | 阶跃前的初始负载电阻 `[Ω]` | `(0, 1e6]` | 如 `12 V / 3 A` 对应 `4.0` |
+| `r_load_step_ohm` | `load_step_t_s` 之后的负载电阻 `[Ω]` | `(0, 1e6]` | 如 `12 V / 6 A` 对应 `2.0` |
+| `load_step_t_s` | 负载阶跃时刻 `[s]` | `>= 0` | 建议大于 `softstart_time_s` 且早于 `steady_window_start_s`；设为 `>= t_stop_s` 即禁用阶跃 |
+| `coss_f` | 高/低侧 MOSFET 开关节点寄生电容 `[F]` | `[0, 1e-6]` | 例：`500 pF` 填 `500e-12`；`0` 表示忽略开关电容损耗 |
+| `mosfet_g_on_s` | MOSFET 导通电导 $G_{\text{on}} = 1/R_{\text{ds(on)}}$ `[S]` | `(0, 1e5]` | `20 mΩ -> 50.0`，`10 mΩ -> 100.0` |
+
+### 2.2 `dsp_peripherals` 数字控制与外设参数
+
+| 字段名 | 物理含义与单位 | 允许范围 / 耦合约束 | 推荐初值与注意事项 |
+| :--- | :--- | :--- | :--- |
+| `clk_hz` | PWM / 外设计数器时钟 `[Hz]` | `[1e6, 2e9]` | TI C2000 常用 `200e6`（`5 ns/count`） |
+| `f_sw_hz` | 开关频率 `[Hz]` | `[1e3, 5e6]`，且 `clk_hz/(2*f_sw_hz) >= 20` | **必须等于** Step 2 中 `USER_CTRL_FS_HZ`（误差 ≤ 0.01%） |
+| `deadband_red_ns` | 上升沿死区时间 RED `[ns]` | `[0, 10000]` | 约束：`(RED + FED) * 1e-9 < 0.4 / f_sw_hz` |
+| `deadband_fed_ns` | 下降沿死区时间 FED `[ns]` | `[0, 10000]` | 同上；一般取 `30 ~ 200 ns` |
+| `isr_exec_delay_s` | ADCINT 中断算力延时 `[s]` | `[0, 1/f_sw_hz - 0.5e-6)` | 默认 `5e-6`（`5 µs`）；超过 `0.8 / f_sw_hz` 会触发告警，超过开关周期则必现 `overruns` |
+| `softstart_time_s` | 闭环 `Vref` 斜坡软启动时长 `[s]` | `>= 0` | 建议 `< 0.5 * t_stop_s` |
+| `ocp_limit_a` | 硬件比较器逐周期/OST 过流阈值 `[A]` | `(0, adc_il_span_a]` | 不可超过电感电流 ADC 满量程 |
+| `adc_vout_span_v` | 输出电压 ADC 满量程（4096 码对应值） `[V]` | `> vref_target_v` | 建议 `>= 1.5 * vref_target_v` |
+| `adc_il_span_a` | 电感电流 ADC 满量程 `[A]` | `>= ocp_limit_a` | 需大于启动/阶跃峰值电流 |
+| `duty_min` | 占空比下限 `[pu]` | `[0.0, duty_max)` | 常用 `0.02` |
+| `duty_max` | 占空比上限 `[pu]` | `(duty_min, 1.0]` | 常用 `0.90` |
+| `open_loop_duty` | `open-loop` 模式固定占空比 `[pu]` | `[duty_min, duty_max]` | 同步 Buck 约略等于 `vref_target_v / vin_v` 加导通压降微调 |
+
+### 2.3 `simulation` 求解与录波分析窗口
+
+| 字段名 | 物理含义与单位 | 允许范围 / 耦合约束 | 推荐初值 |
+| :--- | :--- | :--- | :--- |
+| `t_stop_s` | 时域总仿真时长 `[s]` | `(0, 10.0]` | 例：`0.008`（`8 ms`） |
+| `steady_window_start_s` | 稳态统计起始时间 `[s]` | `[0, steady_window_stop_s)` | 应避开 `softstart_time_s` 与 `load_step_t_s` |
+| `steady_window_stop_s` | 稳态统计结束时间 `[s]` | `(steady_window_start_s, t_stop_s]` | 常用 `t_stop_s` |
+| `sample_period_s` | 均匀录波间隔 `[s]` | `> 0`（推荐 `<= 0.25 / f_sw_hz`） | 默认 `500e-9`（且事件边沿也会自动记录） |
+| `rtol` | 求解器相对容差 | `[1e-9, 1e-2]` | 推荐 `1e-5 ~ 1e-6` |
+| `max_step_s` | 最大连续时间步长 `[s]` | `> 0`（推荐 `<= 0.5 / f_sw_hz`） | 默认 `2e-6` |
+
+### 2.4 `fra` 虚拟扫频与自动整定参数
+
+| 字段名 | 物理含义与单位 | 允许范围 / 耦合约束 | 推荐初值 |
+| :--- | :--- | :--- | :--- |
+| `enabled` | 运行 `04_run_sim.py` 时是否默认联动 FRA | `true` / `false` | 命令行也可用 `--fra` 临时开启 |
+| `mode` | 扫频模式 | `"complete_loop"` 或 `"plant"` | 测闭环裕度与自动整定用 `"complete_loop"` |
+| `f_start_hz` | 扫频起始频率 `[Hz]` | `(0, f_stop_hz)` | 常用 `100.0` |
+| `f_stop_hz` | 扫频终止频率 `[Hz]` | `(f_start_hz, 0.5 * f_sw_hz)` | 严格低于奈奎斯特频率 `f_sw_hz / 2`，例 `45000.0` |
+| `points` | 对数频点总数 | 整数 `[5, 5000]` | 默认 **`240`**（每十倍频约 `90` 点，无相位步长告警） |
+| `amp` | 初始占空比注入扰动幅值 `[pu]` | `(0, 0.25]` | 推荐 `0.005 ~ 0.05`（默认 `0.02`；遇饱和自动减半重扫） |
+| `settle_cycles` | 每频点建立周期数 | 整数 `[1, 200]` | 默认 `6` |
+| `meas_cycles` | 正交解调积分整数周期数 | 整数 `[1, 500]` | 默认 `8` |
+| `warm_t_stop_s` | 热启动稳态快照采集时间 `[s]` | `> 0` | 需晚于 `softstart_time_s` 且避开 `load_step_t_s`（例 `0.0045`） |
+| `auto_design` | 是否启用反嵌对象自动整定 | `true` / `false` | 默认 `true` |
+| `controller_kind` | 自动整定控制器形式 | `"pi"`, `"pif"`, `"pid"`, `"pidf"`, `"type_ii"`, `"type_iii"`, `"modified_pi"`, `"lead"`, `"lag"`, `"1p1z"`, `"2p2z"`, `"3p3z"` | VMC 常用 `"3p3z"`；PCMC 常用 `"2p2z"` |
+| `target_fc_hz` | 目标穿越频率 `Fc` `[Hz]` | `(0, 0.5 * f_sw_hz)` | 推荐 `f_sw_hz / 20 ~ f_sw_hz / 10`（如 `5000 ~ 7000`） |
+| `target_pm_deg` | 目标相位裕度 `PM` `[deg]` | `[15.0, 85.0]` | 推荐 `45.0 ~ 65.0`（默认 `55.0`） |
+
+---
+
+## 3. Step 2：`02_user_controller.h` 控制算法接入契约
+
+只要保持以下 **4 个公开契约符号**，你的纯 C99 控制代码可直接参与仿真与多核热启动：
+
+```c
+#define USER_CTRL_FS_HZ 100000.0        /* 1) 必须与 01_sim_config.json 中 f_sw_hz 一致 */
+
+typedef struct {                         /* 2) 纯值状态结构体：严禁含指针或 malloc */
+    double d1, d2, y_prev;
+    int sat_prev;
+} USER_CTRL_STATE_T;
+
+static inline void USER_CTRL_Reset(USER_CTRL_STATE_T *st); /* 3) 复位内部状态 */
+
+static inline double USER_CTRL_Run(      /* 4) 每开关周期 ISR 内执行一次 */
+    USER_CTRL_STATE_T *st,
+    double vref_v,                       /* 经软启动斜坡后的目标电压 [V] */
+    double vout_v,                       /* 经 SOC0 采样 + ADC 量化后的输出电压 [V] */
+    double il_a,                         /* 经 SOC1 采样 + ADC 量化后的电感电流 [A] */
+    double u_min,                        /* 来自 dsp_peripherals.duty_min */
+    double u_max,                        /* 来自 dsp_peripherals.duty_max */
+    int *saturated_out);                 /* 限幅触发输出（供抗饱和与 FRA 质量标志使用） */
+```
+
+- **合规红线**：严禁 `#include` 厂商芯片寄存器头文件（如 TI DriverLib / STM32 HAL），不要使用动态内存分配或静态隐式全局不可拷贝状态，以确保 `DspWarmCheckpoint` 能完整快照控制器状态。
+- **使用自动整定产物**：
+  - 热加载验证：直接把 `tools/fra_sweep.py --auto-design` 生成的 `ctrl_tuned.json` 传给 `./out/user_sim --ctrl-json ...`。
+  - 固化进固件 / 模板：在 `02_user_controller.h` 中直接 `#include "out/ctrl_tuned.h"`，并在 `USER_CTRL_Run` 内调用其生成的 `step` 函数即可（与主控制器 `float32_t` 单文件 C99 代码完全同构）。
+
+---
+
+## 4. Step 3：`03_user_plant.c` 换拓扑最小 SDK 指南
+
+若保持同步 Buck 拓扑，**Step 3 无需改动**。如需切换 Boost / LLC / DAB 等其他拓扑，仅修改 `03_user_plant.c` 中以下公开 SDK 层接口：
+
+### 4.1 公开头文件分工
+- `include/sim_ys/sim_ys_solver.h`：求解器配置 `SimSolverConfig`、`SimStepStatus` 与步进诊断 `SimStepDiag`。
+- `include/sim_ys/sim_ys_wfs.h`：波形文件 `WfsWriter`（`wfs_writer_create` / `add_axis` / `add_channel` / `append` / `finish`）。
+- `peripherals/dsp_subsystem.h` & `peripherals/dsp_types.h`：芯片无关 DSP 外设层（PWM/PFM/移相、ADC SOC & EOC 中断、Timer、DAC+斜坡、COMP+LEB、XBAR/TZ、热启动快照 `dsp_sim_run_checkpoint` / `dsp_sim_resume`）。
+- `peripherals/dsp_fra_probe.h`：C99 虚拟扫频正交解调探头（`dsp_fra_init` / `dsp_fra_step` / `dsp_fra_finalize`）。
+- `devices/power/`：`mosfet_switch.h`（带 `coss_f` 与体二极管特性）、`diode_pwl.h`。
+- `control/`：`filters/iir_biquad.h`、`compensators/discrete_tf.h`（`SimDiscreteTf` 直接吃 `sos` 或 `b/a`）。
+
+### 4.2 拓扑必改的 4 个 `DspPlantInterface` 回调
+在 `DspPlantInterface` 中向求解器提供：
+1. `eval_rhs_jac(plant_ctx, t, x, f_out, jac_out)`：根据 `dsp_mod_get_h(dsp, ch)` / `dsp_mod_get_l(dsp, ch)`（移相拓扑再读 `dsp_ps_get_b_h/l`）计算状态导数 $\dot{x} = f(t,x)$（及可选解析雅可比矩阵 `jac_out`）。
+2. `eval_plant_guards(plant_ctx, t, x, g_out)`：器件过零事件函数（例如调用 `sim_mosfet_body_guard` 检查体二极管导通切换）。
+3. `eval_mode(plant_ctx, t, x)`：返回当前器件导通模式掩码（用于一致初始化与模式锁定）。
+4. `eval_signals(plant_ctx, t, x, sig_bus, sig_cap)`：**唯一共享信号总线**——把实时连续物理量（如 `Vout`、`IL_sense`）写入 `sig_bus[i]`，DSP 层的 ADC SOC 采样与比较器保护自动读取同一总线。
+
+更多外设映射代码片段与排障表见 [`DC/AGENT_WORKFLOW_GUIDE.md`](AGENT_WORKFLOW_GUIDE.md)。
+
+---
+
+## 5. Step 4：`04_run_sim.py` 执行流程与验收标准
+
+按以下标准 4 步闭环推进并确认指标：
+
+1. **配置预检（先校验再编译）**：
+   ```sh
+   python3 user_config/projects/<工程名>/04_run_sim.py --validate-only --fra
+   ```
+2. **开环基线（确认功率级电路、占空比、死区与纹波正确）**：
+   ```sh
+   python3 user_config/projects/<工程名>/04_run_sim.py --mode open-loop
+   ```
+3. **闭环瞬态 + 240 点 Virtual FRA 扫频 + 自动整定**：
+   ```sh
+   python3 user_config/projects/<工程名>/04_run_sim.py --mode closed-loop --fra --open-scope
+   ```
+   若需直接自动综合 `3P3Z` 并复验：
+   ```sh
+   PYTHONPATH=.:scope python3 tools/fra_sweep.py \
+     --runner user_config/projects/<工程名>/out/user_sim \
+     --config user_config/projects/<工程名>/01_sim_config.json \
+     --mode complete_loop \
+     --ctrl-json topologies/buck_vmc/buck_vmc_ctrl_baseline.json \
+     --auto-design \
+     --out-csv user_config/projects/<工程名>/out/loop_before.csv \
+     --out-ctrl-json user_config/projects/<工程名>/out/ctrl_tuned.json \
+     --out-ctrl-h user_config/projects/<工程名>/out/ctrl_tuned.h
+   ```
+4. **验收通过判据**：
+   - **安全与门极**：`shoot_through_samples == 0`、`min_deadtime_red_ns` / `min_deadtime_fed_ns` 与设置相符、`ost == 0`；
+   - **数字算力**：`dsp_adc_get_int_overruns(...) == 0`；
+   - **时域与频域**：稳态 `vout_v` 均值与纹波 `window_p2p` 达标；FRA 扫频 `saturated_points == 0`、`quality_summary.warning_count == 0`、`PM >= 45°`、`GM >= 6 dB`；
+   - **桌面复核**：同一 `Scope` 窗口既看 `.wfs` 时域/死区/求解器诊断，也通过 `tools/open_scope.py <fra.csv>` 看 Bode 图并叠加整定前后曲线。

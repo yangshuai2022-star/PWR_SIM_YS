@@ -209,9 +209,11 @@ class BodeWidget(Qt.QWidget):
 
             pen = pg.mkPen(color=color, width=2.2 if idx == 0 else 1.7,
                            style=QtCore.Qt.PenStyle.SolidLine if idx == 0 else QtCore.Qt.PenStyle.DashLine)
-            self.mag_plot.plot(f, mag, pen=pen, symbol="o", symbolSize=5 if idx == 0 else 4,
+            sym = ("o" if len(f) <= 60 else None)
+            sym_size = 5 if idx == 0 else 4
+            self.mag_plot.plot(f, mag, pen=pen, symbol=sym, symbolSize=sym_size,
                                symbolBrush=color, symbolPen=None, name=name)
-            self.phase_plot.plot(f, phase, pen=pen, symbol="o", symbolSize=5 if idx == 0 else 4,
+            self.phase_plot.plot(f, phase, pen=pen, symbol=sym, symbolSize=sym_size,
                                  symbolBrush=color, symbolPen=None, name=name)
 
             kind = meta.get("measurement_kind", "complete_loop")
@@ -226,7 +228,7 @@ class BodeWidget(Qt.QWidget):
                 sat_cnt = len(meta.get("saturated_points", ()))
                 prefix = "" if idx == 0 else f"[{name}] "
                 summary_parts.append(
-                    f"{prefix}Fc={fc_str} · PM={pm_str} · GM={gm_str} · Ms={ms_str} · {stab.status}"
+                    f"{prefix}{len(f)} pts · Fc={fc_str} · PM={pm_str} · GM={gm_str} · Ms={ms_str} · {stab.status}"
                     + (f" · 饱和点={sat_cnt}" if sat_cnt else "")
                     + (f" · 质量警告={qual.warning_count}" if qual.warning_count else "")
                 )
