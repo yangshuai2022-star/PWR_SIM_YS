@@ -1,0 +1,107 @@
+{
+  "schema": "sim_ys.plecs_import.v1",
+  "model_family": "boost_pfc_charge_offtime",
+  "name": "PI_PFC_DCM_CRM_1223",
+  "source_plecs": "/Users/yangshuai/Library/CloudStorage/OneDrive-个人/plecs/PLECS4_5_3/PI_PFC_DCM_CRM_1223.plecs",
+  "plecs_version": "4.5",
+  "simulation": {
+    "start_time_s": 0.0,
+    "time_span_s": 5.0,
+    "solver": "auto",
+    "max_step_s": 5e-07,
+    "init_step_s": 5e-07,
+    "rel_tol": 5e-07,
+    "init_vars": {
+      "Ts": 1.5151515151515151e-05,
+      "ts": 1.5151515151515151e-05
+    }
+  },
+  "power_stage": {
+    "ac_source": {
+      "v_peak_v": 311.0,
+      "rms_v": 219.91020894901627,
+      "freq_hz": 50.0,
+      "phase_rad": 0.0
+    },
+    "inductor": {
+      "l_h": 0.00033,
+      "r_esr_ohm": 0.02,
+      "i_init_a": 0.0
+    },
+    "mosfet": {
+      "r_on_ohm": 0.1
+    },
+    "boost_diode": {
+      "vf_v": 1.5,
+      "r_on_ohm": 0.0
+    },
+    "rect_cap": {
+      "c_f": 1e-06,
+      "r_esr_ohm": 0.002,
+      "v_init_v": 300.0
+    },
+    "bus_cap": {
+      "c_f": 0.00076,
+      "r_esr_ohm": 0.02,
+      "v_init_v": 0.0
+    },
+    "load": {
+      "type": "const_r",
+      "r_ohm": 600.0
+    }
+  },
+  "control": {
+    "vo_set_v": 400.0,
+    "zoh_ts_s": 1e-05,
+    "rms_ts_s": 0.0001,
+    "rms_fs_hz": 50.0,
+    "iac_lpf_wc_rad_s": 6283.185307179586,
+    "vac_disp_scale": 0.075,
+    "int_on_gain": 10.0,
+    "int_off_gain": 1000.0,
+    "int_off_threshold": 0.9,
+    "pi": {
+      "kp": 0.0085,
+      "ki_eff": 1.7000000000000002,
+      "ki_param_s": 0.005,
+      "ts_s": 1.5151515151515151e-05,
+      "u_min": 0.001,
+      "u_max": 65.0
+    }
+  },
+  "netlist_summary": {
+    "component_count": 59,
+    "connection_count": 73,
+    "component_types": {
+      "ACVoltageSource": 1,
+      "Ammeter": 3,
+      "Capacitor": 2,
+      "Comparator": 2,
+      "Constant": 2,
+      "Diode": 6,
+      "Display": 2,
+      "From": 7,
+      "Gain": 4,
+      "Goto": 5,
+      "Ground": 1,
+      "Inductor": 1,
+      "Integrator": 2,
+      "MosfetWithDiode": 1,
+      "Product": 1,
+      "Reference": 3,
+      "Resistor": 4,
+      "Scope": 3,
+      "SignalMux": 1,
+      "Subsystem": 1,
+      "Sum": 2,
+      "TransferFunction": 1,
+      "Voltmeter": 2,
+      "ZeroOrderHold": 2
+    },
+    "scopes": [
+      "Scope1",
+      "Scope2",
+      "Scope3"
+    ]
+  }
+}
