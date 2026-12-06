@@ -2,7 +2,7 @@
 
 本手册供协助电力电子工程师开展仿真的 AI Agent 阅读执行，提供从“读取用户工程 → 剥离固件 → 接入 `peripherals/` → 跑通闭环 → 自动分析 `.wfs` 波形”的完整操作细则与代码骨架。
 
-> **优先入口 (`user_config/`)**：新建或接入用户工程请直接将 `user_config/template_step_by_step/` 复制到 `user_config/projects/<工程名>/`，仅修改 `01_sim_config.json`、`02_user_controller.h`、`03_user_plant.c` 并运行 `04_run_sim.py`；不要直接修改 `core/` 或 `include/sim_ys/`。
+> 客户工程从 `user_config/template_step_by_step/` 取骨架，在客户 DSP 仓库的 `sim/<工况>/` 保存配置和控制绑定；SIM_YS 自带示例放在 `user_config/projects/`。完整的送审与运行证据流程见[客户模型接入与无头 SIL 仿真交付](CUSTOMER_SIL_EVIDENCE.md)。
 
 ---
 

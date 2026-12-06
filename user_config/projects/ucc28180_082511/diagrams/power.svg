@@ -1,0 +1,299 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1560" height="1500" viewBox="0 0 1560 1500" role="img" aria-labelledby="title desc">
+  <title id="title">UCC28180_082511 · SIM_YS 功率级与采样电路</title>
+  <desc id="desc">按 SIMPLIS 网表绘制的单相整流桥 Boost PFC 与取样网络，标出实际运行的 C 模型、电阻分流回路、独立地参考、预充及升压二极管极性，以及 SIM_YS 省略的原 TX1。网名后数字为 SIMPLIS 电气节点。</desc>
+  <style>
+    text { font: 17px "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; fill: #182737; }
+    .title { font-size: 36px; font-weight: 700; }
+    .heading { font-size: 23px; font-weight: 700; }
+    .sub { font-size: 18px; fill: #4b5e72; }
+    .note { font-size: 16px; fill: #4b5e72; }
+    .part { font-size: 16px; font-weight: 650; }
+    .net { font-size: 16px; font-weight: 650; fill: #075882; }
+    .ref { fill: #8b4c18; }
+    .mono { font-family: "SFMono-Regular", Menlo, Consolas, monospace; font-size: 15px; }
+    .sym, .wire, .port { fill: none; stroke: #26394b; stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; }
+    .alt, .altSym { fill: none; stroke: #9b5d2d; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+    .alt { stroke-dasharray: 5 5; }
+    .sig { fill: none; stroke: #13739b; stroke-width: 2.1; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 4 4; }
+    .dot { fill: #26394b; }
+    .altDot { fill: #9b5d2d; }
+    .frame { fill: #fff; stroke: #cedae4; stroke-width: 1.4; }
+    .rule { fill: none; stroke: #dce6ed; stroke-width: 1.2; }
+    .band { fill: #f3f7fa; }
+    .altBand { fill: #fdf8f2; }
+  </style>
+  <defs>
+    <path id="res" d="M-47 0H-31l5-9 8 18 8-18 8 18 8-18 8 18 8-18 8 18 5-9h12"/>
+    <path id="ind" d="M-50 0h12a9.5 9.5 0 0 1 19 0 9.5 9.5 0 0 1 19 0 9.5 9.5 0 0 1 19 0 9.5 9.5 0 0 1 19 0h12"/>
+    <path id="dio" d="M-31 0h21M-10-10L9 0l-19 10ZM9 0h22M9-11v22"/>
+    <path id="zener" d="M-31 0h21M-10-10L9 0l-19 10ZM9 0h22M4-14l5 3v22l5 3"/>
+    <path id="cap" d="M0-32v27m-13 0h26m-26 10h26M0 5v27"/>
+    <path id="loadCap" d="M0-32v27m-14 0h28m-14 10q-7 0-14 4m14-4q7 0 14 4M0 5v27M18-16h10m-5-5v10"/>
+    <path id="ground" d="M0 0v10m-13 0h26m-22 5h18m-14 5h10"/>
+    <path id="switch" d="M-33 0h18m30 0h18m-28-16-19 14"/>
+    <g id="v0"><circle r="15" fill="#fff"/><path d="M-28 0h13m30 0h13M-10 0h7m-3.5-3.5v7M3 0h7"/></g>
+    <g id="acSource"><circle r="21" fill="#fff"/><path d="M0-38v17m0 42v17M-12 0c5-13 9-13 13 0s8 13 13 0"/></g>
+    <g id="nmos">
+      <path d="M0-62v28h-23m0-4v12m0 18V8m0 18v12m0-4H0v28m-33-90v56m0-28h-30M-23 0H0v33"/>
+      <path d="M-18-4l-5 4 5 4"/>
+    </g>
+  </defs>
+
+  <rect width="1560" height="1500" fill="#fff"/>
+  <text x="38" y="62" class="title">UCC28180_082511 · 功率级与采样电路</text>
+  <text x="39" y="96" class="sub">节点编号沿用 SIMPLIS 网表。实线表示本次 SIM_YS 电路或其行为等效，琥珀虚线标出仅在原网表中保留的支路。</text>
+
+  <rect x="38" y="119" width="1484" height="566" rx="12" class="frame"/>
+  <text x="64" y="158" class="heading">桥式整流、预充与 Boost 主回路</text>
+  <text x="1495" y="157" class="mono note" text-anchor="end">plant.h · ucc_plant_nodes() / ucc_plant_rhs()</text>
+
+  <!-- V9/S6 and the bridge use the same named ACL/ACN nodes. -->
+  <g id="input-v9-s6">
+    <use href="#acSource" x="95" y="428" class="sym"/>
+    <path class="wire" d="M95 390V345h44m94 0h18M95 466v36h145"/>
+    <use href="#res" x="186" y="345" class="sym"/>
+    <circle class="port" cx="251" cy="345" r="4"/><circle class="port" cx="240" cy="502" r="4"/>
+    <text x="185" y="330" class="part" text-anchor="middle">S6 · 1 mΩ 等效</text>
+    <text x="251" y="376" class="net" text-anchor="end">ACL · 471</text>
+    <text x="240" y="527" class="net" text-anchor="end">ACN · 474</text>
+    <text x="128" y="426" class="part">V9</text>
+    <text x="128" y="451" class="note">110 V RMS · 50 Hz</text>
+    <text x="104" y="369" class="note">253</text>
+  </g>
+  <g id="bridge-br1">
+    <rect x="283" y="329" width="224" height="173" rx="9" class="frame"/>
+    <text x="394" y="355" class="part" text-anchor="middle">BR1</text>
+    <path class="wire" d="M307 391v154H548m-241-154h8m62 0h52m62 0h1V255m-185 212h8m62 0h52m62 0h1v-76"/>
+    <use href="#dio" x="346" y="391" class="sym"/><use href="#dio" x="460" y="391" class="sym"/>
+    <use href="#dio" x="346" y="467" class="sym"/><use href="#dio" x="460" y="467" class="sym"/>
+    <circle class="dot" cx="307" cy="467" r="4.4"/><circle class="dot" cx="492" cy="391" r="4.4"/>
+    <circle class="dot" cx="403" cy="391" r="4.4"/><circle class="dot" cx="403" cy="467" r="4.4"/>
+    <path class="wire" d="M403 391v17m0 59v9"/>
+    <text x="403" y="431" class="net" text-anchor="middle">ACL · 471</text>
+    <text x="403" y="495" class="net" text-anchor="middle">ACN · 474</text>
+    <text x="310" y="388" class="net" text-anchor="end">−</text>
+    <text x="496" y="386" class="net">+</text>
+  </g>
+
+  <g id="precharge-r3-d5-d12">
+    <path class="wire" d="M492 255v-57h134m94 0h105m62 0h103m62 0h179v57"/>
+    <use href="#res" x="673" y="198" class="sym"/>
+    <use href="#dio" x="856" y="198" class="sym"/>
+    <use href="#dio" x="1021" y="198" class="sym"/>
+    <text x="673" y="185" class="part" text-anchor="middle">R3 · 5 Ω</text>
+    <text x="856" y="185" class="part" text-anchor="middle">D5</text>
+    <text x="1021" y="185" class="part" text-anchor="middle">D12</text>
+    <text x="769" y="219" class="note" text-anchor="middle">249</text>
+    <text x="942" y="219" class="note" text-anchor="middle">250</text>
+    <text x="1087" y="184" class="net">预充 → VOUT</text>
+  </g>
+  <g id="boost-inductor-l2-d6">
+    <path class="wire" d="M492 255h170m100 0h30m94 0h22m56 0h133m62 0h330"/>
+    <use href="#ind" x="712" y="255" class="sym"/>
+    <use href="#res" x="839" y="255" class="sym"/>
+    <use href="#v0" x="936" y="255" class="sym"/>
+    <use href="#dio" x="1128" y="255" class="sym"/>
+    <circle class="dot" cx="492" cy="255" r="4.4"/><circle class="dot" cx="1231" cy="255" r="4.4"/>
+    <circle class="port" cx="1489" cy="255" r="4"/>
+    <text x="711" y="235" class="part" text-anchor="middle">L2 · 330 µH</text>
+    <text x="839" y="235" class="part" text-anchor="middle">R2 · 50 mΩ</text>
+    <text x="935" y="288" class="note" text-anchor="middle">IPROBE1 · 0 V</text>
+    <text x="1128" y="235" class="part" text-anchor="middle">D6</text>
+    <text x="499" y="242" class="net">整流正端 · 248</text>
+    <text x="1005" y="241" class="net" text-anchor="middle">SW · 258</text>
+    <text x="1491" y="235" class="net" text-anchor="end">VOUT · 470</text>
+  </g>
+
+  <g id="c3-r1-and-r6">
+    <path class="wire" d="M548 255v93m0 64v29m0 94v10h114m94 0h42"/>
+    <use href="#cap" x="548" y="380" class="sym"/>
+    <use href="#res" transform="translate(548 488) rotate(90)" class="sym"/>
+    <use href="#res" x="709" y="545" class="sym"/>
+    <use href="#ground" x="798" y="545" class="sym"/>
+    <path class="wire" d="M665 545v-59h55"/>
+    <circle class="port" cx="720" cy="486" r="4"/>
+    <circle class="dot" cx="548" cy="255" r="4.4"/><circle class="dot" cx="548" cy="545" r="4.4"/>
+    <circle class="dot" cx="665" cy="545" r="4.4"/>
+    <text x="570" y="385" class="part">C3 · 1 µF</text>
+    <text x="559" y="434" class="note">264</text>
+    <text x="570" y="490" class="part">R1 · 1 mΩ</text>
+    <text x="665" y="474" class="net">IAC_N_SEN · 475</text>
+    <text x="709" y="533" class="part" text-anchor="middle">R6 · 4 mΩ</text>
+    <text x="798" y="585" class="net" text-anchor="middle">0</text>
+  </g>
+  <g id="q1-nmos-and-body-diode">
+    <path class="wire" d="M1005 255v99m0 124v67h75m0-290v130m0 62v98m-238-129h100"/>
+    <use href="#nmos" x="1005" y="416" class="sym"/>
+    <use href="#dio" transform="translate(1080 416) rotate(-90)" class="sym"/>
+    <use href="#ground" x="1005" y="545" class="sym"/>
+    <circle class="dot" cx="1005" cy="255" r="4.4"/><circle class="dot" cx="1080" cy="255" r="4.4"/>
+    <circle class="dot" cx="1005" cy="545" r="4.4"/><circle class="port" cx="842" cy="416" r="4"/>
+    <text x="841" y="403" class="net">Q1 门极事件</text>
+    <text x="944" y="452" class="part" text-anchor="end">Q1 · NMOS</text>
+    <text x="944" y="474" class="note" text-anchor="end">R<tspan baseline-shift="sub" font-size="12">DS(on)</tspan> 40 mΩ</text>
+    <text x="1097" y="422" class="note">体二极管</text>
+    <text x="1019" y="368" class="note">D</text>
+    <text x="1019" y="485" class="note">S</text>
+    <text x="1005" y="585" class="net" text-anchor="middle">0</text>
+  </g>
+
+  <g id="output-and-load">
+    <path class="wire" d="M1231 255v85m0 64v22m0 94v25h241m-121-290v117m0 94v79m121-290v69m0 94v39m0 66v22"/>
+    <use href="#loadCap" x="1231" y="372" class="sym"/>
+    <use href="#res" transform="translate(1231 473) rotate(90)" class="sym"/>
+    <use href="#res" transform="translate(1351 419) rotate(90)" class="sym"/>
+    <use href="#res" transform="translate(1472 371) rotate(90)" class="sym"/>
+    <g class="sym" transform="translate(1472 490) rotate(90)">
+      <use href="#switch"/><circle cx="-15" r="2.7" fill="#fff"/><circle cx="15" r="2.7" fill="#fff"/>
+    </g>
+    <path class="sig" d="M1500 467v13l-10 6"/>
+    <path d="M1495 477l-6 9 10-1" fill="none" stroke="#13739b" stroke-width="2.1" stroke-linejoin="round"/>
+    <use href="#ground" x="1351" y="545" class="sym"/>
+    <circle class="dot" cx="1351" cy="255" r="4.4"/><circle class="dot" cx="1472" cy="255" r="4.4"/>
+    <circle class="dot" cx="1351" cy="545" r="4.4"/>
+    <text x="1210" y="340" class="part" text-anchor="end">C4 · 1.2 mF</text>
+    <text x="1210" y="427" class="note" text-anchor="end">271</text>
+    <text x="1210" y="475" class="part" text-anchor="end">R4 · 20 mΩ</text>
+    <text x="1367" y="425" class="part">R12 · 1 kΩ</text>
+    <text x="1456" y="373" class="part" text-anchor="end">R13 · 100 Ω</text>
+    <text x="1455" y="453" class="note" text-anchor="end">263</text>
+    <text x="1450" y="493" class="part" text-anchor="end">S4</text>
+    <text x="1450" y="520" class="note" text-anchor="end">V10 控制</text>
+    <text x="1351" y="585" class="net" text-anchor="middle">0</text>
+  </g>
+
+  <rect x="60" y="601" width="1440" height="66" rx="8" class="band"/>
+  <text x="78" y="625" class="note">V9 用两个 1 kHz 极点的解析响应。BR1 四管按对称路径化简。预充支路合并为 V<tspan baseline-shift="sub" font-size="12">F</tspan> = 1.50 V、R<tspan baseline-shift="sub" font-size="12">on</tspan> = 5.02 Ω，D6 为 1.00 V、10 mΩ。</text>
+  <text x="78" y="650" class="note">R6 把桥负端 475 与参考地 0 分开，忽略 R7 取样对 R6 的负载。V10 为 3 Hz、50%，仿真以 S4 闭合开始。门极事件驱动 Q1 电导，体二极管按分段线性计算。</text>
+
+  <rect x="38" y="704" width="907" height="371" rx="12" class="frame"/>
+  <text x="64" y="744" class="heading">CS 电流反馈</text>
+  <text x="920" y="742" class="mono note" text-anchor="end">plant.h · ucc_plant_rhs()</text>
+  <g id="cs-r7-c2-d14-x3">
+    <path class="wire" d="M75 831h72m94 0h109m56 0h25m94 0h82m-329 0v51m0 64v23h57m0-138v52m0 62v24m212-138v-50h24m94 0h65v87H687m43 0h124"/>
+    <circle class="port" cx="75" cy="831" r="4"/><circle class="port" cx="854" cy="868" r="4"/>
+    <use href="#res" x="194" y="831" class="sym"/>
+    <use href="#cap" x="278" y="914" class="sym"/>
+    <use href="#zener" transform="translate(335 914) rotate(-90)" class="sym"/>
+    <use href="#v0" transform="translate(378 831) rotate(180)" class="sym"/>
+    <use href="#res" x="478" y="831" class="sym"/>
+    <use href="#res" x="618" y="781" class="sym"/>
+    <path class="sym" d="M607 811v114l80-57Z"/>
+    <path class="wire" d="M607 904H472v18m0 56h63m0-74v18m105-87v-25m0 91v60"/>
+    <use href="#res" transform="translate(472 950) rotate(90) scale(.6)" class="sym"/>
+    <use href="#res" transform="translate(535 950) rotate(90) scale(.6)" class="sym"/>
+    <use href="#ground" x="278" y="969" class="sym"/>
+    <use href="#ground" x="472" y="978" class="sym"/>
+    <use href="#ground" x="640" y="961" class="sym"/>
+    <circle class="port" cx="640" cy="810" r="4"/>
+    <circle class="dot" cx="278" cy="831" r="4.4"/><circle class="dot" cx="335" cy="831" r="4.4"/>
+    <circle class="dot" cx="547" cy="831" r="4.4"/><circle class="dot" cx="730" cy="868" r="4.4"/>
+    <circle class="dot" cx="535" cy="904" r="4.4"/>
+    <circle class="dot" cx="472" cy="978" r="4.4"/>
+    <text x="72" y="811" class="net">IAC_N_SEN · 475</text>
+    <text x="194" y="856" class="part" text-anchor="middle">R7 · 220 Ω</text>
+    <text x="278" y="811" class="net" text-anchor="middle">287</text>
+    <text x="405" y="812" class="note" text-anchor="middle">288</text>
+    <text x="349" y="866" class="note">IPROBE2 · 0 V</text>
+    <text x="478" y="813" class="part" text-anchor="middle">R21 · 10 kΩ</text>
+    <text x="584" y="818" class="note" text-anchor="middle">282</text>
+    <text x="559" y="892" class="note">277</text>
+    <text x="618" y="834" class="part">−</text>
+    <text x="618" y="908" class="part">+</text>
+    <text x="633" y="874" class="part">X3</text>
+    <text x="618" y="765" class="part" text-anchor="middle">R22 · 50 kΩ</text>
+    <text x="650" y="816" class="net">VCC · 476</text>
+    <text x="768" y="853" class="net">CS · 477</text>
+    <text x="260" y="918" class="part" text-anchor="end">C2 · 1 nF</text>
+    <text x="360" y="922" class="part">D14</text>
+    <text x="360" y="945" class="note">9 V</text>
+    <text x="461" y="940" class="note" text-anchor="end">R14</text><text x="461" y="961" class="note" text-anchor="end">10 kΩ</text>
+    <text x="546" y="940" class="note">R20</text><text x="546" y="961" class="note">50 kΩ</text>
+    <text x="278" y="1008" class="net" text-anchor="middle">0</text>
+    <text x="472" y="1015" class="net" text-anchor="middle">0</text>
+    <text x="640" y="998" class="net" text-anchor="middle">0</text>
+    <text x="755" y="925" class="note">V2：0 → 20 V</text>
+    <text x="755" y="949" class="note">t = 100 ms</text>
+  </g>
+  <rect x="60" y="1025" width="863" height="35" rx="7" class="band"/>
+  <text x="74" y="1048" class="note">C2、D14 与 X3 采用状态方程。X3 输出范围 0～20 V，最大摆率 1 V/µs。</text>
+
+  <rect x="967" y="704" width="555" height="371" rx="12" class="frame"/>
+  <text x="993" y="744" class="heading">FB 输出电压反馈</text>
+  <text x="1496" y="742" class="mono note" text-anchor="end">plant.h + run.c</text>
+  <g id="fb-r8-r9-c5-d17">
+    <path class="wire" d="M1133 776h45v16m0 76v15h280m-280 0v8m0 76v11h115m0-95v4m0 64v27"/>
+    <use href="#res" transform="translate(1178 830) rotate(90) scale(.809)" class="sym"/>
+    <use href="#res" transform="translate(1178 929) rotate(90) scale(.809)" class="sym"/>
+    <use href="#cap" x="1293" y="919" class="sym"/>
+    <use href="#ground" x="1178" y="978" class="sym"/>
+    <use href="#ground" x="1410" y="978" class="altSym"/>
+    <path class="alt" d="M1410 883v5m0 62v28"/>
+    <use href="#zener" transform="translate(1410 919) rotate(-90)" class="altSym"/>
+    <circle class="port" cx="1133" cy="776" r="4"/><circle class="port" cx="1458" cy="883" r="4"/>
+    <circle class="dot" cx="1178" cy="883" r="4.4"/><circle class="dot" cx="1293" cy="883" r="4.4"/>
+    <circle class="altDot" cx="1410" cy="883" r="4.4"/>
+    <circle class="dot" cx="1178" cy="978" r="4.4"/>
+    <text x="1119" y="782" class="net" text-anchor="end">VOUT · 470</text>
+    <text x="1160" y="833" class="part" text-anchor="end">R8 · 1.8 MΩ</text>
+    <text x="1160" y="936" class="part" text-anchor="end">R9 · 11.35 kΩ</text>
+    <text x="1277" y="871" class="net">FB · 472</text>
+    <text x="1310" y="925" class="part">C5</text>
+    <text x="1310" y="947" class="note">100 pF</text>
+    <text x="1427" y="924" class="part ref">D17</text>
+    <text x="1427" y="946" class="note ref">9 V</text>
+    <text x="1178" y="1015" class="net" text-anchor="middle">0</text>
+    <text x="1410" y="1015" class="note ref" text-anchor="middle">0</text>
+  </g>
+  <rect x="989" y="1025" width="511" height="35" rx="7" class="band"/>
+  <text x="1003" y="1048" class="note">分压负载按直流值计。C5 用约 1.13 µs 的一阶响应。</text>
+
+  <rect x="38" y="1094" width="1484" height="334" rx="12" class="frame"/>
+  <text x="64" y="1135" class="heading ref">原网表 TX1 电流互感器支路</text>
+  <text x="64" y="1160" class="note">原理连线以琥珀色显示。</text>
+  <g id="original-tx1-only">
+    <path class="alt" d="M104 1204h206v41m0 100v42H103m109-183v41m0 100v42m216-42v39m0-139v-41h204m62 0h53v48m0 94v38M556 1204v38"/>
+    <use href="#ind" transform="translate(212 1295) rotate(90)" class="altSym"/>
+    <use href="#ind" transform="translate(310 1295) rotate(90)" class="altSym"/>
+    <use href="#ind" transform="translate(428 1295) rotate(-90)" class="altSym"/>
+    <use href="#res" transform="translate(556 1289) rotate(90)" class="altSym"/>
+    <use href="#cap" x="556" y="1368" class="altSym"/>
+    <use href="#dio" x="663" y="1204" class="altSym"/>
+    <use href="#res" transform="translate(747 1299) rotate(90)" class="altSym"/>
+    <use href="#ground" x="428" y="1384" class="altSym"/>
+    <use href="#ground" x="556" y="1400" class="altSym"/>
+    <use href="#ground" x="747" y="1384" class="altSym"/>
+    <circle cx="104" cy="1204" r="4" fill="#fff" stroke="#9b5d2d" stroke-width="2"/>
+    <circle cx="103" cy="1387" r="4" fill="#fff" stroke="#9b5d2d" stroke-width="2"/>
+    <circle class="altDot" cx="212" cy="1204" r="4.4"/><circle class="altDot" cx="212" cy="1387" r="4.4"/>
+    <circle class="altDot" cx="556" cy="1204" r="4.4"/>
+    <circle class="altDot" cx="296" cy="1256" r="3.5"/><circle class="altDot" cx="442" cy="1256" r="3.5"/>
+    <path d="M361 1256v78m12-78v78" class="altSym"/>
+    <text x="104" y="1190" class="net ref">SW · 258</text>
+    <text x="106" y="1374" class="net ref">Q1.D · 267</text>
+    <text x="193" y="1300" class="part ref" text-anchor="end">L<tspan baseline-shift="sub" font-size="12">TX1</tspan> · 1 µH</text>
+    <text x="369" y="1243" class="part ref" text-anchor="middle">TX1 · 1:100</text>
+    <text x="465" y="1190" class="note ref">259</text>
+    <text x="663" y="1190" class="part ref" text-anchor="middle">D2</text>
+    <text x="710" y="1190" class="note ref">260</text>
+    <text x="574" y="1294" class="part ref">R11 · 1 kΩ</text>
+    <text x="572" y="1339" class="note ref">265</text>
+    <text x="574" y="1370" class="part ref">C8 · 10 nF</text>
+    <text x="766" y="1305" class="part ref">R16 · 20 Ω</text>
+    <text x="446" y="1401" class="note ref">0</text><text x="573" y="1414" class="note ref">0</text><text x="765" y="1401" class="note ref">0</text>
+  </g>
+  <path class="rule" d="M868 1158v242"/>
+  <rect x="895" y="1179" width="598" height="202" rx="8" class="altBand"/>
+  <text x="917" y="1210" class="part ref">SIM_YS 等效范围</text>
+  <text x="917" y="1240" class="note">TX1 一次位于 258 和 Q1 漏极 267 之间。</text>
+  <text x="917" y="1265" class="note">主图直接接合这两点，省略 TX1 二次负载反射。</text>
+  <text x="917" y="1290" class="note">电流反馈来自 R6 / R7 / C2 / X3。</text>
+  <text x="917" y="1315" class="note">原 Q1 门极为 R18 ∥ D7，C 模型用开关事件驱动电导。</text>
+  <text x="917" y="1340" class="note">V14 / S5 备用输入和辅助交流检测负载省略。</text>
+  <text x="917" y="1365" class="note">FB 侧省略 D17 及其他高阻输入的负载。</text>
+
+  <path class="rule" d="M38 1453h1484"/>
+  <text x="39" y="1482" class="note">同名端口连接，实心圆表示接点。0 是 Q1 源极、负载和控制参考地；475 是整流桥负端。</text>
+  <text x="1521" y="1482" class="note" text-anchor="end">网表 UCC28180_082511.net / .deck　·　C 模型 plant.h / run.c</text>
+</svg>

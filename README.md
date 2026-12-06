@@ -2,15 +2,15 @@
 
 **简体中文** | [English](README_EN.md)
 
-> Release `v0.1.1`（同步自 `main`）：Open-Core 变步长开关级电力电子仿真、DSP 软硬件外设全闭环建模、240 点多核虚拟扫频 (Virtual FRA)、自动 `H(z)` / `C99` 整定与统一桌面示波器（波形 + Bode）已全部完成端到端实测与四项隔离门禁验证。
+> Release `v0.2.0`（同步自 `main`）：新增守恒型 **MNA-DAE 网表引擎 (`sim_ys_circuit.h`)**、连续 **ABM 行为建模与时序数字逻辑 (`sim_ys_abm`)**、**UCC28180 连续 PFC 模型** 与 **macOS arm64 + Windows 11 x64 双平台预编译二进制 (`libsim_ys_core.dylib` / `sim_ys_core.dll`)**，连同 240 点多核 Virtual FRA 与统一桌面示波器全部通过四项隔离门禁验证。
 
 > **免许可证费用的工程级开关电源仿真与数字控制闭环验证平台——让用户真实 C99 控制代码直接在变步长开关电路与 DSP 外设时序中运行，并一键完成 Virtual FRA 扫频、裕度评估与示波器复核。**
 
-TR-BDF2 Variable-Step Stiff ODE · Superdense-Time Events · DSP Peripherals (PWM / PFM / PS / ADC / DAC / COMP / XBAR) · 240-pt Virtual FRA · Exact H(z) & C99 · Unified Waveform & Bode Scope · Open-Core ABI
+TR-BDF2 Variable-Step Stiff ODE · MNA-DAE Netlist · Continuous ABM & Logic · Superdense-Time Events · DSP Peripherals · 240-pt Virtual FRA · Exact H(z) & C99 · macOS arm64 + Windows 11 x64 · Open-Core ABI
 
 ![Python](https://img.shields.io/badge/Python-%3E%3D3.10-blue)
 ![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20arm64-black)
-![Windows](https://img.shields.io/badge/Windows%2011-x64%20(Release)-0078D6)
+![Windows](https://img.shields.io/badge/Windows%2011-x64%20(Ready)-0078D6)
 [![GitHub Release](https://img.shields.io/github/v/release/yangshuai2022-star/PWR_SIM_YS)](https://github.com/yangshuai2022-star/PWR_SIM_YS/releases/latest)
 ![License](https://img.shields.io/badge/License-Open--Core%20Non--Commercial-orange)
 
@@ -20,7 +20,7 @@ TR-BDF2 Variable-Step Stiff ODE · Superdense-Time Events · DSP Peripherals (PW
 
 1. **真实 DSP 软硬件闭环，而不是理想数学框图**：每个开关周期按真实芯片时序推进——`PWM/PFM/PS SOC 触发 -> ADC S+H 与转换延时 -> ADCINT ISR (默认 5 µs 计算延时) -> 影子寄存器写入 -> ZERO 装载 -> 互补死区 RED/FED -> PWL/MOSFET Coss 功率级`，同步建模纳秒级 `DAC + 周期斜坡 + COMP(LEB + 35 ns 延时) + XBAR CBC/OST` 硬件快保护路径。
 2. **精确离散 $H(z)$ 语义，禁止二次重拟合**：下游控制器包装 (`SimDiscreteTf`) 与 C99 头文件直接使用 `power_control_tools` 产出的精确 `sos` / `b,a` 差分方程系数与抗饱和状态冻结逻辑，并强校验控制器 `fs_hz == f_sw_hz`。
-3. **开源外壳与闭源计算内核清晰隔离**：底层数值积分引擎通过仅含 `40` 个 `sim_ys_*` / `wfs_writer_*` 不透明句柄 API 的脱敏动态库提供；外设层、功率/模拟/逻辑原语、控制算法、拓扑示例、工具链与桌面示波器**全部开源可读、可自由扩展**。
+3. **开源外壳与闭源计算内核清晰隔离**：底层 `TR-BDF2` / `MNA-DAE` / `PWL` / `WFS` 数值内核通过仅含 `95` 个 `sim_ys_*` / `wfs_writer_*` 不透明句柄 API 的脱敏动态库提供；DSP 外设、模拟/逻辑/ABM 行为建模库、控制算法、拓扑示例、工具链与桌面示波器**全部开源可读、可自由扩展**。
 4. **软件指标与硬件签核严格分层**：编译通过、时域稳态指标、`0` 直通、`0` ISR 过载和 Bode 相位/增益裕度仅代表**软件与模型级证据**，不替代实际功率板的高压隔离、散热与实测环路签核。
 
 ---
@@ -61,13 +61,14 @@ flowchart TD
 
 | 模块 | 关键能力 | 对应目录 / 入口 |
 | :--- | :--- | :--- |
-| **Open-Core 数值求解器** | 刚性变步长 `TR-BDF2`、`Superdense-Time` 混合事件调度、稠密 LU、PWL 矩阵指数、ps 级体二极管/`Coss` 换相解析与单文件 `.wfs`（含求解器步长/Newton 迭代诊断通道） | `lib/`、`include/sim_ys/`、`python/sim_ys/` |
+| **Open-Core 数值求解与 MNA 引擎** | 刚性变步长 `TR-BDF2`、守恒型 `MNA-DAE` 网表求解 (`sim_ys_circuit.h`)、`Superdense-Time` 混合事件、稠密 LU (`SimScaledLu`)、PWL 矩阵指数与单文件 `.wfs` 归档 | `lib/`、`include/sim_ys/`、`python/sim_ys/` |
+| **连续 ABM 与数字逻辑器件库** | 连续运放/跨导放大/滞回比较器/ZCD/载波、时域 `TABLE/FREQ` 卷积、D/SR/JK 触发器、计数器、非线性 `I-V` 器件与 `sim_ys_abm` 静态包装 | [`devices/`](devices/abm/abm_blocks.c)、[`DC/ANALOG_ABM.md`](DC/ANALOG_ABM.md) |
 | **芯片无关 DSP 外设层** | 兼容 TI C2000 / STM32G474 语义的 `PWM` / `PFM` / `Phase-Shift` 调制器、`ZERO` 影子装载、互补 `RED/FED` 死区、`16` 通道 ADC SOC/EOC、`DAC+斜坡`、`COMP+LEB`、`XBAR CBC/OST` 与 `DspWarmCheckpoint` 热启动快照 | [`peripherals/`](peripherals/dsp_subsystem.h)、[`DC/AGENT_WORKFLOW_GUIDE.md`](DC/AGENT_WORKFLOW_GUIDE.md) |
 | **功率/模拟/控制原语库** | 零 `malloc` 纯 C99 MOSFET（含非线性 `Coss` 表与体二极管）、PWL 二极管、比较器/ZCD、DF2T SOS 滤波器、`SimDiscreteTf`（精确 `H(z)` + 抗饱和）与自动整定 C99 单文件代码生成 | `devices/`、`control/`、`power_control_tools/` |
 | **240 点多核 Virtual FRA** | 零分配 C99 `3x3` 正交最小二乘解调探头、遇到饱和自动缩幅重扫、相位解缠绕、`Fc/PM/GM/Ms/Mt` 计算、旧控制器反嵌与 `1p1z/2p2z/3p3z/type_ii/type_iii/pidf` 自动综合 | [`tools/fra_sweep.py`](tools/fra_sweep.py) |
 | **Step-by-Step 用户工作区** | 四步工程模板 + IDE JSON Schema 悬停提示 + 零依赖物理/DSP 范围前置校验器（`--validate-only`） + 内置可直接运行示例 | [`user_config/`](user_config/README.md)、[`DC/USER_CONFIG_MANUAL.md`](DC/USER_CONFIG_MANUAL.md) |
 | **统一桌面示波器 Scope** | PySide6 + PyQtGraph OpenGL 示波器，同一窗口既支持多轴 `.wfs` 波形/死区/求解器诊断查看，也支持 FRA `.csv` 双图 Bode 浏览与多曲线叠加对比 | `scope/`、[`tools/open_scope.py`](tools/open_scope.py) |
-| **参考拓扑与扩展接入** | 同步 Buck VMC（开环/闭环/FRA）、同步 Buck PCMC（斜坡+LEB+CBC）、有桥 Boost PFC、B2 外部控制插件 (`--ctrl-plugin`) 与 PLECS `.plecs` 一键导入仿真 | `topologies/`、`examples/`、[`tools/plecs_import.py`](tools/plecs_import.py) |
+| **参考拓扑与行为模型案例** | 同步 Buck VMC（开环/闭环/FRA）、同步 Buck PCMC、LLC 半桥、`buck_mna_demo`（MNA 网表）、`abm_compensation` / `current_mirror_ramp`、UCC28180 连续 PFC 与 B2 插件 (`--ctrl-plugin`) | `topologies/`、`examples/`、[`user_config/projects/ucc28180_082511/`](user_config/projects/ucc28180_082511) |
 
 ---
 
@@ -75,8 +76,8 @@ flowchart TD
 
 | 目标平台 | 当前支持状态 | 获取与运行方式 |
 | :--- | :--- | :--- |
-| **macOS Apple Silicon (`arm64`)** | **克隆即可直接运行** | 仓库已内置脱敏 `lib/libsim_ys_core.dylib` 与预编译 `bin/*` |
-| **Windows 11 x64 (`x86_64`)** | **支持（需配套 Release 二进制包）** | 从 [Releases](https://github.com/yangshuai2022-star/PWR_SIM_YS/releases) 下载 `PWR_SIM_YS_windows_x64.zip`，解压 `lib/` 与 `bin/` 至仓库根目录后运行 |
+| **macOS Apple Silicon (`arm64`)** | **克隆即可直接运行** | 仓库已内置脱敏 `lib/libsim_ys_core.dylib`、`lib/libsim_ys_abm.a` 与预编译 `bin/*` |
+| **Windows 11 x64 (`x86_64`)** | **克隆即可直接运行（同步提供 Release 包）** | 仓库已随仓内置 MSVC 编译的 `lib/sim_ys_core.dll`、`lib/sim_ys_core.lib`、`lib/sim_ys_abm.lib` 与 `bin/*.exe`（亦可在 [Releases](https://github.com/yangshuai2022-star/PWR_SIM_YS/releases) 下载对应压缩包） |
 
 > **授权边界（[LICENSE](LICENSE) / [CORE_BINARY_LICENSE.md](CORE_BINARY_LICENSE.md)）**：
 > - 个人学习、高校科研及非商业技术评估可免费使用；
@@ -118,8 +119,8 @@ xattr -dr com.apple.quarantine lib bin
 ```powershell
 git clone https://github.com/yangshuai2022-star/PWR_SIM_YS.git
 cd PWR_SIM_YS
-# 1. 从 GitHub Releases 下载 PWR_SIM_YS_windows_x64.zip，将其中 lib/ 与 bin/ 解压到仓库根目录
-# 2. 运行一键环境配置（需要 Python >= 3.10；如需自行编译 03_user_plant.c 需安装 Visual Studio / Build Tools）
+# 预编译的 sim_ys_core.dll / sim_ys_core.lib / sim_ys_abm.lib 与 bin/*.exe 已随仓内置（亦可从 Releases 单独下载）
+# 运行一键环境配置（需要 Python >= 3.10；如需自行编译 03_user_plant.c 需安装 Visual Studio / Build Tools）
 .\setup_env.ps1
 ```
 
@@ -142,6 +143,12 @@ cd PWR_SIM_YS
 
 # 4) 或者直接一键跑通内置 Step-by-Step 示例（自动校验 -> 编译 -> 闭环 -> 240 点 FRA -> 弹窗看图）
 .venv/bin/python user_config/projects/demo_buck_48v12v/04_run_sim.py --mode closed-loop --fra --open-scope
+
+# 5) 体验新增 UCC28180 连续 PFC / MNA 网表 / ABM 行为建模参考模型
+./bin/ucc28180_pfc ucc_demo.wfs 0.01 50
+./bin/buck_mna_demo --netlist configs/buck_mna_netlist.json --wfs-out mna_demo.wfs
+./bin/abm_compensation --wfs-out abm_demo.wfs
+.venv/bin/python tools/open_scope.py ucc_demo.wfs
 ```
 
 **正常终端预期输出示例**：
@@ -211,13 +218,13 @@ PWR_SIM_YS/
 ├── devices/                  # C99 功率器件（MOSFET/二极管）、模拟比较器/ZCD 与数字逻辑原语
 ├── control/                  # C99 滤波器、补偿器（精确 H(z) SimDiscreteTf）、Clarke/Park/PLL
 ├── power_control_tools/      # 控制器综合、相位解缠绕、Fc/PM/GM/Ms/Mt、反嵌与自动整定引擎
-├── topologies/               # Buck VMC / Buck PCMC / Boost PFC / PLECS 运行入口
+├── topologies/               # Buck VMC / Buck PCMC / LLC 半桥开源拓扑入口
 ├── scope/                    # PySide6 + PyQtGraph 统一时域与 Bode 桌面示波器
 ├── python/sim_ys/            # Python ctypes 封装与轻量 API
 ├── tools/                    # fra_sweep.py / analyze_wfs.py / validate_user_config.py / open_scope.py
-├── examples/ & models/       # B2 控制插件示例、Boost 脉冲回放与 PLECS 导入清单
-├── DC/                       # 安装指南、Step 1-4 参数手册、AI 工作流手册与实测效果附图
-├── lib/ & bin/               # 脱敏 sim_ys_core 动态库与预编译示例（Windows 请由 Releases 补充）
+├── examples/ & configs/      # B2 控制插件、buck_mna_demo、ABM 行为建模与 MNA 网表配置
+├── DC/                       # 安装指南、ABM/逻辑手册、UCC28180 手册、AI 工作流手册与实测附图
+├── lib/ & bin/               # 脱敏 sim_ys_core 双平台库（macOS arm64 + Win11 x64）与预编译运行器
 ├── setup_env.sh / .ps1       # macOS 与 Windows 一键 Python 环境初始化脚本
 └── CMakeLists.txt            # 开源外壳统一构建脚本
 ```
@@ -226,8 +233,12 @@ PWR_SIM_YS/
 
 ## 7. 文档索引
 
+首次接入请按[模拟电路分步建模指南](DC/ANALOG_AGENT_STEP_BY_STEP.md)操作。行为库接入可查 [数字逻辑器件](DC/LOGIC_DEVICES.md)、[运放及比较器](DC/ANALOG_DEVICE_INTERFACES.md)、[ABM 信号块](DC/ABM_SIGNAL_INTERFACES.md)和[电气器件与示例](DC/ANALOG_ABM.md)。
+
 - [安装配置与排障指南 (`DC/SETUP_GUIDE.md`)](DC/SETUP_GUIDE.md)
 - [Step 1–4 参数字典与 SDK 接入手册 (`DC/USER_CONFIG_MANUAL.md`)](DC/USER_CONFIG_MANUAL.md)
+- [连续时间模拟行为模型与 ABM 库 (`DC/ANALOG_ABM.md`)](DC/ANALOG_ABM.md) · [数字逻辑器件 (`DC/LOGIC_DEVICES.md`)](DC/LOGIC_DEVICES.md) · [模拟器件接口 (`DC/ANALOG_DEVICE_INTERFACES.md`)](DC/ANALOG_DEVICE_INTERFACES.md)
+- [SIMPLIS 网表到可修改 C 电路模型：UCC28180 连续 PFC (`DC/SIMPLIS_TO_C_UCC28180.md`)](DC/SIMPLIS_TO_C_UCC28180.md)
 - [AI Agent 外设建模、C2000/STM32 映射与排障手册 (`DC/AGENT_WORKFLOW_GUIDE.md`)](DC/AGENT_WORKFLOW_GUIDE.md)
 - [`user_config/` 使用说明](user_config/README.md) · [`01_sim_config.schema.json`](user_config/01_sim_config.schema.json) · [AI 接入提示词模板](user_config/AGENT_PROMPT_TEMPLATE.md)
 - [Agent 工程操作规范 (`AGENTS.md`)](AGENTS.md)
@@ -240,7 +251,7 @@ PWR_SIM_YS/
 - **当前已验证项**：
   - Open-Core 四项安全与一致性门禁（符号导出白名单、二进制零敏感路径、源码零泄漏、隔离黑盒消费者全流程）通过；
   - `user_config/template_step_by_step/` 与 `demo_buck_48v12v/` 通过配置范围与 `USER_CTRL_FS_HZ` 校验、`open-loop` / `closed-loop` 时域波形质检与 240 点 Virtual FRA + `3P3Z` 闭环复验；
-  - 本仓所有测试基准（C99 内核/外设/控制库/Virtual FRA/Scope/校验器共 37 项）已在开发源码基线上全部通过。
+  - 本仓所有测试基准（C99 内核/MNA/ABM/逻辑/外设/控制库/Virtual FRA/Scope/校验器共 58 项）已在开发源码基线上全部通过。
 - **未宣称项（明确边界）**：
   - 仿真模型假设固定集总参数（或显式给定的 `Coss`/`Ron`/ESR），**不等同于实际电源板的高压绝缘、驱动寄生振荡、热设计或 EMI/EMC 合格证明**；
   - `user_config/template_step_by_step/` 默认构建同步 Buck 拓扑，其他拓扑（Boost/LLC/PSFB/DAB）需在 `03_user_plant.c` 中显式编写对应功率级方程并独立验证。

@@ -25,6 +25,10 @@ SimMosfetParams sim_mosfet_default(void);
 int sim_mosfet_validate(const SimMosfetParams *p);
 double sim_mosfet_channel_g(const SimMosfetParams *p, int channel_on);
 double sim_mosfet_coss_cap(const SimMosfetParams *p, double v_cap);
+/* Exact charge-conserving nonlinear Q_oss(v) evaluation (Ward-Dutton formulation). */
+double sim_mosfet_coss_charge(const SimMosfetParams *p, double v_cap);
+void sim_mosfet_coss_eval_qd(const SimMosfetParams *p, double v_cap,
+                             double *q_out, double *cd_out);
 double sim_mosfet_body_current(const SimMosfetParams *p, double v_ds);
 double sim_mosfet_body_conductance(const SimMosfetParams *p, double v_ds);
 double sim_mosfet_body_guard(const SimMosfetParams *p, double v_ds);

@@ -5,9 +5,15 @@
 This file is the step-by-step operating manual for **AI Agents** helping power-electronics engineers migrate firmware, assemble closed-loop simulations, run builds, analyze `.wfs` waveforms, and deliver verified engineering reports.
 
 > **First Entry Point for New User Models & Configs (`user_config/`)**:
-> Always copy `user_config/template_step_by_step/` to `user_config/projects/<project_name>/` and keep all user parameters (`01_sim_config.json`), control code (`02_user_controller.h`), plant assembly (`03_user_plant.c`), and run automation (`04_run_sim.py`) inside that folder. Follow `user_config/README.md` and `user_config/AGENT_PROMPT_TEMPLATE.md`. Never edit `core/` or `include/sim_ys/` when adding a user model.
+> For a new user model, copy the applicable files from `user_config/template_step_by_step/` into the customer DSP repository under `sim/<case>/`, or use `user_config/projects/<project_name>/` for a repository example. Reuse the customer's existing project on later reviews. Keep its parameters, control code, plant assembly and run automation together. Never edit `core/` or `include/sim_ys/` when adding a user model.
+>
+> For a customer handoff, follow [the Agent intake prompt](user_config/AGENT_PROMPT_TEMPLATE.md) and [the review skill](DC/skills/sim-ys-model-review/SKILL.md). The Agent reads the customer's materials, fills the intake, and runs `tools/customer_sim.py review`. Give the customer the generated HTML and explain any assumptions in their terms. After they approve the displayed revision, run that revision and return the measured results and function-call evidence.
 
 ---
+
+For a topology/specification review, editable component parameters, schematic confirmation and traceable time-domain or frequency-response runs, use the repository skill [sim-ys-model-review](DC/skills/sim-ys-model-review/SKILL.md). Use the customer project workbench for synchronous Buck voltage/peak-current and asynchronous Boost voltage control. Electrical pins, controller bindings and the requested injection/measurement are reviewed together.
+
+For continuous analog and digital logic cases, follow the [step-by-step analog modeling guide](DC/ANALOG_AGENT_STEP_BY_STEP.md) from intake through review and headless verification. The [behavioral device catalog](DC/ANALOG_ABM.md) links each family to its public header, configuration ranges and runnable examples. Resolve pin direction, clock edge, initial state and timing units there before assembling a customer circuit.
 
 ## 0. What `SIM_YS` Does vs Does NOT Do
 

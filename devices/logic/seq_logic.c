@@ -51,6 +51,86 @@ int sim_dff_step(SimDff *st, int clk, int d, int async_set, int async_reset) {
     return st->q;
 }
 
+void sim_jkff_init(SimJkff *st, int q0, int clk0) {
+    sim_dff_init(st, q0, clk0);
+}
+
+int sim_jkff_step(SimJkff *st, int clk, int j, int k, int async_set, int async_reset) {
+    if (st == NULL) {
+        return 0;
+    }
+    int d = st->q ? !k : (j != 0);
+    return sim_dff_step(st, clk, d, async_set, async_reset);
+}
+
+void sim_tff_init(SimTff *st, int q0, int clk0) {
+    sim_dff_init(st, q0, clk0);
+}
+
+int sim_tff_step(SimTff *st, int clk, int toggle, int async_set, int async_reset) {
+    if (st == NULL) {
+        return 0;
+    }
+    int d = st->q ^ (toggle != 0);
+    return sim_dff_step(st, clk, d, async_set, async_reset);
+}
+
+void sim_d_latch_init(SimDLatch *st, int q0) {
+    if (st != NULL) {
+        st->q = q0 ? 1 : 0;
+    }
+}
+
+int sim_d_latch_step(SimDLatch *st, int enable, int d, int async_set, int async_reset) {
+    if (st == NULL) {
+        return 0;
+    }
+    if (async_reset) {
+        st->q = 0;
+    } else if (async_set) {
+        st->q = 1;
+    } else if (enable) {
+        st->q = d ? 1 : 0;
+    }
+    return st->q;
+}
+
+int sim_shift_register_init(SimShiftRegister *st, unsigned int width, uint32_t value0, int clk0) {
+    if (st == NULL || width < 1u || width > 32u) {
+        return -1;
+    }
+    st->value = value0 & (UINT32_MAX >> (32u - width));
+    st->width = width;
+    st->prev_clk = clk0 ? 1 : 0;
+    return 0;
+}
+
+uint32_t sim_shift_register_step(SimShiftRegister *st, int clk, int async_reset,
+                                 int load, uint32_t parallel_in, int shift_enable,
+                                 SimShiftDirection direction, int serial_in) {
+    if (st == NULL) {
+        return 0u;
+    }
+    int c = clk ? 1 : 0;
+    if (async_reset) {
+        st->value = 0u;
+    } else if (!st->prev_clk && c) {
+        uint32_t mask = UINT32_MAX >> (32u - st->width);
+        if (load) {
+            st->value = parallel_in & mask;
+        } else if (shift_enable) {
+            uint32_t serial_bit = (serial_in != 0);
+            if (direction == SIM_SHIFT_RIGHT) {
+                st->value = (st->value >> 1u) | (serial_bit << (st->width - 1u));
+            } else {
+                st->value = ((st->value << 1u) | serial_bit) & mask;
+            }
+        }
+    }
+    st->prev_clk = c;
+    return st->value;
+}
+
 void sim_oneshot_init(SimOneShot *st, double pulse_width_s, double t0) {
     if (st == NULL) {
         return;

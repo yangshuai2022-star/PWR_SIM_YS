@@ -52,22 +52,63 @@ double sim_mosfet_channel_g(const SimMosfetParams *p, int channel_on)
     return (channel_on ? p->g_on_s : p->g_off_s) + p->bleeder_g_s;
 }
 
-double sim_mosfet_coss_cap(const SimMosfetParams *p, double v_cap)
+static size_t locate_coss_segment(const SimCossPoint *tbl, size_t n, double v_cap)
 {
+    if (v_cap <= tbl[0].v_v) {
+        return 0;
+    }
+    if (v_cap >= tbl[n - 1].v_v) {
+        return n - 2;
+    }
+    size_t lo = 0;
+    size_t hi = n - 1;
+    while (hi - lo > 1) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (v_cap >= tbl[mid].v_v) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+void sim_mosfet_coss_eval_qd(const SimMosfetParams *p, double v_cap,
+                             double *q_out, double *cd_out)
+{
+    if (p == NULL) {
+        if (q_out != NULL) *q_out = 0.0;
+        if (cd_out != NULL) *cd_out = 0.0;
+        return;
+    }
     if (p->coss_table == NULL || p->coss_table_len < 2) {
-        return p->coss_f;
+        if (q_out != NULL) *q_out = p->coss_f * v_cap;
+        if (cd_out != NULL) *cd_out = p->coss_f;
+        return;
     }
     const SimCossPoint *tbl = p->coss_table;
     const size_t n = p->coss_table_len;
-    size_t idx = 0;
-    if (v_cap >= tbl[n - 1].v_v) {
-        idx = n - 2;
-    } else if (v_cap > tbl[0].v_v) {
-        while (idx + 1 < n - 1 && v_cap > tbl[idx + 1].v_v) {
-            idx++;
-        }
-    }
-    return (tbl[idx + 1].q_c - tbl[idx].q_c) / (tbl[idx + 1].v_v - tbl[idx].v_v);
+    const size_t idx = locate_coss_segment(tbl, n, v_cap);
+    const double dv = tbl[idx + 1].v_v - tbl[idx].v_v;
+    const double dq = tbl[idx + 1].q_c - tbl[idx].q_c;
+    const double cd = dq / dv;
+    const double q = tbl[idx].q_c + cd * (v_cap - tbl[idx].v_v);
+    if (q_out != NULL) *q_out = q;
+    if (cd_out != NULL) *cd_out = cd;
+}
+
+double sim_mosfet_coss_cap(const SimMosfetParams *p, double v_cap)
+{
+    double cd = 0.0;
+    sim_mosfet_coss_eval_qd(p, v_cap, NULL, &cd);
+    return cd;
+}
+
+double sim_mosfet_coss_charge(const SimMosfetParams *p, double v_cap)
+{
+    double q = 0.0;
+    sim_mosfet_coss_eval_qd(p, v_cap, &q, NULL);
+    return q;
 }
 
 double sim_mosfet_body_current(const SimMosfetParams *p, double v_ds)

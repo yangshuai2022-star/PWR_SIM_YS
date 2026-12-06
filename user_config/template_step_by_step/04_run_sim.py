@@ -59,6 +59,8 @@ def compile_user_runner(project_dir: Path, out_dir: Path, force_static: bool = F
         str(cfg_dir / "03_user_plant.c"),
         str(REPO_ROOT / "core" / "config" / "sim_json.c"),
         *sorted(str(p) for p in (REPO_ROOT / "peripherals").glob("*.c")),
+        *(str(p) for module in ("abm", "analog", "logic")
+          for p in sorted((REPO_ROOT / "devices" / module).glob("*.c"))),
         str(REPO_ROOT / "devices" / "power" / "mosfet_switch.c"),
         str(REPO_ROOT / "devices" / "power" / "diode_pwl.c"),
         str(REPO_ROOT / "control" / "filters" / "iir_biquad.c"),
@@ -70,6 +72,8 @@ def compile_user_runner(project_dir: Path, out_dir: Path, force_static: bool = F
         f"-I{REPO_ROOT / 'core' / 'config'}",
         f"-I{REPO_ROOT / 'peripherals'}",
         f"-I{REPO_ROOT / 'devices' / 'power'}",
+        f"-I{REPO_ROOT / 'devices' / 'analog'}",
+        f"-I{REPO_ROOT / 'devices' / 'logic'}",
         f"-I{REPO_ROOT / 'control' / 'filters'}",
         f"-I{REPO_ROOT / 'control' / 'compensators'}",
     ]
@@ -83,6 +87,7 @@ def compile_user_runner(project_dir: Path, out_dir: Path, force_static: bool = F
             *includes,
             *open_shell_srcs,
             str(core_lib),
+            f"/Fo:{out_dir}{os.sep}",
             f"/Fe:{out_exe}",
         ]
     elif core_lib is not None:
@@ -105,6 +110,7 @@ def compile_user_runner(project_dir: Path, out_dir: Path, force_static: bool = F
             str(REPO_ROOT / "core" / "ode" / "trbdf2_solver.c"),
             str(REPO_ROOT / "core" / "ode" / "event_scheduler.c"),
             str(REPO_ROOT / "core" / "pwl" / "pwl_engine.c"),
+            str(REPO_ROOT / "core" / "mna" / "mna_circuit.c"),
             str(REPO_ROOT / "core" / "wfs_writer" / "wfs_writer.c"),
             str(REPO_ROOT / "core" / "abi" / "sim_ys_core_abi.c"),
         ]

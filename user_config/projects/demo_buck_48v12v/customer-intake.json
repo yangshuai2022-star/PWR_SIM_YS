@@ -1,0 +1,167 @@
+{
+  "schema": "sim_ys.customer-intake.v1",
+  "name": "仓库演示｜48 V 转 12 V 同步 Buck 闭环负载阶跃",
+  "scenario": "用 48 V 输入做冷启动，电压环将输出调到 12 V。5 ms 时把电阻负载从 4 Ω 切到 2 Ω，观察负载加重后的输出电压，并统计 7–8 ms 的均值和纹波。",
+  "model_source": "03_user_plant.c",
+  "controller_source": "02_user_controller.h",
+  "model_function": "plant_rhs_jac",
+  "controller_function": "USER_CTRL_Run",
+  "output_signal": "vout_v",
+  "extra_sources": [],
+  "headers": [],
+  "include_dirs": [],
+  "materials": [
+    {
+      "id": "M1",
+      "label": "SIM_YS 仓库演示配置。数值用于演示，客户工程按自己的资料填写。",
+      "location": "user_config/projects/demo_buck_48v12v/01_sim_config.json:4–41"
+    },
+    {
+      "id": "M2",
+      "label": "仓库演示的电路方程、采样与控制连接、初值",
+      "location": "user_config/projects/demo_buck_48v12v/03_user_plant.c:286–425、560–639"
+    },
+    {
+      "id": "M3",
+      "label": "仓库演示的 100 kHz 2P2Z 电压补偿器",
+      "location": "user_config/projects/demo_buck_48v12v/02_user_controller.h:8–75"
+    },
+    {
+      "id": "M4",
+      "label": "MOS 行为模型和默认体二极管来源",
+      "location": "devices/power/mosfet_switch.c:5–16"
+    }
+  ],
+  "topology": {
+    "id": "sync_buck",
+    "label": "同步 Buck，电压反馈调节占空比",
+    "source": "M2 的电路方程和 PWM 绑定。C1 是含串联 ESR 的电容支路，VCAP 是其内部节点。标号用于说明示例方程。体二极管模型见 M4。",
+    "nets": [
+      {"net": "VIN", "ports": ["Vin.p", "QH.D"]},
+      {"net": "SW", "ports": ["QH.S", "QL.D", "L1.p"]},
+      {"net": "VOUT", "ports": ["L1.n", "R1.p", "C1.p", "输出电压采样.+"]},
+      {"net": "VCAP", "ports": ["C1.串联电阻内端", "C1.理想电容正端"]},
+      {"net": "0", "ports": ["Vin.n", "QL.S", "R1.n", "C1.n", "输出电压采样.−"]},
+      {"net": "GH", "ports": ["PWM0.H", "QH.G"]},
+      {"net": "GL", "ports": ["PWM0.L", "QL.G"]}
+    ]
+  },
+  "parameter_evidence": {
+    "mode": {"status": "default", "source": "M1 第 4 行，闭环时域演示。"},
+    "plant.vin_v": {"status": "default", "source": "M1 第 6 行，演示直流输入。"},
+    "plant.vref_target_v": {"status": "default", "source": "M1 第 7 行，演示输出电压目标。"},
+    "plant.l_h": {"status": "default", "source": "M1 第 8 行，L1 电感值。"},
+    "plant.r_l_ohm": {"status": "default", "source": "M1 第 9 行，L1 的串联电阻。"},
+    "plant.c_out_f": {"status": "default", "source": "M1 第 10 行，C1 电容值。"},
+    "plant.r_esr_ohm": {"status": "default", "source": "M1 第 11 行，C1 的串联电阻。"},
+    "plant.r_load_init_ohm": {"status": "default", "source": "M1 第 12 行，阶跃前负载。"},
+    "plant.r_load_step_ohm": {"status": "default", "source": "M1 第 13 行，阶跃后负载。"},
+    "plant.load_step_t_s": {"status": "default", "source": "M1 第 14 行、M2 的 current_rload，5 ms 时从 4 Ω 切换为 2 Ω。"},
+    "plant.coss_f": {"status": "default", "source": "M1 第 15 行、M2 第 561–566 行，每只 MOS 设为固定 500 pF。"},
+    "plant.mosfet_g_on_s": {"status": "default", "source": "M1 第 16 行、M2 第 561–566 行，两只 MOS 的导通电导参数分别均为 50 S。"},
+    "dsp_peripherals.clk_hz": {"status": "default", "source": "M1 第 19 行，演示 DSP 时钟。"},
+    "dsp_peripherals.f_sw_hz": {"status": "default", "source": "M1 第 20 行、M2 第 583–603 行、M3 第 8 行，开关与控制频率均为 100 kHz。"},
+    "dsp_peripherals.deadband_red_ns": {"status": "default", "source": "M1 第 21 行、M2 第 589–597 行，上升沿延时 50 ns 对应 200 MHz 时钟下的 10 个计数。"},
+    "dsp_peripherals.deadband_fed_ns": {"status": "default", "source": "M1 第 22 行、M2 第 589–597 行，下降沿延时 50 ns 对应 200 MHz 时钟下的 10 个计数。"},
+    "dsp_peripherals.isr_exec_delay_s": {"status": "default", "source": "M1 第 23 行、M2 第 620 行，演示 ADC 中断执行延迟。"},
+    "dsp_peripherals.softstart_time_s": {"status": "default", "source": "M1 第 24 行、M2 的 slow_timer_isr，电压参考在 2 ms 内爬升。"},
+    "dsp_peripherals.ocp_limit_a": {"status": "default", "source": "M1 第 25 行、M2 第 623–632 行，比较器 18 A 名义设定值。"},
+    "dsp_peripherals.adc_vout_span_v": {"status": "default", "source": "M1 第 26 行、M2 第 605–611 行，输出电压模拟量程。"},
+    "dsp_peripherals.adc_il_span_a": {"status": "default", "source": "M1 第 27 行、M2 第 613–618 行，电感电流模拟量程。"},
+    "dsp_peripherals.duty_min": {"status": "default", "source": "M1 第 28 行、M2 第 575、598–600 行，最小占空比和初始 PWM 指令。"},
+    "dsp_peripherals.duty_max": {"status": "default", "source": "M1 第 29 行、M2 第 576、598–599 行，最大占空比。"},
+    "dsp_peripherals.open_loop_duty": {"status": "default", "source": "M1 第 30 行、M2 第 400–409 行，仅开环路径使用。"},
+    "simulation.t_stop_s": {"status": "default", "source": "M1 第 33 行，运行至 8 ms。"},
+    "simulation.steady_window_start_s": {"status": "default", "source": "M1 第 34 行，稳态分析从 7 ms 开始。"},
+    "simulation.steady_window_stop_s": {"status": "default", "source": "M1 第 35 行，稳态分析到 8 ms 结束。"},
+    "simulation.sample_period_s": {"status": "default", "source": "M1 第 36 行、M2 第 654–657 行，规则采样间隔为 0.5 µs，另记录边沿采样。"},
+    "simulation.rtol": {"status": "default", "source": "M1 第 37 行、M2 第 641 行，求解相对容差。"},
+    "simulation.max_step_s": {"status": "default", "source": "M1 第 38 行、M2 第 644 行，求解步长上限。"},
+    "fra.enabled": {"status": "default", "source": "M1 第 41 行，本示例送审工况为时域。"}
+  },
+  "initial_conditions": [
+    {"name": "switch_node_v", "value": 0, "unit": "V", "source": "SW 节点初始电压，见 M2 第 302、634–638 行的 x0[0]。", "status": "observed"},
+    {"name": "inductor_current_a", "value": 0, "unit": "A", "source": "L1 初始电流（SW 到 VOUT 为正），见 M2 第 303、323–325、634–638 行的 x0[1]。", "status": "observed"},
+    {"name": "capacitor_voltage_v", "value": 0, "unit": "V", "source": "C1 的电容初始电压，见 M2 第 304、634–638 行的 x0[2]。", "status": "observed"},
+    {"name": "reference_before_timer_v", "value": 0, "unit": "V", "source": "软启动参考起点。M2 第 569–578 行先清零，slow_timer_isr 依时间提升参考。", "status": "observed"},
+    {"name": "电压补偿器历史状态", "value": 0, "unit": "", "source": "M2 第 578 行调用 M3 的 USER_CTRL_Reset，将 d1、d2、y_prev、sat_prev 清零。", "status": "observed"},
+    {"name": "duty_command_pu", "value": 0.02, "unit": "pu", "source": "PWM 初始占空比指令。M2 第 598–603 行设定其等于 M1 的 duty_min。", "status": "derived"}
+  ],
+  "code_bindings": [
+    {
+      "role": "根据两只开关的状态计算电路的变化",
+      "function": "plant_rhs_jac",
+      "inputs": "调制通道 0 的高、低侧门极状态，仿真时刻，开关节点电压、电感电流、电容电压。",
+      "outputs": "三个电路状态的变化率及求解器使用的雅可比矩阵。",
+      "source": "03_user_plant.c:297–340、634–639（M2）"
+    },
+    {
+      "role": "给采样和过流比较器提供测量信号",
+      "function": "plant_signals",
+      "inputs": "电路三项状态、负载和电流量程。",
+      "outputs": "VOUT 物理电压、映射到 0–3.3 V 的电感电流测量、SW 节点电压。",
+      "source": "03_user_plant.c:364–377、605–629（M2）"
+    },
+    {
+      "role": "启动时逐步提高电压参考",
+      "function": "slow_timer_isr",
+      "inputs": "已运行时间、软启动时长与电压目标。",
+      "outputs": "供电压补偿器使用的当前参考电压，定时器间隔 10 µs。",
+      "source": "03_user_plant.c:379–389、621（M2）"
+    },
+    {
+      "role": "采样完成后执行电压控制",
+      "function": "fast_adc_isr",
+      "inputs": "PWM 零点触发 ADC，SOC 1 转换完成后进入 ADC 中断路径，读取输出电压和电感电流。",
+      "outputs": "调用电压补偿器，将占空比指令送到调制通道 0。",
+      "source": "03_user_plant.c:391–425、593–621（M2）"
+    },
+    {
+      "role": "把电压误差转成占空比",
+      "function": "USER_CTRL_Run",
+      "inputs": "控制器历史状态、参考电压、采样输出电压和占空比限幅，接口带电感电流，本示例补偿器只使用电压反馈。",
+      "outputs": "限幅后的占空比指令（pu）、更新后的历史状态和限幅标志。",
+      "source": "02_user_controller.h:28–74（M3），03_user_plant.c:405–410（M2）"
+    },
+    {
+      "role": "过流时锁存关闭两路门极",
+      "function": "main",
+      "inputs": "电感电流测量信号、比较器固定阈值与上升沿事件。",
+      "outputs": "配置比较器到调制通道 0 的保护通路，事件触发后在死区逻辑之后锁存关闭输出。",
+      "source": "03_user_plant.c:623–632（M2）"
+    }
+  ],
+  "control_connections": [
+    {
+      "from": "plant_rhs_jac",
+      "to": "plant_signals",
+      "signal": "求解器用变化率推进 SW 电压、电感电流、电容电压（V、A、V），供测量模型读取。"
+    },
+    {
+      "from": "plant_signals",
+      "to": "fast_adc_isr",
+      "signal": "VOUT 和电感电流测量经 ADC SOC 0、1 转换，由 ISR 读取为 V、A。"
+    },
+    {
+      "from": "slow_timer_isr",
+      "to": "fast_adc_isr",
+      "signal": "软启动参考电压（V）经控制器上下文的 vref_now_v 传递。"
+    },
+    {
+      "from": "fast_adc_isr",
+      "to": "USER_CTRL_Run",
+      "signal": "参考电压与采样输出电压（V）、采样电感电流（A）、占空比限值（pu）。"
+    },
+    {
+      "from": "USER_CTRL_Run",
+      "to": "fast_adc_isr",
+      "signal": "返回占空比指令（pu），同时更新限幅标志。"
+    },
+    {
+      "from": "fast_adc_isr",
+      "to": "plant_rhs_jac",
+      "signal": "占空比指令经 PWM 通道 0 和死区逻辑变为高、低侧门极状态，由电路模型读取。"
+    }
+  ],
+  "open_questions": []
+}

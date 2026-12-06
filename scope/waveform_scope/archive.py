@@ -4,8 +4,9 @@ from collections import OrderedDict
 from dataclasses import asdict
 from functools import partial
 import json
-from os import fstat
+from os import fstat, name as os_name
 from pathlib import Path
+from struct import Struct
 import tempfile
 from threading import Lock
 from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
@@ -17,6 +18,8 @@ from .scope_data import Case, Capture, PagePreset, Signal, Source
 FORMAT = "waveform-scope"
 VERSION = 1
 CACHE_BYTES = 96 * 1024 * 1024
+VERIFY_CHUNK_BYTES = 8 * 1024 * 1024
+LOCAL_HEADER = Struct("<4s5H3I2H")
 
 
 def put_array(archive, name, values):
@@ -114,7 +117,60 @@ def archive_case(path):
 
 
 def file_identity(stat):
-    return stat.st_ino, stat.st_size, stat.st_mtime_ns
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def stored_array(file, stream, info, count):
+    version = np.lib.format.read_magic(stream)
+    if version == (1, 0):
+        read_header = np.lib.format.read_array_header_1_0
+    elif version == (2, 0):
+        read_header = np.lib.format.read_array_header_2_0
+    else:
+        stream.seek(0)
+        return np.load(stream, allow_pickle=False)
+
+    shape, _, dtype = read_header(stream)
+    header_size = stream.tell()
+    if shape != (count,) or dtype.kind not in "buif":
+        raise ValueError("数组形状或数据类型与索引不一致")
+    if header_size + count * dtype.itemsize != info.file_size or info.compress_size != info.file_size:
+        raise BadZipFile("未压缩数组的大小与 ZIP 索引不一致")
+
+    file.seek(info.header_offset)
+    header = file.read(LOCAL_HEADER.size)
+    if len(header) != LOCAL_HEADER.size:
+        raise BadZipFile("未压缩数组的 ZIP 本地头不完整")
+    signature, _, flags, method, *_, name_size, extra_size = LOCAL_HEADER.unpack(header)
+    if signature != b"PK\x03\x04" or method != ZIP_STORED or flags != info.flag_bits:
+        raise BadZipFile("未压缩数组的 ZIP 本地头与索引不一致")
+    member_start = info.header_offset + LOCAL_HEADER.size + name_size + extra_size
+    if member_start + info.file_size > fstat(file.fileno()).st_size:
+        raise BadZipFile("未压缩数组越过归档边界")
+
+    # ZipExtFile verifies the member CRC at EOF. Read it once before sharing a mapping.
+    remaining = info.file_size - header_size
+    while remaining:
+        chunk = stream.read(min(remaining, VERIFY_CHUNK_BYTES))
+        if not chunk:
+            raise BadZipFile("未压缩数组的数据不完整")
+        remaining -= len(chunk)
+    return np.memmap(file, dtype=dtype, shape=shape, mode="r", offset=member_start + header_size)
+
+
+def valid_time_axis(array, axis):
+    if (array.dtype != np.dtype("<f8") or array[0] != axis["start_s"]
+            or array[-1] != axis["stop_s"]):
+        return False
+    block_size = VERIFY_CHUNK_BYTES // array.itemsize
+    for start in range(0, len(array), block_size):
+        stop = min(start + block_size, len(array))
+        times = array[start:stop]
+        if (not np.isfinite(times).all()
+                or (start and times[0] < array[start - 1])
+                or np.any(times[1:] < times[:-1])):
+            return False
+    return True
 
 
 class ArrayCache:
@@ -122,29 +178,50 @@ class ArrayCache:
         self.path = path
         self.identity = file_identity(path.stat())
         self.arrays = OrderedDict()
+        self.mapped = {}
         self.total = 0
         self.lock = Lock()
 
+    def check_identity(self, stat):
+        if file_identity(stat) != self.identity:
+            raise ValueError("结果文件已更新，请重新打开")
+
     def read(self, member, axis, is_time=False):
+        # A referenced member must also match this channel's axis, even if already cached.
+        key = (member, axis["count"], (axis["start_s"], axis["stop_s"]) if is_time else None)
         with self.lock:
-            if member in self.arrays:
-                self.arrays.move_to_end(member)
-                return self.arrays[member]
             try:
+                if key in self.mapped:
+                    # An atomic replacement leaves this read-only mapping on the old inode.
+                    current = self.path.stat()
+                    if file_identity(current)[:2] == self.identity[:2]:
+                        self.check_identity(current)
+                    return self.mapped[key]
+                if key in self.arrays:
+                    self.arrays.move_to_end(key)
+                    return self.arrays[key]
+                self.check_identity(self.path.stat())
                 with self.path.open("rb") as file:
-                    if file_identity(fstat(file.fileno())) != self.identity:
-                        raise ValueError("结果文件已更新，请重新打开")
-                    with ZipFile(file) as archive, archive.open(member) as stream:
-                        array = np.load(stream, allow_pickle=False)
+                    self.check_identity(fstat(file.fileno()))
+                    with ZipFile(file) as archive:
+                        info = archive.getinfo(member)
+                        with archive.open(info) as stream:
+                            if os_name == "posix" and info.compress_type == ZIP_STORED:
+                                array = stored_array(file, stream, info, axis["count"])
+                            else:
+                                array = np.load(stream, allow_pickle=False)
+                    self.check_identity(fstat(file.fileno()))
+                if (not isinstance(array, np.ndarray) or array.shape != (axis["count"],)
+                        or array.dtype.kind not in "buif" or (is_time and not valid_time_axis(array, axis))):
+                    raise ValueError(f"归档数组 {member} 与索引不一致")
+                self.check_identity(self.path.stat())
             except (BadZipFile, EOFError, KeyError, OSError, ValueError) as error:
                 raise ValueError(f"无法读取归档数组 {member}：{error}") from error
-            if (not isinstance(array, np.ndarray) or array.shape != (axis["count"],) or array.dtype.kind not in "buif"
-                    or (is_time and (array.dtype != np.dtype("<f8") or not np.isfinite(array).all()
-                                    or np.any(array[1:] < array[:-1])
-                                    or array[0] != axis["start_s"] or array[-1] != axis["stop_s"]))):
-                raise ValueError(f"归档数组 {member} 与索引不一致")
             array.setflags(write=False)
-            self.arrays[member] = array
+            if isinstance(array, np.memmap):
+                self.mapped[key] = array
+                return array
+            self.arrays[key] = array
             self.total += array.nbytes
             while self.total > CACHE_BYTES and len(self.arrays) > 1:
                 self.total -= self.arrays.popitem(last=False)[1].nbytes

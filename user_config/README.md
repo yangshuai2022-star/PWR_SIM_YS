@@ -2,6 +2,8 @@
 
 `user_config/` 是面向用户与外部 AI Code Agent 的统一入口目录：修改模板参数与控制代码即可完成闭环仿真、无头指标验收、多核虚拟扫频（Virtual FRA）与示波器波形/Bode 图查看，**无需修改任何底层求解器代码**。
 
+实际客户工程宜存放在客户 DSP 仓库的 `sim/<工况>/`。Agent 通过外部 SIM_YS 的 `tools/customer_sim.py` 生成审阅页并运行已确认的工况。以下 `projects/` 路径用于仓库内示例。[客户工程交付流程](../DC/CUSTOMER_SIL_EVIDENCE.md)
+
 ## 目录结构
 
 - `template_step_by_step/`：标准 4 步可运行模板（**复制整个目录**到 `projects/<你的工程名>/` 后修改）：

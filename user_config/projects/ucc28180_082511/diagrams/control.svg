@@ -1,0 +1,332 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="2050" viewBox="0 0 1600 2050"
+     role="img" aria-labelledby="ucc-control-title ucc-control-description">
+  <title id="ucc-control-title">UCC28180_082511 控制框图</title>
+  <desc id="ucc-control-description">按 SIMPLIS 网表和 SIM_YS C 实现重建的电压反馈、电流误差、M1/M2、斜坡、PWM 锁存、功率反馈及保护信号流。图中同名端口相连。</desc>
+  <defs>
+    <marker id="ucc-flow" viewBox="0 0 10 10" refX="9.2" refY="5" markerWidth="8" markerHeight="8" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#31516d"/>
+    </marker>
+    <marker id="ucc-feedback" viewBox="0 0 10 10" refX="9.2" refY="5" markerWidth="8" markerHeight="8" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#157281"/>
+    </marker>
+    <marker id="ucc-action" viewBox="0 0 10 10" refX="9.2" refY="5" markerWidth="8" markerHeight="8" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#a25627"/>
+    </marker>
+    <style>
+      text { font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", "Heiti SC", Arial, sans-serif; fill: #172b3b; }
+      .headline { font-size: 33px; font-weight: 650; }
+      .subtitle { font-size: 17px; fill: #456075; }
+      .section-title { font-size: 22px; font-weight: 650; }
+      .section-code { font-family: "SFMono-Regular", Consolas, monospace; font-size: 15px; fill: #456075; }
+      .block-title { font-size: 18px; font-weight: 640; }
+      .body { font-size: 16px; }
+      .minor { font-size: 15px; fill: #456075; }
+      .formula { font-family: "SFMono-Regular", Consolas, monospace; font-size: 15px; }
+      .port-name { font-family: "SFMono-Regular", Consolas, monospace; font-size: 17px; font-weight: 650; fill: #125464; }
+      .panel { fill: #fff; stroke: #c5d3de; stroke-width: 1.35; }
+      .box { fill: #f6f9fc; stroke: #8fa8b9; stroke-width: 1.3; }
+      .feedback-box { fill: #f2fafb; stroke: #83aab2; stroke-width: 1.3; }
+      .action-box { fill: #fdf8f2; stroke: #c59673; stroke-width: 1.3; }
+      .port { fill: #f4fcfc; stroke: #6d9ea6; stroke-width: 1.2; }
+      .action-port { fill: #fff9f2; stroke: #c59673; stroke-width: 1.2; }
+      .action-name { font-size: 15.5px; font-weight: 600; fill: #803d18; }
+      .source-box { fill: #f5f8fb; stroke: #d6e0e8; stroke-width: 1; }
+      .effect-box { fill: #fffaf4; stroke: #e6d0bd; stroke-width: 1; }
+      .flow, .feedback, .action { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+      .flow { stroke: #31516d; }
+      .feedback { stroke: #157281; }
+      .action { stroke: #a25627; stroke-dasharray: 6 4; }
+      .foot { font-size: 15.5px; fill: #456075; }
+    </style>
+  </defs>
+  <rect width="1600" height="2050" fill="#fff"/>
+  <text x="48" y="54" class="headline" text-anchor="start">UCC28180_082511 控制框图</text>
+  <text x="49" y="86" class="subtitle" text-anchor="start">SIMPLIS 器件号与 SIM_YS C 函数对应</text>
+  <path d="M920 79 H965" class="flow" marker-end="url(#ucc-flow)"/>
+  <text x="977" y="85" class="minor" text-anchor="start">主信号</text>
+  <path d="M1061 79 H1106" class="feedback" marker-end="url(#ucc-feedback)"/>
+  <text x="1118" y="85" class="minor" text-anchor="start">反馈</text>
+  <path d="M1185 79 H1230" class="action" marker-end="url(#ucc-action)"/>
+  <text x="1242" y="85" class="minor" text-anchor="start">复位 / 保护</text>
+  <rect x="1363" y="62" width="70" height="34" rx="5" class="port"/>
+  <text x="1398.0" y="84" class="port-name" text-anchor="middle">FB</text>
+  <text x="1445" y="85" class="minor" text-anchor="start">同名端口相连</text>
+  <g id="voltage-loop">
+  <rect x="48" y="112" width="1504" height="209" rx="12" class="panel"/>
+  <text x="70" y="146" class="section-title" text-anchor="start">电压外环与 VCOMP</text>
+  <text x="1528" y="145" class="section-code" text-anchor="end">main() · ucc_vcomp_step()</text>
+  <rect x="70" y="197" width="101" height="34" rx="5" class="port"/>
+  <text x="120.5" y="219" class="port-name" text-anchor="middle">VOUT</text>
+  <rect x="218" y="171" width="200" height="86" rx="7" class="feedback-box"/>
+  <text x="318.0" y="199.0" class="block-title" text-anchor="middle">R8 / R9 / C5</text>
+  <text x="318.0" y="220.0" class="body" text-anchor="middle">1.8 MΩ / 11.35 kΩ</text>
+  <text x="318.0" y="241.0" class="body" text-anchor="middle">100 pF · 母线取样</text>
+  <rect x="478" y="171" width="268" height="86" rx="7" class="box"/>
+  <text x="612.0" y="199.0" class="block-title" text-anchor="middle">E4 / E17 / U76 / U38</text>
+  <text x="612.0" y="220.0" class="body" text-anchor="middle">误差 2.5 V − FB，增强时 ×1.5</text>
+  <text x="612.0" y="241.0" class="body" text-anchor="middle">280 µA/V，输出限幅 ±155 µA</text>
+  <rect x="797" y="171" width="289" height="86" rx="7" class="box"/>
+  <text x="941.5" y="199.0" class="block-title" text-anchor="middle">C6 / R10–C7 / D9–D10</text>
+  <text x="941.5" y="220.0" class="body" text-anchor="middle">330 nF，22 kΩ 串 3.3 µF</text>
+  <text x="941.5" y="241.0" class="body" text-anchor="middle">VCOMP 钳位约 0.5 至 5 V</text>
+  <rect x="1185" y="171" width="205" height="86" rx="7" class="box"/>
+  <text x="1287.5" y="199.0" class="block-title" text-anchor="middle">U14 · VLP 限幅</text>
+  <text x="1287.5" y="220.0" class="body" text-anchor="middle">100 µV 至 25 V</text>
+  <text x="1287.5" y="241.0" class="body" text-anchor="middle">分别送入 M1、M2</text>
+  <rect x="1438" y="197" width="89" height="34" rx="5" class="port"/>
+  <text x="1482.5" y="219" class="port-name" text-anchor="middle">VLP</text>
+  <path d="M171 214 H218" class="feedback" marker-end="url(#ucc-feedback)"/>
+  <path d="M418 214 H478" class="feedback" marker-end="url(#ucc-feedback)"/>
+  <text x="447" y="202" class="port-name" text-anchor="middle">FB</text>
+  <path d="M746 214 H797" class="flow" marker-end="url(#ucc-flow)"/>
+  <path d="M1086 214 H1185" class="flow" marker-end="url(#ucc-flow)"/>
+  <text x="1134" y="202" class="port-name" text-anchor="middle">VCOMP</text>
+  <path d="M1390 214 H1438" class="flow" marker-end="url(#ucc-flow)"/>
+  <text x="71" y="285" class="minor" text-anchor="start">VOUT 升高会使 FB 升高，U38 充电电流随之减小，VCOMP 降低。</text>
+  <text x="71" y="306" class="minor" text-anchor="start">在 M1、M2 随 VLP 增大的分段，固定 CS 时 VCOMP 降低会抬高 VC、压低斜坡峰值，缩短 Q1 导通占比。</text>
+  </g>
+  <g id="current-loop">
+  <rect x="48" y="337" width="1504" height="286" rx="12" class="panel"/>
+  <text x="70" y="371" class="section-title" text-anchor="start">电流环、M1 与 VC 负反馈</text>
+  <text x="1528" y="370" class="section-code" text-anchor="end">ucc_multiplier_step() · ucc_ctrl_step()</text>
+  <rect x="70" y="420" width="93" height="34" rx="5" class="port"/>
+  <text x="116.5" y="442" class="port-name" text-anchor="middle">CS</text>
+  <rect x="217" y="393" width="291" height="89" rx="7" class="box"/>
+  <text x="362.5" y="422.5" class="block-title" text-anchor="middle">U27 · 电流误差跨导</text>
+  <text x="362.5" y="443.5" class="body" text-anchor="middle">0.95 A/V ×（CS − X4 输出）</text>
+  <text x="362.5" y="464.5" class="body" text-anchor="middle">输出限幅 ±50 µA</text>
+  <rect x="573" y="393" width="222" height="89" rx="7" class="box"/>
+  <text x="684.0" y="422.5" class="block-title" text-anchor="middle">C9 · ICOMP</text>
+  <text x="684.0" y="443.5" class="body" text-anchor="middle">6.2 nF 积分补偿</text>
+  <text x="684.0" y="464.5" class="body" text-anchor="middle">fault 时由 S7 拉向 7 V</text>
+  <rect x="857" y="393" width="217" height="89" rx="7" class="box"/>
+  <text x="965.5" y="422.5" class="block-title" text-anchor="middle">U9 · VC 限幅</text>
+  <text x="965.5" y="443.5" class="body" text-anchor="middle">10 µV 至 7.4999 V</text>
+  <text x="965.5" y="464.5" class="body" text-anchor="middle">送 U1 负输入及 E7</text>
+  <rect x="1150" y="420" width="92" height="34" rx="5" class="port"/>
+  <text x="1196.0" y="442" class="port-name" text-anchor="middle">VC</text>
+  <text x="1257" y="443" class="minor" text-anchor="start">至 PWM 比较器负端</text>
+  <path d="M163 437 H217" class="feedback" marker-end="url(#ucc-feedback)"/>
+  <path d="M508 437 H573" class="flow" marker-end="url(#ucc-flow)"/>
+  <path d="M795 437 H857" class="flow" marker-end="url(#ucc-flow)"/>
+  <path d="M1074 437 H1150" class="flow" marker-end="url(#ucc-flow)"/>
+  <circle cx="1113" cy="437" r="3.1" fill="#157281"/>
+  <path d="M1113 437 V559 H856" class="feedback" marker-end="url(#ucc-feedback)"/>
+  <text x="1100" y="545" class="minor" text-anchor="end">VC 回到 E7</text>
+  <rect x="70" y="542" width="93" height="34" rx="5" class="port"/>
+  <text x="116.5" y="564" class="port-name" text-anchor="middle">VLP</text>
+  <rect x="217" y="513" width="291" height="91" rx="7" class="box"/>
+  <text x="362.5" y="543.5" class="block-title" text-anchor="middle">U41 · M1 分段</text>
+  <text x="362.5" y="564.5" class="body" text-anchor="middle">0.068 → 0.156·VLP−0.088</text>
+  <text x="362.5" y="585.5" class="body" text-anchor="middle">→ 0.313·VLP−0.401 → 1.004 → 0</text>
+  <rect x="573" y="519" width="283" height="81" rx="7" class="feedback-box"/>
+  <text x="714.5" y="544.5" class="block-title" text-anchor="middle">E7 / X4 · 电流反馈乘积</text>
+  <text x="714.5" y="565.5" class="formula" text-anchor="middle">0.25 × VC × M1</text>
+  <text x="714.5" y="586.5" class="body" text-anchor="middle">限幅 0 至 10 V，200 kHz 极点</text>
+  <path d="M163 559 H217" class="flow" marker-end="url(#ucc-flow)"/>
+  <path d="M508 559 H573" class="flow" marker-end="url(#ucc-flow)"/>
+  <text x="541" y="547" class="minor" text-anchor="middle">M1</text>
+  <path d="M606 519 V498 H467 V482" class="feedback" marker-end="url(#ucc-feedback)"/>
+  <text x="466" y="475" class="block-title" text-anchor="middle">−</text>
+  <text x="889" y="581" class="minor" text-anchor="start">CS 升高使 VC 升高。VC 反过来抬高 X4 输出，减小 U27 的误差。</text>
+  <text x="889" y="603" class="minor" text-anchor="start">M1 分段点为 1.0 / 2.0 / 4.5 / 5.0 V，比较器带 ±5 mV 滞回。</text>
+  </g>
+  <g id="ramp-generator">
+  <rect x="48" y="639" width="1504" height="324" rx="12" class="panel"/>
+  <text x="70" y="673" class="section-title" text-anchor="start">M2、斜坡充电与周期复位</text>
+  <text x="1528" y="672" class="section-code" text-anchor="end">ucc_multiplier_step() · ucc_ramp_slope() · ucc_ramp_peak()</text>
+  <rect x="70" y="720" width="93" height="34" rx="5" class="port"/>
+  <text x="116.5" y="742" class="port-name" text-anchor="middle">VLP</text>
+  <rect x="215" y="695" width="301" height="83" rx="7" class="box"/>
+  <text x="365.5" y="721.5" class="block-title" text-anchor="middle">X5 / E5 / U23 · M2</text>
+  <text x="365.5" y="742.5" class="body" text-anchor="middle">0.5 至 4.6 V → 0.1223·(VLP−0.5)²</text>
+  <text x="365.5" y="763.5" class="body" text-anchor="middle">4.6 至 5.0 V → 2.056，其余为 0</text>
+  <rect x="1214" y="720" width="101" height="34" rx="5" class="port"/>
+  <text x="1264.5" y="742" class="port-name" text-anchor="middle">RAMP</text>
+  <rect x="572" y="695" width="240" height="83" rx="7" class="box"/>
+  <text x="692.0" y="721.5" class="block-title" text-anchor="middle">X6 / R24 / U39</text>
+  <text x="692.0" y="742.5" class="body" text-anchor="middle">2.5 × M2，200 kHz 极点</text>
+  <text x="692.0" y="763.5" class="body" text-anchor="middle">R24 = 1.11 MΩ，Rout = 50 Ω</text>
+  <rect x="869" y="695" width="272" height="83" rx="7" class="box"/>
+  <text x="1005.0" y="721.5" class="block-title" text-anchor="middle">C1 · 10 pF 斜坡积分</text>
+  <text x="1005.0" y="742.5" class="body" text-anchor="middle">RAMP 斜率 = 充电电流 / C1</text>
+  <text x="1005.0" y="763.5" class="body" text-anchor="middle">S1 受 RESET 控制而放电</text>
+  <path d="M163 737 H215" class="flow" marker-end="url(#ucc-flow)"/>
+  <path d="M516 737 H572" class="flow" marker-end="url(#ucc-flow)"/>
+  <circle cx="546" cy="737" r="3.1" fill="#31516d"/>
+  <path d="M812 737 H869" class="flow" marker-end="url(#ucc-flow)"/>
+  <path d="M1141 737 H1214" class="flow" marker-end="url(#ucc-flow)"/>
+  <circle cx="1176" cy="737" r="3.1" fill="#31516d"/>
+  <text x="1329" y="743" class="minor" text-anchor="start">至 U1 正输入</text>
+  <rect x="572" y="797" width="240" height="68" rx="7" class="box"/>
+  <text x="692.0" y="826.5" class="block-title" text-anchor="middle">X7 · 峰值参考</text>
+  <text x="692.0" y="847.5" class="body" text-anchor="middle">4.0 × M2，200 kHz 极点</text>
+  <rect x="869" y="797" width="272" height="68" rx="7" class="box"/>
+  <text x="1005.0" y="826.5" class="block-title" text-anchor="middle">U29 · 峰值比较</text>
+  <text x="1005.0" y="847.5" class="body" text-anchor="middle">RAMP 达峰值参考 +5 mV</text>
+  <path d="M546 737 V830 H572" class="flow" marker-end="url(#ucc-flow)"/>
+  <path d="M812 830 H869" class="flow" marker-end="url(#ucc-flow)"/>
+  <text x="854" y="822" class="block-title" text-anchor="middle">−</text>
+  <path d="M1176 737 V830 H1141" class="flow" marker-end="url(#ucc-flow)"/>
+  <text x="1156" y="822" class="block-title" text-anchor="middle">+</text>
+  <rect x="869" y="890" width="272" height="53" rx="7" class="action-box"/>
+  <text x="1005.0" y="922.5" class="block-title" text-anchor="middle">U43 · 延时 20 ns</text>
+  <rect x="1214" y="899" width="101" height="34" rx="5" class="action-port"/>
+  <text x="1264.5" y="921" class="action-name" text-anchor="middle">RESET</text>
+  <path d="M1005 865 V890" class="action" marker-end="url(#ucc-action)"/>
+  <path d="M1141 916 H1214" class="action" marker-end="url(#ucc-action)"/>
+  <text x="1328" y="922" class="minor" text-anchor="start">至 S1、U69、U17</text>
+  <text x="71" y="904" class="minor" text-anchor="start">M2 阈值带 ±5 mV 滞回。二次段保留 X5 与 X6/X7 串联的两个 200 kHz 极点。</text>
+  <text x="71" y="931" class="minor" text-anchor="start">X7 的峰值参考计入 50 Ω 输出阻抗与 U29 500 MΩ 输入阻抗。</text>
+  </g>
+  <g id="pwm">
+  <rect x="48" y="979" width="1504" height="256" rx="12" class="panel"/>
+  <text x="70" y="1013" class="section-title" text-anchor="start">PWM 锁存、最短关断与 Q1 驱动</text>
+  <text x="1528" y="1012" class="section-code" text-anchor="end">ucc_events_step()</text>
+  <rect x="70" y="1048" width="99" height="34" rx="5" class="port"/>
+  <text x="119.5" y="1070" class="port-name" text-anchor="middle">RAMP</text>
+  <rect x="70" y="1089" width="99" height="34" rx="5" class="port"/>
+  <text x="119.5" y="1111" class="port-name" text-anchor="middle">VC</text>
+  <rect x="211" y="1038" width="216" height="94" rx="7" class="box"/>
+  <text x="319.0" y="1070.0" class="block-title" text-anchor="middle">U1 · PWM 比较</text>
+  <text x="319.0" y="1091.0" class="body" text-anchor="middle">RAMP ≥ VC + 1 mV 置高</text>
+  <text x="319.0" y="1112.0" class="body" text-anchor="middle">RAMP ≤ VC − 1 mV 置低</text>
+  <rect x="489" y="1038" width="239" height="94" rx="7" class="box"/>
+  <text x="608.5" y="1070.0" class="block-title" text-anchor="middle">U70 / U71 / U69</text>
+  <text x="608.5" y="1091.0" class="body" text-anchor="middle">U1 高，经 1 ns 置位</text>
+  <text x="608.5" y="1112.0" class="body" text-anchor="middle">RESET 清零 Q302</text>
+  <rect x="795" y="1038" width="234" height="94" rx="7" class="box"/>
+  <text x="912.0" y="1070.0" class="block-title" text-anchor="middle">U72 · DD 门控</text>
+  <text x="912.0" y="1091.0" class="body" text-anchor="middle">DD = Q302 且 U73 为低</text>
+  <text x="912.0" y="1112.0" class="body" text-anchor="middle">阻断时 DD 变低</text>
+  <rect x="1095" y="1038" width="242" height="94" rx="7" class="box"/>
+  <text x="1216.0" y="1070.0" class="block-title" text-anchor="middle">E3 / U7 / R18 · 驱动</text>
+  <text x="1216.0" y="1091.0" class="body" text-anchor="middle">开通延时 15 ns</text>
+  <text x="1216.0" y="1112.0" class="body" text-anchor="middle">关断延时 10 ns</text>
+  <rect x="1400" y="1068" width="125" height="34" rx="5" class="port"/>
+  <text x="1462.5" y="1090" class="port-name" text-anchor="middle">Q1_GATE</text>
+  <path d="M169 1065 H211" class="flow" marker-end="url(#ucc-flow)"/>
+  <path d="M169 1106 H211" class="flow" marker-end="url(#ucc-flow)"/>
+  <text x="193" y="1059" class="block-title" text-anchor="middle">+</text>
+  <text x="193" y="1100" class="block-title" text-anchor="middle">−</text>
+  <path d="M427 1085 H489" class="flow" marker-end="url(#ucc-flow)"/>
+  <path d="M728 1085 H795" class="flow" marker-end="url(#ucc-flow)"/>
+  <path d="M1029 1085 H1095" class="flow" marker-end="url(#ucc-flow)"/>
+  <path d="M1337 1085 H1400" class="flow" marker-end="url(#ucc-flow)"/>
+  <rect x="443" y="1167" width="106" height="34" rx="5" class="action-port"/>
+  <text x="496.0" y="1189" class="action-name" text-anchor="middle">RESET</text>
+  <rect x="647" y="1156" width="167" height="56" rx="7" class="action-box"/>
+  <text x="730.5" y="1179.5" class="block-title" text-anchor="middle">U17 · 300 ns</text>
+  <text x="730.5" y="1200.5" class="minor" text-anchor="middle">最短关断</text>
+  <rect x="885" y="1156" width="189" height="56" rx="7" class="action-box"/>
+  <text x="979.5" y="1179.5" class="block-title" text-anchor="middle">U73 · 关断合成</text>
+  <text x="979.5" y="1200.5" class="minor" text-anchor="middle">任一输入有效即封锁</text>
+  <rect x="1176" y="1167" width="349" height="34" rx="5" class="action-port"/>
+  <text x="1350.5" y="1189" class="action-name" text-anchor="middle">fault / hard_over / current_latched</text>
+  <path d="M549 1184 H647" class="action" marker-end="url(#ucc-action)"/>
+  <circle cx="607" cy="1184" r="3.1" fill="#a25627"/>
+  <path d="M607 1184 V1132" class="action" marker-end="url(#ucc-action)"/>
+  <path d="M814 1184 H885" class="action" marker-end="url(#ucc-action)"/>
+  <text x="850" y="1176" class="minor" text-anchor="middle">min_off</text>
+  <path d="M952 1156 V1132" class="action" marker-end="url(#ucc-action)"/>
+  <path d="M1176 1184 H1074" class="action" marker-end="url(#ucc-action)"/>
+  <text x="70" y="1171" class="minor" text-anchor="start">同一斜坡下，VC 升高使</text>
+  <text x="70" y="1194" class="minor" text-anchor="start">交越变晚、Q1 导通变短。</text>
+  </g>
+  <g id="plant-feedback">
+  <rect x="48" y="1251" width="1504" height="186" rx="12" class="panel"/>
+  <text x="70" y="1285" class="section-title" text-anchor="start">功率级与反馈采样</text>
+  <text x="1528" y="1284" class="section-code" text-anchor="end">ucc_plant_step() · ucc_plant_rhs()</text>
+  <rect x="70" y="1342" width="125" height="34" rx="5" class="port"/>
+  <text x="132.5" y="1364" class="port-name" text-anchor="middle">Q1_GATE</text>
+  <rect x="251" y="1310" width="303" height="103" rx="7" class="box"/>
+  <text x="402.5" y="1346.5" class="block-title" text-anchor="middle">BR1 / L2 / Q1 / D6 / C4</text>
+  <text x="402.5" y="1367.5" class="body" text-anchor="middle">整流与 Boost 功率级</text>
+  <text x="402.5" y="1388.5" class="body" text-anchor="middle">TR-BDF2 按 Q1 边沿分段积分</text>
+  <rect x="752" y="1314" width="101" height="34" rx="5" class="port"/>
+  <text x="802.5" y="1336" class="port-name" text-anchor="middle">VOUT</text>
+  <rect x="751" y="1354" width="437" height="64" rx="7" class="feedback-box"/>
+  <text x="969.5" y="1381.5" class="block-title" text-anchor="middle">R6 / R7 / C2 / D14 / X3 / R21 / R22</text>
+  <text x="969.5" y="1402.5" class="body" text-anchor="middle">X3 反相桥负端电压，CS 随整流电流增大</text>
+  <rect x="1252" y="1369" width="87" height="34" rx="5" class="port"/>
+  <text x="1295.5" y="1391" class="port-name" text-anchor="middle">CS</text>
+  <path d="M195 1359 H251" class="flow" marker-end="url(#ucc-flow)"/>
+  <path d="M554 1331 H752" class="feedback" marker-end="url(#ucc-feedback)"/>
+  <text x="651" y="1319" class="minor" text-anchor="middle">C4 / R4 母线</text>
+  <path d="M554 1386 H751" class="feedback" marker-end="url(#ucc-feedback)"/>
+  <text x="651" y="1374" class="minor" text-anchor="middle">桥式整流回流</text>
+  <path d="M1188 1386 H1252" class="feedback" marker-end="url(#ucc-feedback)"/>
+  <text x="869" y="1336" class="minor" text-anchor="start">返回电压外环的 R8 / R9 / C5</text>
+  <text x="1355" y="1392" class="minor" text-anchor="start">返回电流环 U27</text>
+  </g>
+  <g id="protection">
+  <rect x="48" y="1453" width="1504" height="462" rx="12" class="panel"/>
+  <text x="70" y="1487" class="section-title" text-anchor="start">保护、启动预置与动态增强</text>
+  <text x="1528" y="1486" class="section-code" text-anchor="end">ucc_events_protection()</text>
+  <rect x="70" y="1507" width="145" height="56" rx="7" class="source-box"/>
+  <rect x="250" y="1507" width="728" height="56" rx="7" class="source-box"/>
+  <rect x="1008" y="1507" width="520" height="56" rx="7" class="effect-box"/>
+  <text x="142.5" y="1541" class="body" text-anchor="middle">VCC · V2</text>
+  <text x="265" y="1529" class="body" text-anchor="start">U10 / U20 / U19 欠压 12.5 V 开通、9.0 V 关断，U51 过压 30.5 V 置位、29.5 V 释放</text>
+  <text x="265" y="1550" class="minor" text-anchor="start">U50 合成 fault，UVLO 上电边沿触发 U77 的 1 ms 启动预置</text>
+  <text x="1023" y="1529" class="body" text-anchor="start">fault → U73，S2 下拉 VCOMP，S7 将 ICOMP 拉向 7 V</text>
+  <text x="1023" y="1550" class="minor" text-anchor="start">preset → S3 将 VCOMP 拉向 1.5 V</text>
+  <path d="M215 1535 H250" class="flow" marker-end="url(#ucc-flow)"/>
+  <path d="M978 1535 H1008" class="action" marker-end="url(#ucc-action)"/>
+  <rect x="70" y="1573" width="145" height="56" rx="7" class="source-box"/>
+  <rect x="250" y="1573" width="728" height="56" rx="7" class="source-box"/>
+  <rect x="1008" y="1573" width="520" height="56" rx="7" class="effect-box"/>
+  <text x="142.5" y="1607" class="body" text-anchor="middle">FB · 软过压</text>
+  <text x="265" y="1595" class="body" text-anchor="start">U48 / U55 在 FB ≥ 2.626 V 置位，U49 在 FB ≤ 2.549 V 释放</text>
+  <text x="265" y="1616" class="minor" text-anchor="start">源网表端口 OVP_FB_SOFT</text>
+  <text x="1023" y="1595" class="body" text-anchor="start">U47 / G1 从 VCOMP 吸收 50 µA</text>
+  <text x="1023" y="1616" class="minor" text-anchor="start">与软过流共用 drain</text>
+  <path d="M215 1601 H250" class="flow" marker-end="url(#ucc-flow)"/>
+  <path d="M978 1601 H1008" class="action" marker-end="url(#ucc-action)"/>
+  <rect x="70" y="1639" width="145" height="56" rx="7" class="source-box"/>
+  <rect x="250" y="1639" width="728" height="56" rx="7" class="source-box"/>
+  <rect x="1008" y="1639" width="520" height="56" rx="7" class="effect-box"/>
+  <text x="142.5" y="1673" class="body" text-anchor="middle">FB · 硬过压</text>
+  <text x="265" y="1661" class="body" text-anchor="start">U56 / U57 在 FB ≥ 2.676 V 置位，U49 在 FB ≤ 2.549 V 释放</text>
+  <text x="265" y="1682" class="minor" text-anchor="start">源网表端口 OVP_FB</text>
+  <text x="1023" y="1661" class="body" text-anchor="start">hard_over → U73 封锁 DD</text>
+  <text x="1023" y="1682" class="minor" text-anchor="start">U49 释放后解除该封锁</text>
+  <path d="M215 1667 H250" class="flow" marker-end="url(#ucc-flow)"/>
+  <path d="M978 1667 H1008" class="action" marker-end="url(#ucc-action)"/>
+  <rect x="70" y="1705" width="145" height="56" rx="7" class="source-box"/>
+  <rect x="250" y="1705" width="728" height="56" rx="7" class="source-box"/>
+  <rect x="1008" y="1705" width="520" height="56" rx="7" class="effect-box"/>
+  <text x="142.5" y="1739" class="body" text-anchor="middle">CS · 软过流</text>
+  <text x="265" y="1727" class="body" text-anchor="start">R15 / C11 对 CS 低通，U44 比较阈值 0.720 V ±1 mV</text>
+  <text x="265" y="1748" class="minor" text-anchor="start">源网表端口 SOC_OCP_L1_FLAG</text>
+  <text x="1023" y="1727" class="body" text-anchor="start">U47 / G1 使 VCOMP 放电 50 µA</text>
+  <text x="1023" y="1748" class="minor" text-anchor="start">U66 抑制动态增强</text>
+  <path d="M215 1733 H250" class="flow" marker-end="url(#ucc-flow)"/>
+  <path d="M978 1733 H1008" class="action" marker-end="url(#ucc-action)"/>
+  <rect x="70" y="1771" width="145" height="56" rx="7" class="source-box"/>
+  <rect x="250" y="1771" width="728" height="56" rx="7" class="source-box"/>
+  <rect x="1008" y="1771" width="520" height="56" rx="7" class="effect-box"/>
+  <text x="142.5" y="1805" class="body" text-anchor="middle">CS · 峰值过流</text>
+  <text x="265" y="1793" class="body" text-anchor="start">U46 比较阈值 1.000 V ±1 mV，U75 锁存，源端口 SCP_OCP_L2_FLAG</text>
+  <text x="265" y="1814" class="minor" text-anchor="start">U74 / U2 在 U17 的 min_off 下降沿复位，过流仍在则保持</text>
+  <text x="1023" y="1793" class="body" text-anchor="start">current_latched → U73 封锁 DD</text>
+  <text x="1023" y="1814" class="minor" text-anchor="start">U75 清除后解除该封锁</text>
+  <path d="M215 1799 H250" class="flow" marker-end="url(#ucc-flow)"/>
+  <path d="M978 1799 H1008" class="action" marker-end="url(#ucc-action)"/>
+  <rect x="70" y="1837" width="145" height="56" rx="7" class="source-box"/>
+  <rect x="250" y="1837" width="728" height="56" rx="7" class="source-box"/>
+  <rect x="1008" y="1837" width="520" height="56" rx="7" class="effect-box"/>
+  <text x="142.5" y="1871" class="body" text-anchor="middle">FB · 欠压增强</text>
+  <text x="265" y="1859" class="body" text-anchor="start">U67 / U68 / U65 欠压 2.374 V 置位、2.451 V 释放</text>
+  <text x="265" y="1880" class="minor" text-anchor="start">U8 / H1 / U61 / U64 在故障且仍在充电时保持禁止，充电结束后释放</text>
+  <text x="1023" y="1859" class="body" text-anchor="start">U66 确认无软过流后，U76 选择 E17</text>
+  <text x="1023" y="1880" class="minor" text-anchor="start">enhance → 电压误差 ×1.5</text>
+  <path d="M215 1865 H250" class="flow" marker-end="url(#ucc-flow)"/>
+  <path d="M978 1865 H1008" class="action" marker-end="url(#ucc-action)"/>
+  </g>
+  <path d="M48 1940 H1552" stroke="#c5d3de" stroke-width="1.1"/>
+  <text x="49" y="1969" class="block-title" text-anchor="start">模型简化</text>
+  <text x="156" y="1969" class="foot" text-anchor="start">S1 瞬时清零 C1，部分逻辑门延时合并。X3 等效电路保留有限带宽、限摆率和电源轨。</text>
+  <text x="156" y="1994" class="foot" text-anchor="start">U7 保留开通与关断延迟，Q1 用开关事件推进。控制按耦合步更新，斜坡和门极交越在步内求解。</text>
+  <text x="156" y="2019" class="foot" text-anchor="start">省略高阻输入的微小加载、乘法器供电启动钳位和 E18 孤立端口。</text>
+</svg>

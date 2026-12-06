@@ -50,7 +50,13 @@ typedef struct {
     DspSubsystem *dsp;
     const DspPlantInterface *plant;
     const DspSimLogHooks *log_hooks;
-    int64_t log_period_ticks;
+    SimSolver *solver;
+    double sample_t0;
+    double sample_period_s;
+    uint64_t next_sample_idx;
+    double next_sample_t;
+    double t_stop;
+    int sample_grid_active;
     int edge_log_pending;
     double last_log_t;
     int has_logged;
@@ -1020,6 +1026,50 @@ static void emit_sample_log(DspRunCtx *rc, double t_now, const double *x)
     rc->log_hooks->on_sample(rc->dsp, t_now, x, rc->dsp->sig_bus, rc->log_hooks->ctx);
 }
 
+static void dsp_step_diag_bridge(void *ctx, const SimStepDiag *d)
+{
+    DspRunCtx *rc = (DspRunCtx *)ctx;
+    if (rc->sample_grid_active && rc->solver != NULL) {
+        double x_interp[SIM_MAX_STATES];
+        int emitted_any = 0;
+        while (rc->next_sample_t < d->time_s - 1e-14 &&
+               rc->next_sample_t <= rc->t_stop + 1e-14) {
+            if (sim_ys_solver_eval_at(rc->solver, rc->next_sample_t, x_interp)) {
+                if (refresh_signals(rc, rc->next_sample_t, x_interp)) {
+                    emit_sample_log(rc, rc->next_sample_t, x_interp);
+                    emitted_any = 1;
+                }
+            }
+            rc->next_sample_idx++;
+            rc->next_sample_t = rc->sample_t0 +
+                (double)rc->next_sample_idx * rc->sample_period_s;
+        }
+        if (emitted_any) {
+            (void)refresh_signals(rc, d->time_s, sim_ys_solver_state(rc->solver));
+        }
+        if (fabs(rc->next_sample_t - d->time_s) <= 1e-14 &&
+            rc->next_sample_t <= rc->t_stop + 1e-14) {
+            SimEvent peek_ev;
+            if (rc->dsp->eq != NULL && sim_ys_eq_peek(rc->dsp->eq, &peek_ev) &&
+                peek_ev.time_s <= d->time_s + 1e-14) {
+                sim_ys_eq_push_time(rc->dsp->eq, d->time_s, SIM_PRIO_SAMPLE_LOG,
+                                    encode_kind(EV_CLS_LOG_SAMPLE, 0u), 0, NULL);
+            } else {
+                const double *x_now = sim_ys_solver_state(rc->solver);
+                if (refresh_signals(rc, d->time_s, x_now)) {
+                    emit_sample_log(rc, d->time_s, x_now);
+                }
+            }
+            rc->next_sample_idx++;
+            rc->next_sample_t = rc->sample_t0 +
+                (double)rc->next_sample_idx * rc->sample_period_s;
+        }
+    }
+    if (rc->log_hooks != NULL && rc->log_hooks->on_diag != NULL) {
+        rc->log_hooks->on_diag(rc->log_hooks->ctx, d);
+    }
+}
+
 static int on_state_event(SimSolver *solver, SimEventQueue *q,
                           uint64_t guard_mask, void *ctx)
 {
@@ -1208,11 +1258,6 @@ static int on_discrete_event(SimSolver *solver, SimEventQueue *q,
         break;
     case EV_CLS_LOG_SAMPLE:
         emit_sample_log(rc, t_now, sim_ys_solver_state(solver));
-        if (ev->period_ticks <= 0 && rc->log_hooks != NULL &&
-            rc->log_hooks->sample_period_s > 0.0) {
-            sim_ys_eq_push_time(q, t_now + rc->log_hooks->sample_period_s,
-                             SIM_PRIO_SAMPLE_LOG, ev->kind, 0, NULL);
-        }
         break;
     case EV_CLS_LOG_EDGE:
         rc->edge_log_pending = 0;
@@ -1372,9 +1417,8 @@ static int run_internal(DspSubsystem *dsp, const DspWarmCheckpoint *ckpt_in,
     if (solver == NULL) {
         return 0;
     }
-    if (log_hooks != NULL && log_hooks->on_diag != NULL) {
-        sim_ys_solver_set_diag_callback(solver, log_hooks->on_diag, log_hooks->ctx);
-    }
+    rc.solver = solver;
+    rc.t_stop = t_stop;
 
     /* 1000 subticks per peripheral clock count keeps fixed-freq PWM drift-free. */
     SimEventQueue *eq = sim_ys_eq_create(1.0 / (dsp->clk_hz * 1000.0));
@@ -1412,9 +1456,15 @@ static int run_internal(DspSubsystem *dsp, const DspWarmCheckpoint *ckpt_in,
     if (log_hooks != NULL && log_hooks->on_sample != NULL) {
         emit_sample_log(&rc, t0, x0);
         if (log_hooks->sample_period_s > 0.0) {
-            schedule_periodic_event(eq, t0, log_hooks->sample_period_s, SIM_PRIO_SAMPLE_LOG,
-                                    encode_kind(EV_CLS_LOG_SAMPLE, 0u), 0);
+            rc.sample_t0 = t0;
+            rc.sample_period_s = log_hooks->sample_period_s;
+            rc.next_sample_idx = 1ULL;
+            rc.next_sample_t = t0 + rc.sample_period_s;
+            rc.sample_grid_active = 1;
         }
+    }
+    if (rc.sample_grid_active || (log_hooks != NULL && log_hooks->on_diag != NULL)) {
+        sim_ys_solver_set_diag_callback(solver, dsp_step_diag_bridge, &rc);
     }
 
     SimHybridHooks hooks;

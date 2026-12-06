@@ -17,3 +17,5 @@ __pycache__/
 .DS_Store
 *.egg-info/
 dist/
+
+user_config/projects/.workbench/

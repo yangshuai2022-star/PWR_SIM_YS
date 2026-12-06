@@ -1,0 +1,63 @@
+{
+  "case": "UCC28180_082511",
+  "type": "SIM_YS 连续控制行为重建",
+  "sources": [
+    {
+      "file": "UCC28180_082511.sxsch",
+      "sha256": "78075a6066e783d3ca28c5c0c06b73f2b7ab036eb028a967e3673c31b9990e26"
+    },
+    {
+      "file": "SIMPLIS_Data/UCC28180_082511.deck",
+      "sha256": "eaaad37dd3c6a8248ca77016c4e5f5a16cd06ab3fa8c92b0f607a90c36eb4aa7"
+    },
+    {
+      "file": "SIMPLIS_Data/UCC28180_082511.net",
+      "sha256": "9723ea5231620729e1b4dea85684390b701218bcbb89f545bf0efd6972f3cbb4"
+    }
+  ],
+  "run": {
+    "model": "run.c",
+    "compile": "sh user_config/projects/ucc28180_082511/build.sh build/ucc28180_simys/run",
+    "simulate": "python3 user_config/projects/ucc28180_082511/run_full_trace.py user_config/projects/ucc28180_082511/out/UCC28180_082511_full_25ns.wfs",
+    "working_directory": "SIM_YS repository root; Python with NumPy. The full-trace entrypoint builds run.c and uses temporary files beside the output.",
+    "reference_s": 1.0,
+    "coupling_steps_ns": [
+      25,
+      50
+    ],
+    "scope": "tools/open_scope.py",
+    "recording": "All 19 probes on every coupling step in binary64; Q1 stores independently timed transitions. WFS uses ZIP64 and original sample values. The standalone C runner without --raw-rows writes the overview archive.",
+    "diagrams": {
+      "power": "diagrams/power.svg",
+      "control": "diagrams/control.svg"
+    }
+  },
+  "bindings": [
+    {
+      "source": "BR1, C3/R1, L2/R2, Q1, D6, D5/D12/R3, C4/R4, R12/R13/S4, R6, R7/C2/X3",
+      "local": "plant.h / ucc_plant_step / sim_solver_advance",
+      "conditions": "110 Vrms / 50 Hz V9；V10 3 Hz / 50%；100 ms VCC 从0到20 V；储能状态从零开始"
+    },
+    {
+      "source": "E4/E17,U76,U38,G1,C6,C7/R10,U14,U23,U41,X4..X7,U27,C9,U9",
+      "local": "controller.h / ucc_ctrl_step",
+      "conditions": "分段增益，跨导限流，补偿电容，乘法器 200 kHz 低通"
+    },
+    {
+      "source": "U1,U29,U43,U69,U72,U17,U7；UVLO、OVP、过流与动态增强",
+      "local": "events.h / ucc_events_step",
+      "conditions": "U17 300 ns，U43 20 ns，Q1 开/关传播 15/10 ns；功率积分按门极边沿拆分"
+    },
+    {
+      "source": "R8/R9,C5",
+      "local": "plant.h / p.fb + run.c / fb_alpha",
+      "conditions": "1.8 MΩ、11.35 kΩ、100 pF；高阻探针/比较器加载与齐纳正常工作区泄漏忽略"
+    }
+  ],
+  "limits": [
+    "E18 的四端在原图均为孤立节点，本次省略该器件。同名 .deck.err 报 1062，缺少同版 SIMPLIS 成功参考波形。",
+    "忽略 TX1 取样支路反射到 Q1 的小负担及辅助交流检测支路的微小负荷，电流反馈取 R6/X3。",
+    "X3 用有限带宽、摆率、电源轨的行为等效；逻辑门合并部分皮秒延迟；C1 复位视作瞬时。高阻输入加载、乘法器电源启动钳位与模拟器专有宏模型内部动态未逐器件复现。",
+    "功率级使用 SIM_YS TR-BDF2；控制网络分段更新，保护和栅极事件在耦合步内求交越。报告中的时步复核只验证本重建模型。"
+  ]
+}

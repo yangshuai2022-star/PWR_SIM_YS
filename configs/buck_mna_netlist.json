@@ -1,0 +1,81 @@
+{
+  "schema": "sim_ys.mna_netlist.v1",
+  "name": "sync_buck_48v_to_12v_mna",
+  "description": "48V -> 12V / 10A -> 20A Closed-Loop Synchronous Buck Converter (Zero Hand-Written KCL/KVL Equations)",
+  "elements": [
+    {
+      "type": "vdc",
+      "name": "Vin",
+      "p": "vin",
+      "n": "0",
+      "v": 48.0,
+      "r_ser": 0.005
+    },
+    {
+      "type": "halfbridge",
+      "name": "HB1",
+      "dc_p": "vin",
+      "sw": "sw",
+      "dc_n": "0",
+      "g_on": 80.0,
+      "coss_f": 350e-12,
+      "mod_ch": 0
+    },
+    {
+      "type": "inductor",
+      "name": "Lf",
+      "p": "sw",
+      "n": "vout",
+      "l": 22e-6,
+      "r_ser": 0.012,
+      "i_init": 0.0
+    },
+    {
+      "type": "capacitor",
+      "name": "Cout",
+      "p": "vout",
+      "n": "0",
+      "c": 220e-6,
+      "r_esr": 0.008,
+      "v_init": 0.0
+    },
+    {
+      "type": "resistor_step",
+      "name": "Rload",
+      "p": "vout",
+      "n": "0",
+      "r_init": 2.4,
+      "r_step": 1.2,
+      "t_step_s": 0.0025
+    }
+  ],
+  "signals": [
+    {
+      "sig_id": 0,
+      "kind": "node_v",
+      "p": "vout",
+      "n": "0",
+      "gain": 1.0,
+      "offset": 0.0
+    },
+    {
+      "sig_id": 1,
+      "kind": "elem_i",
+      "elem": "Lf",
+      "gain": 0.0825,
+      "offset": 0.0,
+      "clamp": true,
+      "min": 0.0,
+      "max": 3.3
+    }
+  ],
+  "probes": [
+    { "id": "vout_v", "label": "Vout", "kind": "node_v", "p": "vout", "n": "0" },
+    { "id": "vsw_v",  "label": "Vsw",  "kind": "node_v", "p": "sw",   "n": "0" },
+    { "id": "il_a",   "label": "iL",   "kind": "elem_i", "elem": "Lf" },
+    { "id": "iout_a", "label": "Iload","kind": "elem_i", "elem": "Rload" },
+    { "id": "pwm_h",  "label": "PWM_H","kind": "gate",   "mod_ch": 0, "pin": "A_H" },
+    { "id": "pwm_l",  "label": "PWM_L","kind": "gate",   "mod_ch": 0, "pin": "A_L" },
+    { "id": "duty",   "label": "Duty", "kind": "mod_duty","mod_ch": 0 }
+  ]
+}

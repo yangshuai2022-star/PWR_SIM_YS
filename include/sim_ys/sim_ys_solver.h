@@ -164,11 +164,15 @@ SIM_YS_API void SIM_YS_CALL sim_ys_solver_set_event_tol(SimSolver *s, double eve
 SIM_YS_API void SIM_YS_CALL sim_ys_solver_set_diag_callback(
     SimSolver *s, SimStepDiagCallback cb, void *ctx);
 SIM_YS_API void SIM_YS_CALL sim_ys_solver_invalidate(SimSolver *s, double suggested_step);
+SIM_YS_API void SIM_YS_CALL sim_ys_solver_invalidate_with_tag(
+    SimSolver *s, uint64_t ext_tag, double suggested_step);
 SIM_YS_API SimStepStatus SIM_YS_CALL sim_ys_solver_advance(
     SimSolver *s, double t_stop, uint64_t *event_mask_out);
 SIM_YS_API void SIM_YS_CALL sim_ys_solver_eval_hermite(
     size_t n, double h, const double *x0, const double *f0,
     const double *x1, const double *f1, double theta, double *x_out);
+SIM_YS_API int SIM_YS_CALL sim_ys_solver_eval_at(
+    const SimSolver *s, double t_query, double *x_out);
 
 /* Opaque Superdense-Time Event Queue & Hybrid Runner API */
 SIM_YS_API SimEventQueue * SIM_YS_CALL sim_ys_eq_create(double tick_s);

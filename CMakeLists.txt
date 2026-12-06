@@ -7,7 +7,7 @@ set(CMAKE_C_EXTENSIONS OFF)
 
 set(CMAKE_SKIP_BUILD_RPATH FALSE)
 set(CMAKE_BUILD_WITH_INSTALL_RPATH TRUE)
-set(CMAKE_INSTALL_RPATH "${CMAKE_SOURCE_DIR}/lib;@loader_path/../lib")
+set(CMAKE_INSTALL_RPATH "${PROJECT_SOURCE_DIR}/lib;@loader_path/../lib")
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
@@ -19,45 +19,54 @@ endforeach()
 
 add_library(sim_ys_core SHARED IMPORTED GLOBAL)
 set_target_properties(sim_ys_core PROPERTIES
-    INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/include"
+    INTERFACE_INCLUDE_DIRECTORIES "${PROJECT_SOURCE_DIR}/include"
 )
 if(WIN32)
     set_target_properties(sim_ys_core PROPERTIES
-        IMPORTED_IMPLIB "${CMAKE_SOURCE_DIR}/lib/sim_ys_core.lib"
-        IMPORTED_LOCATION "${CMAKE_SOURCE_DIR}/lib/sim_ys_core.dll"
+        IMPORTED_IMPLIB "${PROJECT_SOURCE_DIR}/lib/sim_ys_core.lib"
+        IMPORTED_LOCATION "${PROJECT_SOURCE_DIR}/lib/sim_ys_core.dll"
     )
 elseif(APPLE)
     set_target_properties(sim_ys_core PROPERTIES
-        IMPORTED_LOCATION "${CMAKE_SOURCE_DIR}/lib/libsim_ys_core.dylib"
+        IMPORTED_LOCATION "${PROJECT_SOURCE_DIR}/lib/libsim_ys_core.dylib"
     )
 else()
     set_target_properties(sim_ys_core PROPERTIES
-        IMPORTED_LOCATION "${CMAKE_SOURCE_DIR}/lib/libsim_ys_core.so"
+        IMPORTED_LOCATION "${PROJECT_SOURCE_DIR}/lib/libsim_ys_core.so"
     )
 endif()
 
 set(SHELL_INCLUDES
-    ${CMAKE_SOURCE_DIR}/include
-    ${CMAKE_SOURCE_DIR}/core/config
-    ${CMAKE_SOURCE_DIR}/devices/power
-    ${CMAKE_SOURCE_DIR}/devices/analog
-    ${CMAKE_SOURCE_DIR}/devices/logic
-    ${CMAKE_SOURCE_DIR}/control/filters
-    ${CMAKE_SOURCE_DIR}/control/compensators
-    ${CMAKE_SOURCE_DIR}/control/threephase
-    ${CMAKE_SOURCE_DIR}/peripherals
-    ${CMAKE_SOURCE_DIR}/sil_abi
+    ${PROJECT_SOURCE_DIR}/include
+    ${PROJECT_SOURCE_DIR}/core/config
+    ${PROJECT_SOURCE_DIR}/devices/power
+    ${PROJECT_SOURCE_DIR}/devices/analog
+    ${PROJECT_SOURCE_DIR}/devices/logic
+    ${PROJECT_SOURCE_DIR}/control/filters
+    ${PROJECT_SOURCE_DIR}/control/compensators
+    ${PROJECT_SOURCE_DIR}/control/threephase
+    ${PROJECT_SOURCE_DIR}/peripherals
+    ${PROJECT_SOURCE_DIR}/sil_abi
 )
 
-file(GLOB DEVICE_POWER_SRCS CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/devices/power/*.c")
-file(GLOB DEVICE_ANALOG_SRCS CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/devices/analog/*.c")
-file(GLOB DEVICE_LOGIC_SRCS CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/devices/logic/*.c")
+file(GLOB DEVICE_POWER_SRCS CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/devices/power/*.c")
+file(GLOB DEVICE_ANALOG_SRCS CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/devices/analog/*.c")
+file(GLOB DEVICE_LOGIC_SRCS CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/devices/logic/*.c")
 file(GLOB CTRL_ALL_SRCS CONFIGURE_DEPENDS
-    "${CMAKE_SOURCE_DIR}/control/filters/*.c"
-    "${CMAKE_SOURCE_DIR}/control/compensators/*.c"
-    "${CMAKE_SOURCE_DIR}/control/threephase/*.c"
+    "${PROJECT_SOURCE_DIR}/control/filters/*.c"
+    "${PROJECT_SOURCE_DIR}/control/compensators/*.c"
+    "${PROJECT_SOURCE_DIR}/control/threephase/*.c"
 )
-file(GLOB PERIPH_ALL_SRCS CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/peripherals/*.c")
+file(GLOB PERIPH_ALL_SRCS CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/peripherals/*.c")
+
+file(GLOB ABM_SRCS CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/devices/abm/*.c")
+add_library(sim_ys_abm STATIC ${ABM_SRCS} ${DEVICE_ANALOG_SRCS} ${DEVICE_LOGIC_SRCS})
+target_include_directories(sim_ys_abm PUBLIC ${PROJECT_SOURCE_DIR}/include
+    ${PROJECT_SOURCE_DIR}/devices/analog ${PROJECT_SOURCE_DIR}/devices/logic)
+target_link_libraries(sim_ys_abm PUBLIC sim_ys_core)
+if(NOT WIN32)
+    target_link_libraries(sim_ys_abm PUBLIC m)
+endif()
 
 function(add_shell_target tgt)
     add_executable(${tgt} ${ARGN})
@@ -80,34 +89,29 @@ add_shell_target(buck_vmc_sim
     ${CTRL_ALL_SRCS}
     ${PERIPH_ALL_SRCS}
 )
-target_include_directories(buck_vmc_sim PRIVATE ${CMAKE_SOURCE_DIR}/topologies/buck_vmc)
+target_include_directories(buck_vmc_sim PRIVATE ${PROJECT_SOURCE_DIR}/topologies/buck_vmc)
 
 add_shell_target(buck_pcmc_demo
     topologies/buck_pcmc/buck_pcmc_demo.c
+    core/config/sim_json.c
     devices/power/diode_pwl.c
     devices/power/mosfet_switch.c
     control/compensators/pi_pif_pid.c
     ${PERIPH_ALL_SRCS}
 )
 
-add_shell_target(run_plecs_model
-    topologies/plecs_models/run_plecs_model.c
-    topologies/boost_pfc_bridge/boost_pfc_model.c
+add_shell_target(buck_mna_demo
+    examples/buck_mna_demo.c
     core/config/sim_json.c
-    ${DEVICE_POWER_SRCS}
-    ${DEVICE_ANALOG_SRCS}
-    ${DEVICE_LOGIC_SRCS}
+    control/compensators/pi_pif_pid.c
+    ${PERIPH_ALL_SRCS}
 )
-target_include_directories(run_plecs_model PRIVATE ${CMAKE_SOURCE_DIR}/topologies/boost_pfc_bridge)
 
-add_shell_target(boost_trbdf2_replay
-    topologies/boost_pfc_bridge/boost_trbdf2_replay.c
-    topologies/boost_pfc_bridge/boost_pfc_model.c
-    topologies/boost_pfc_bridge/boost_config.c
-    core/config/sim_json.c
-    ${DEVICE_POWER_SRCS}
+add_shell_target(ucc28180_pfc
+    user_config/projects/ucc28180_082511/run.c
+    devices/power/diode_pwl.c
 )
-target_include_directories(boost_trbdf2_replay PRIVATE ${CMAKE_SOURCE_DIR}/topologies/boost_pfc_bridge)
+target_include_directories(ucc28180_pfc PRIVATE ${PROJECT_SOURCE_DIR}/user_config/projects/ucc28180_082511)
 
 add_shell_target(user_sim
     user_config/template_step_by_step/03_user_plant.c
@@ -118,11 +122,32 @@ add_shell_target(user_sim
     control/compensators/discrete_tf.c
     ${PERIPH_ALL_SRCS}
 )
-target_include_directories(user_sim PRIVATE ${CMAKE_SOURCE_DIR}/user_config/template_step_by_step)
+target_include_directories(user_sim PRIVATE ${PROJECT_SOURCE_DIR}/user_config/template_step_by_step)
 
 # B2 Example Controller Plugin DLL / Dylib
 add_library(sample_vmc_plugin SHARED examples/sil_plugin/sample_vmc_plugin.c)
-target_include_directories(sample_vmc_plugin PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_include_directories(sample_vmc_plugin PRIVATE ${PROJECT_SOURCE_DIR}/include)
 if(NOT MSVC)
     target_compile_options(sample_vmc_plugin PRIVATE -O3 -fvisibility=hidden -Wall -Wextra -Werror)
+endif()
+
+add_executable(abm_compensation examples/abm_compensation.c)
+target_link_libraries(abm_compensation PRIVATE sim_ys_abm)
+if(MSVC)
+    target_compile_options(abm_compensation PRIVATE /O2 /W3)
+else()
+    target_compile_options(abm_compensation PRIVATE -O3 -Wall -Wextra -Werror)
+endif()
+if(UNIX AND NOT APPLE)
+    set_target_properties(abm_compensation PROPERTIES INSTALL_RPATH "${PROJECT_SOURCE_DIR}/lib;$ORIGIN/../lib")
+endif()
+
+add_shell_target(current_mirror_ramp examples/current_mirror_ramp.c)
+
+if(WIN32)
+    add_custom_command(TARGET buck_vmc_sim POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${PROJECT_SOURCE_DIR}/lib/sim_ys_core.dll"
+            "$<TARGET_FILE_DIR:buck_vmc_sim>/sim_ys_core.dll"
+    )
 endif()

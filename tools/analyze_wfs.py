@@ -164,10 +164,11 @@ def analyze_wfs(
         t = axes[entry["axis"]]
         y = signals[sig_id]
         mask = _window_mask(t, t_start, t_stop, steady_pct)
+        is_step = entry.get("kind") == "step" if "kind" in entry else bool(entry.get("is_step", False))
         channel_reports[sig_id] = {
             "unit": entry.get("unit", ""),
             "group": entry.get("group", ""),
-            **_channel_stats(t, y, mask, bool(entry.get("is_step", False))),
+            **_channel_stats(t, y, mask, is_step),
         }
 
     pairs = list(gate_pairs or [])

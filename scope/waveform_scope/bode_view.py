@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 from pathlib import Path
 import sys
@@ -61,6 +62,26 @@ def _detect_fra_format(path: Path) -> FRASourceFormat:
         except (OSError, UnicodeError):
             continue
     return FRASourceFormat.GENERIC
+
+
+def _workbench_csv_metadata(path: Path, frequency_hz: np.ndarray) -> dict:
+    """Read SIM_YS quality columns that accompany downloadable Bode CSV files."""
+    columns = {"Frequency_Hz", "Point_Quality", "Measurement_Kind"}
+    try:
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            reader = csv.DictReader(stream)
+            if not columns.issubset(reader.fieldnames or ()):
+                return {}
+            rows = list(reader)
+        kinds = {row["Measurement_Kind"] for row in rows}
+        if kinds not in ({"plant"}, {"complete_loop"}):
+            return {}
+        if not np.array_equal([float(row["Frequency_Hz"]) for row in rows], frequency_hz):
+            return {}
+        return {"measurement_kind": kinds.pop(),
+                "workbench_limited": np.array([row["Point_Quality"] != "OK" for row in rows])}
+    except (OSError, UnicodeError, ValueError, TypeError, csv.Error):
+        return {}
 
 
 class BodeWidget(Qt.QWidget):
@@ -147,7 +168,9 @@ class BodeWidget(Qt.QWidget):
             except (OSError, ValueError):
                 meta = {}
         self.primary_path = p
-        self._primary_data = (p, meas, meta)
+        if not isinstance(meta, dict):
+            meta = {}
+        self._primary_data = (p, meas, {**meta, **_workbench_csv_metadata(p, meas.frequency_hz)})
         self._replot()
         self.fit()
         return True
@@ -158,7 +181,7 @@ class BodeWidget(Qt.QWidget):
             return False
         meas = load_fra_file(p, _detect_fra_format(p))
         self.overlay_paths.append(p)
-        self._overlay_data.append((p, meas, {}))
+        self._overlay_data.append((p, meas, _workbench_csv_metadata(p, meas.frequency_hz)))
         self.clear_btn.setEnabled(True)
         self._replot()
         return True
@@ -211,15 +234,26 @@ class BodeWidget(Qt.QWidget):
                            style=QtCore.Qt.PenStyle.SolidLine if idx == 0 else QtCore.Qt.PenStyle.DashLine)
             sym = ("o" if len(f) <= 60 else None)
             sym_size = 5 if idx == 0 else 4
-            self.mag_plot.plot(f, mag, pen=pen, symbol=sym, symbolSize=sym_size,
-                               symbolBrush=color, symbolPen=None, name=name)
-            self.phase_plot.plot(f, phase, pen=pen, symbol=sym, symbolSize=sym_size,
-                                 symbolBrush=color, symbolPen=None, name=name)
+            limited = meta.get("workbench_limited")
+            margin_count = len(f)
+            for plot, values in ((self.mag_plot, mag), (self.phase_plot, phase)):
+                resolved = np.where(limited, np.nan, values) if limited is not None else values
+                plot.plot(f, resolved, pen=pen, symbol=sym, symbolSize=sym_size,
+                          symbolBrush=color, symbolPen=None, name=name)
+                if limited is not None and limited.any():
+                    plot.plot(f[limited], values[limited], pen=None, symbol="o", symbolSize=7,
+                              symbolPen="#f4c66c", symbolBrush=None)
+            if limited is not None and limited.any():
+                margin_count = int(np.flatnonzero(limited)[0])
+                summary_parts.append(f"[{name}] ADC 限制点={np.count_nonzero(limited)}（空心点）")
 
             kind = meta.get("measurement_kind", "complete_loop")
             if kind != "plant":
-                resp = meas.complex_response(phase_override)
-                stab = analyze_loop_response(f, resp)
+                if margin_count < 2:
+                    summary_parts.append(f"[{name}] 连续可解析的扫频点不足，无法计算裕量")
+                    continue
+                resp = meas.complex_response(phase_override)[:margin_count]
+                stab = analyze_loop_response(f[:margin_count], resp)
                 qual = analyze_fra_quality(meas, phase_offset_deg=phase_override)
                 fc_str = f"{stab.main_crossover_hz:.1f} Hz" if stab.main_crossover_hz else "n/a"
                 pm_str = f"{stab.phase_margin_deg:.2f}°" if stab.phase_margin_deg is not None else "n/a"
@@ -229,6 +263,7 @@ class BodeWidget(Qt.QWidget):
                 prefix = "" if idx == 0 else f"[{name}] "
                 summary_parts.append(
                     f"{prefix}{len(f)} pts · Fc={fc_str} · PM={pm_str} · GM={gm_str} · Ms={ms_str} · {stab.status}"
+                    + (f" · 裕量止于 {f[margin_count - 1]:.1f} Hz" if margin_count < len(f) else "")
                     + (f" · 饱和点={sat_cnt}" if sat_cnt else "")
                     + (f" · 质量警告={qual.warning_count}" if qual.warning_count else "")
                 )

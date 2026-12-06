@@ -1,18 +1,17 @@
-# 给用户 AI Code Agent 的标准化接入提示词（直接复制使用）
+# 让你的 Agent 帮你接入 SIM_YS
 
-将下面这段提示词连同你的需求（拓扑参数、控制 C 代码或芯片配置）一起发给你的 AI Code Agent（Claude Code / Codex / Cursor）：
+连续模拟或混合逻辑电路的客户，请使用[模拟电路分步建模指南及可复制提示词](../DC/ANALOG_AGENT_STEP_BY_STEP.md)。
 
----
+把下面的文字和手头已有的材料发给 Agent。原理图或网表、固件目录、规格和实测记录都可以直接给路径。你只需要说明想验证的工况，并核对 Agent 提供的审阅页。
 
 ```text
-请严格按照当前仓库中的 user_config/README.md、AGENTS.md 和 DC/AGENT_WORKFLOW_GUIDE.md 完成数字电源闭环仿真接入：
+请把我的数字电源工程接入 SIM_YS。我想验证［用自己的话描述，例如启动后负载变重时，输出电压跌到多少、多久恢复］。
 
-1. 不要修改 core/ 目录、include/sim_ys/ 与 sil_abi/sim_controller_abi.h。
-2. 从 user_config/template_step_by_step/ 复制一份工程到 user_config/projects/<我的工程名>/，后续所有配置与模型改动仅保存于该工程目录内。
-3. 按以下 4 步逐项修改并向我确认关键物理假设：
-   - Step 1 (01_sim_config.json): 填入 Vin、目标 Vref、L/C/ESR、负载阶跃、开关频率 f_sw、死区 RED/FED、ADC 量程、ISR 执行延时 exec_delay_s 与仿真窗口。
-   - Step 2 (02_user_controller.h): 接入我的纯 C 控制算法（保持采样率与 f_sw 一致，不引入 TI/STM32 寄存器头文件）。
-   - Step 3 (03_user_plant.c): 如拓扑变化，改写 plant_rhs_jac、plant_guards、plant_mode 与 eval_signals 单一信号总线。
-   - Step 4 (04_run_sim.py): 先运行开环，再运行闭环与 --fra 扫频，输出 tools/analyze_wfs.py 定量指标（直通=0、死区实测值、稳态均值与峰峰值、ISR 过载=0、Fc/PM/GM/Ms），并在需要时用 tools/open_scope.py 打开 .wfs 或 FRA .csv Bode 视图。
-4. 最终报告请明确区分：代码编译/仿真指标 vs 仍需实际功率板验证的硬件项。
+我能提供［原理图或网表、固件目录与构建配置、规格、实测记录。已有哪份就给哪份。］
+
+1. 读取 AGENTS.md、user_config/README.md 和 DC/skills/sim-ys-model-review/SKILL.md。先从我的材料识别实际拓扑和控制策略。请用器件端口、网络、采样点和实际生效的固件配置交叉核对，只有输入输出规格时先保留拓扑待确认。
+2. 自行准备独立客户工程、模型和控制代码，保留我的原始材料。请把工况保存在我的 DSP 工程 sim/ 子目录，按模板填写客户参数、功率级组装和控制绑定，通过外部 SIM_YS 运行。
+3. 运行客户仿真的 init 和 review，给我一个可打开的审阅页及版本号。用我能看懂的话写明电路怎么接、从什么初始状态开始、哪些代码文件和函数接收什么信号，以及输出送到哪里。列出每个重要参数的数值、单位、来源和参考材料位置。把确实需要我补答的问题集中列出。文档、源码或实测可直接查到的内容请先自行查证。
+4. 等我确认具体审阅版本和工况。确认后请你带着该版本运行仿真并返回结果。若已审内容改变，请展示更新后的页。由你操作命令和填写工程文件。
+5. 给我可打开的波形、仿真结论、分析时间窗和关键数值，附上模型与控制函数的运行证据及保护、求解器检查。说明哪些结论由这次仿真支持，哪些仍待实机验证。
 ```

@@ -80,18 +80,16 @@ double sim_opamp_closed_loop_omega(const SimOpampParams *p,
     return 2.0 * SIM_OPAMP_PI * f_cl;
 }
 
-double sim_opamp_closed_loop_dv_dt(const SimOpampParams *p,
-                                   double closed_loop_gain,
-                                   double v_in_v,
-                                   double v_out_v,
-                                   double *jac_vout_out) {
+double sim_opamp_closed_loop_target(const SimOpampParams *p,
+                                    double closed_loop_gain,
+                                    double v_in_v,
+                                    double *jac_vin_out) {
+    if (jac_vin_out != NULL) {
+        *jac_vin_out = 0.0;
+    }
     if (p == NULL) {
-        if (jac_vout_out != NULL) {
-            *jac_vout_out = 0.0;
-        }
         return 0.0;
     }
-    double omega_cl = sim_opamp_closed_loop_omega(p, closed_loop_gain);
     double mag = fabs(closed_loop_gain);
     double gain_dc = closed_loop_gain / (1.0 + mag / p->a_ol_dc);
     double v_target = gain_dc * (v_in_v + p->v_offset_v);
@@ -100,21 +98,75 @@ double sim_opamp_closed_loop_dv_dt(const SimOpampParams *p,
         v_target = p->v_out_max_v;
     } else if (v_target < p->v_out_min_v) {
         v_target = p->v_out_min_v;
+    } else if (jac_vin_out != NULL) {
+        *jac_vin_out = gain_dc;
     }
+    return v_target;
+}
+
+double sim_opamp_closed_loop_dv_dt_jac(const SimOpampParams *p,
+                                       double closed_loop_gain,
+                                       double v_in_v,
+                                       double v_out_v,
+                                       double *jac_vin_out,
+                                       double *jac_vout_out) {
+    if (jac_vout_out != NULL) {
+        *jac_vout_out = 0.0;
+    }
+    if (jac_vin_out != NULL) {
+        *jac_vin_out = 0.0;
+    }
+    if (p == NULL) {
+        return 0.0;
+    }
+    double target_jac = 0.0;
+    double v_target = sim_opamp_closed_loop_target(p, closed_loop_gain,
+                                                  v_in_v, &target_jac);
+    double omega_cl = sim_opamp_closed_loop_omega(p, closed_loop_gain);
 
     double dv = omega_cl * (v_target - v_out_v);
-    double jac = -omega_cl;
-
     if (dv > p->slew_rate_v_per_s) {
-        dv = p->slew_rate_v_per_s;
-        jac = 0.0;
-    } else if (dv < -p->slew_rate_v_per_s) {
-        dv = -p->slew_rate_v_per_s;
-        jac = 0.0;
+        return p->slew_rate_v_per_s;
+    }
+    if (dv < -p->slew_rate_v_per_s) {
+        return -p->slew_rate_v_per_s;
     }
 
+    if (jac_vin_out != NULL) {
+        *jac_vin_out = omega_cl * target_jac;
+    }
     if (jac_vout_out != NULL) {
-        *jac_vout_out = jac;
+        *jac_vout_out = -omega_cl;
     }
     return dv;
+}
+
+double sim_opamp_closed_loop_dv_dt(const SimOpampParams *p,
+                                   double closed_loop_gain,
+                                   double v_in_v,
+                                   double v_out_v,
+                                   double *jac_vout_out) {
+    return sim_opamp_closed_loop_dv_dt_jac(p, closed_loop_gain, v_in_v,
+                                         v_out_v, NULL, jac_vout_out);
+}
+
+double sim_diff_amp_dv_dt_jac(const SimOpampParams *p, double gain,
+                              double v_pos, double v_neg, double v_ref, double v_out,
+                              double *jac_diff, double *jac_ref, double *jac_out)
+{
+    if (!p || !isfinite(gain) || gain <= 0.0) {
+        if (jac_diff) *jac_diff = 0.0;
+        if (jac_ref) *jac_ref = 0.0;
+        if (jac_out) *jac_out = 0.0;
+        return NAN;
+    }
+    const double noise_gain = 1.0 + gain;
+    const double weight = gain / noise_gain;
+    const double v_input = weight * (v_pos - v_neg) + v_ref / noise_gain;
+    double jac_input;
+    double rate = sim_opamp_closed_loop_dv_dt_jac(p, noise_gain, v_input, v_out,
+                                                  &jac_input, jac_out);
+    if (jac_diff) *jac_diff = jac_input * weight;
+    if (jac_ref) *jac_ref = jac_input / noise_gain;
+    return rate;
 }

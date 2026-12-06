@@ -83,6 +83,7 @@ def compile_user_runner(project_dir: Path, out_dir: Path, force_static: bool = F
             *includes,
             *open_shell_srcs,
             str(core_lib),
+            f"/Fo:{out_dir}{os.sep}",
             f"/Fe:{out_exe}",
         ]
     elif core_lib is not None:
