@@ -1,0 +1,102 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "SIM_YS run diagnosis v1",
+  "description": "Compact run diagnosis with a default 4096-byte UTF-8 budget enforced by the validator.",
+  "type": "object",
+  "required": ["schema", "run_id", "project_name", "scenario_id", "verdict", "solver_trust", "assertions", "first_failure_timeline", "saturation_profile", "suggested_zoom_windows", "artifacts"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {"type": "string"},
+    "schema": {"const": "sim_ys.diagnosis.v1"},
+    "run_id": {"type": "string", "minLength": 1},
+    "project_name": {"type": "string", "minLength": 1},
+    "scenario_id": {"type": "string", "minLength": 1},
+    "verdict": {"enum": ["PASS", "FAIL_SPEC", "FAIL_SOLVER", "FAIL_SAFETY"]},
+    "solver_trust": {"$ref": "#/definitions/solver_trust"},
+    "assertions": {"type": "array", "items": {"$ref": "#/definitions/assertion_result"}},
+    "first_failure_timeline": {
+      "type": "array",
+      "maxItems": 10,
+      "items": {"$ref": "#/definitions/event"}
+    },
+    "saturation_profile": {
+      "type": "object",
+      "required": ["duty_high_pct", "duty_low_pct", "integrator_clamp_pct", "adc_clip_pct"],
+      "additionalProperties": false,
+      "properties": {
+        "duty_high_pct": {"$ref": "#/definitions/percentage"},
+        "duty_low_pct": {"$ref": "#/definitions/percentage"},
+        "integrator_clamp_pct": {"$ref": "#/definitions/percentage"},
+        "adc_clip_pct": {"$ref": "#/definitions/percentage"}
+      }
+    },
+    "suggested_zoom_windows": {"type": "array", "items": {"$ref": "#/definitions/zoom_window"}},
+    "artifacts": {
+      "type": "object",
+      "required": ["wfs_path"],
+      "additionalProperties": false,
+      "properties": {
+        "wfs_path": {"type": "string", "minLength": 1},
+        "bode_csv_path": {"type": "string", "minLength": 1},
+        "report_html_path": {"type": "string", "minLength": 1}
+      }
+    }
+  },
+  "definitions": {
+    "count": {"type": "integer", "minimum": 0},
+    "time_s": {"type": "number", "minimum": 0},
+    "percentage": {"type": "number", "minimum": 0, "maximum": 100},
+    "solver_trust": {
+      "type": "object",
+      "required": ["status", "step_h_min_s", "newton_iters_max", "rejected_total", "isr_overruns", "shoot_through_samples"],
+      "additionalProperties": false,
+      "properties": {
+        "status": {"enum": ["OK", "DEGRADED", "UNTRUSTED"]},
+        "step_h_min_s": {"$ref": "#/definitions/time_s"},
+        "newton_iters_max": {"$ref": "#/definitions/count"},
+        "rejected_total": {"$ref": "#/definitions/count"},
+        "isr_overruns": {"$ref": "#/definitions/count"},
+        "shoot_through_samples": {"$ref": "#/definitions/count"},
+        "energy_residual_pct": {"type": "number"},
+        "zeno_events": {"$ref": "#/definitions/count"},
+        "notes": {"type": "string"}
+      }
+    },
+    "assertion_result": {
+      "type": "object",
+      "required": ["id", "metric", "measured", "target", "margin", "passed", "severity"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "metric": {"type": "string", "minLength": 1},
+        "measured": {"type": "number"},
+        "target": {"type": ["number", "string", "object", "array"]},
+        "margin": {"type": "number"},
+        "passed": {"type": "boolean"},
+        "severity": {"enum": ["hard", "soft"]}
+      }
+    },
+    "event": {
+      "type": "object",
+      "required": ["t_s", "source", "event"],
+      "additionalProperties": false,
+      "properties": {
+        "t_s": {"$ref": "#/definitions/time_s"},
+        "source": {"type": "string", "minLength": 1},
+        "event": {"type": "string", "minLength": 1},
+        "detail": {"type": ["string", "object"]}
+      }
+    },
+    "zoom_window": {
+      "type": "object",
+      "required": ["t_start_s", "t_stop_s", "reason", "signals"],
+      "additionalProperties": false,
+      "properties": {
+        "t_start_s": {"$ref": "#/definitions/time_s"},
+        "t_stop_s": {"$ref": "#/definitions/time_s"},
+        "reason": {"type": "string", "minLength": 1},
+        "signals": {"type": "array", "items": {"type": "string", "minLength": 1}}
+      }
+    }
+  }
+}

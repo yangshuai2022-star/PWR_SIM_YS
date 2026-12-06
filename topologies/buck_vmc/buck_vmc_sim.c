@@ -889,7 +889,8 @@ int main(int argc, char **argv)
     }
 
     if (wfs_out != NULL) {
-        if (!ok || !wfs_writer_finish(log.wfs, wfs_out)) {
+        if (!ok || !dsp_attach_event_trace_wfs(&dsp, log.wfs) ||
+            !wfs_writer_finish(log.wfs, wfs_out)) {
             fprintf(stderr, "Failed to run or write %s\n", wfs_out);
             wfs_writer_destroy(log.wfs);
             return 1;

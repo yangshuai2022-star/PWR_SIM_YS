@@ -1,0 +1,25 @@
+{
+  "$schema": "../../user_config/sim_spec.schema.json",
+  "schema": "sim_ys.sim_spec.v1",
+  "project_name": "dab_mna",
+  "topology": "dual_active_bridge_single_phase_shift",
+  "runner": {"kind": "mna_demo", "entrypoint": "examples/mna_netlist_runner.c", "config_path": "configs/dab_mna_netlist.json"},
+  "locked_hardware": {
+    "elements.0.v": {"value": 24, "unit": "V"},
+    "elements.5.l": {"value": 1e-5, "unit": "H"},
+    "elements.6.l_mag": {"value": 0.00025, "unit": "H"},
+    "elements.6.ratio": 1,
+    "dsp_bindings.modulators.0.red_counts": {"value": 20, "unit": "count"},
+    "dsp_bindings.modulators.0.fed_counts": {"value": 20, "unit": "count"}
+  },
+  "tunable_surface": [],
+  "scenarios": [
+    {"id": "nominal", "mode": "open-loop", "overrides": {}, "t_stop_s": 0.004, "steady_window_s": [0.003, 0.004]}
+  ],
+  "assertions": [
+    {"id": "output_dc", "metric": "vout_mean", "op": "between", "min": 20, "max": 24, "severity": "hard", "unit": "V"},
+    {"id": "output_ripple", "metric": "vout_p2p", "op": "<=", "limit": 0.7, "severity": "hard", "unit": "V"},
+    {"id": "shoot_through", "metric": "shoot_through", "op": "==", "limit": 0, "severity": "hard"}
+  ],
+  "notes": "100 kHz, 36 degree secondary lag, 12 ohm resistive load, and 22 V initial output. The secondary DC return shares the simulation reference."
+}

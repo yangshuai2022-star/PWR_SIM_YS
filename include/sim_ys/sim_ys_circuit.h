@@ -12,9 +12,9 @@ extern "C" {
 
 enum {
     SIM_GND = 0,
-    SIM_CKT_MAX_NODES = 48,
-    SIM_CKT_MAX_VARS = 64,
-    SIM_CKT_MAX_ELEMS = 96,
+    SIM_CKT_MAX_NODES = 256,
+    SIM_CKT_MAX_VARS = 320,
+    SIM_CKT_MAX_ELEMS = 640,
     SIM_CKT_MAX_GUARDS = 32,
     SIM_CKT_MAX_ABM_INPUTS = 16,
     SIM_CKT_NAME_CAP = 32
@@ -278,6 +278,10 @@ SIM_YS_API int SIM_YS_CALL sim_ys_ckt_eval_node_v_at(
 SIM_YS_API int SIM_YS_CALL sim_ys_ckt_eval_elem_i_at(
     const SimCircuit *ckt, int elem_id, double t_query, double *i_out);
 SIM_YS_API int SIM_YS_CALL sim_ys_ckt_stats(const SimCircuit *ckt, SimStats *out);
+/* Energy totals start at compile or successful state restore and sample each
+   accepted step. Energy in is signed net source work; energy out is dissipation.
+   Zeno source IDs are guard indices, or -1 if unavailable. NULL out is allowed. */
+SIM_YS_API void SIM_YS_CALL sim_ys_ckt_get_vv_metrics(const SimCircuit *ckt, SimVvMetrics *out);
 SIM_YS_API void SIM_YS_CALL sim_ys_ckt_set_max_step(SimCircuit *ckt, double max_step);
 SIM_YS_API void SIM_YS_CALL sim_ys_ckt_set_diag_callback(
     SimCircuit *ckt, SimStepDiagCallback cb, void *ctx);
@@ -287,6 +291,20 @@ SIM_YS_API size_t SIM_YS_CALL sim_ys_ckt_save_state(
     const SimCircuit *ckt, double *y_buf, size_t cap);
 SIM_YS_API int SIM_YS_CALL sim_ys_ckt_load_state(
     SimCircuit *ckt, double t_now, const double *y_buf, size_t count);
+
+/* Shooting on a compiled circuit with the same phase and return semantics
+   as sim_ys_solver_pop_solve. Gate and ABM callbacks must be repeatable over
+   period_s. External event queues or mutable controller state are caller-owned. */
+SIM_YS_API int SIM_YS_CALL sim_ys_ckt_pop_solve(
+    SimCircuit *ckt, double t0, const SimPopConfig *cfg, SimPopResult *out);
+
+/* Restore into an assembled circuit with the same netlist and parameters.
+   Loading also prepares the circuit if it has yet to be compiled.
+   The file holds the circuit's integration history and internal device modes.
+   The caller supplies equivalent callback functions and restores their context
+   separately. Both calls return 1 on success. Failed loads leave ckt unchanged. */
+SIM_YS_API int SIM_YS_CALL sim_ys_ckt_save_checkpoint(const SimCircuit *ckt, const char *path);
+SIM_YS_API int SIM_YS_CALL sim_ys_ckt_load_checkpoint(SimCircuit *ckt, const char *path);
 
 #ifdef __cplusplus
 }

@@ -100,6 +100,36 @@ typedef struct SimSolver SimSolver;
 #endif
 #endif
 
+typedef struct {
+    uint64_t zeno_events;
+    uint64_t energy_samples;
+    double energy_in_j;
+    double energy_out_j;
+    double energy_stored_init_j;
+    double energy_stored_final_j;
+    double energy_residual_pct;
+    double last_zeno_t_s;
+    int32_t last_zeno_source_id;
+    int32_t reserved;
+} SimVvMetrics;
+
+typedef struct {
+    double period_s;
+    unsigned max_iters;
+    double rel_tol;
+    double abs_tol;
+    double fd_eps;
+    unsigned warmup_periods;
+} SimPopConfig;
+
+typedef struct {
+    int converged;
+    unsigned iterations;
+    double residual_norm;
+    double initial_residual_norm;
+    uint64_t eval_periods;
+} SimPopResult;
+
 #ifndef SIM_CORE_EVENT_SCHEDULER_H
 enum {
     SIM_EVENT_QUEUE_CAP = 256
@@ -159,6 +189,9 @@ SIM_YS_API double SIM_YS_CALL sim_ys_solver_time(const SimSolver *s);
 SIM_YS_API const double * SIM_YS_CALL sim_ys_solver_state(const SimSolver *s);
 SIM_YS_API double * SIM_YS_CALL sim_ys_solver_state_mut(SimSolver *s);
 SIM_YS_API int SIM_YS_CALL sim_ys_solver_stats(const SimSolver *s, SimStats *out);
+/* Zeno source IDs are zero-based guard indices; -1 means unavailable.
+   Energy fields are zero for a generic ODE. NULL out is allowed. */
+SIM_YS_API void SIM_YS_CALL sim_ys_solver_get_vv_metrics(const SimSolver *s, SimVvMetrics *out);
 SIM_YS_API void SIM_YS_CALL sim_ys_solver_set_max_step(SimSolver *s, double max_step);
 SIM_YS_API void SIM_YS_CALL sim_ys_solver_set_event_tol(SimSolver *s, double event_tol_s);
 SIM_YS_API void SIM_YS_CALL sim_ys_solver_set_diag_callback(
@@ -173,6 +206,15 @@ SIM_YS_API void SIM_YS_CALL sim_ys_solver_eval_hermite(
     const double *x1, const double *f1, double theta, double *x_out);
 SIM_YS_API int SIM_YS_CALL sim_ys_solver_eval_at(
     const SimSolver *s, double t_query, double *x_out);
+
+SIM_YS_API SimPopConfig SIM_YS_CALL sim_ys_pop_default_config(double period_s);
+/* The current state is the initial guess at phase t0. The model must repeat at
+   period_s, with callbacks that can evaluate repeated trials independently.
+   Success returns 1 and installs the periodic state at t0. Failure returns 0
+   and leaves the solver unchanged. Residual norms are unscaled infinity norms
+   before Newton (after warmup) and after the last accepted Newton step. */
+SIM_YS_API int SIM_YS_CALL sim_ys_solver_pop_solve(
+    SimSolver *s, double t0, const SimPopConfig *cfg, SimPopResult *out);
 
 /* Opaque Superdense-Time Event Queue & Hybrid Runner API */
 SIM_YS_API SimEventQueue * SIM_YS_CALL sim_ys_eq_create(double tick_s);

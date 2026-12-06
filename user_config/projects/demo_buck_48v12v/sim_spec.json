@@ -1,0 +1,53 @@
+{
+  "$schema": "../../sim_spec.schema.json",
+  "schema": "sim_ys.sim_spec.v1",
+  "project_name": "demo_buck_48v12v",
+  "topology": "synchronous_buck_vmc",
+  "runner": {
+    "kind": "user_config",
+    "entrypoint": "user_config/projects/demo_buck_48v12v/04_run_sim.py",
+    "config_path": "user_config/projects/demo_buck_48v12v/01_sim_config.json"
+  },
+  "locked_hardware": {
+    "plant.vref_target_v": {"value": 12.0, "unit": "V", "description": "Nominal output reference"},
+    "plant.l_h": {"value": 2.2e-05, "unit": "H", "description": "Power inductor"},
+    "plant.r_l_ohm": {"value": 0.02, "unit": "ohm", "description": "Inductor DCR"},
+    "plant.c_out_f": {"value": 0.00022, "unit": "F", "description": "Output capacitor"},
+    "plant.r_esr_ohm": {"value": 0.025, "unit": "ohm", "description": "Output capacitor ESR"},
+    "plant.coss_f": {"value": 5e-10, "unit": "F", "description": "MOSFET Coss"},
+    "plant.mosfet_g_on_s": {"value": 50.0, "unit": "S", "description": "MOSFET on conductance"},
+    "dsp_peripherals.clk_hz": {"value": 200000000.0, "unit": "Hz", "description": "DSP clock"},
+    "dsp_peripherals.f_sw_hz": {"value": 100000.0, "unit": "Hz", "description": "PWM frequency"},
+    "dsp_peripherals.deadband_red_ns": {"value": 50.0, "unit": "ns", "description": "Rising-edge deadband"},
+    "dsp_peripherals.deadband_fed_ns": {"value": 50.0, "unit": "ns", "description": "Falling-edge deadband"},
+    "dsp_peripherals.isr_exec_delay_s": {"value": 5e-06, "unit": "s", "description": "ISR execution delay"},
+    "dsp_peripherals.ocp_limit_a": {"value": 18.0, "unit": "A", "description": "Hardware OCP threshold"},
+    "dsp_peripherals.adc_vout_span_v": {"value": 24.0, "unit": "V", "description": "Output-voltage ADC span"},
+    "dsp_peripherals.adc_il_span_a": {"value": 20.0, "unit": "A", "description": "Inductor-current ADC span"},
+    "dsp_peripherals.duty_min": {"value": 0.02, "unit": "pu", "description": "Minimum duty bound"},
+    "dsp_peripherals.duty_max": {"value": 0.9, "unit": "pu", "description": "Maximum duty bound"}
+  },
+  "tunable_surface": [
+    {"path": "plant.vin_v", "kind": "config_param", "min": 43.2, "max": 52.8, "unit": "V", "description": "Input-voltage corner sweep"},
+    {"path": "plant.r_load_init_ohm", "kind": "config_param", "min": 2.0, "max": 4.0, "unit": "ohm", "description": "Initial load"},
+    {"path": "plant.r_load_step_ohm", "kind": "config_param", "min": 2.0, "max": 4.0, "unit": "ohm", "description": "Post-step load"},
+    {"path": "fra.enabled", "kind": "config_param", "description": "Enable Virtual FRA"},
+    {"path": "fra.amp", "kind": "config_param", "min": 0.005, "max": 0.05, "unit": "pu", "description": "Virtual FRA duty perturbation range recommended by the configuration schema"}
+  ],
+  "scenarios": [
+    {"id": "nominal_load_step", "mode": "closed-loop", "overrides": {}, "t_stop_s": 0.008, "steady_window_s": [0.007, 0.008], "description": "48 V input, 4 ohm to 2 ohm load step at 5 ms"},
+    {"id": "light_load", "mode": "closed-loop", "overrides": {"plant.r_load_init_ohm": 4.0, "plant.r_load_step_ohm": 4.0}, "t_stop_s": 0.008, "steady_window_s": [0.007, 0.008], "description": "Hold the lighter 4 ohm load throughout the run"},
+    {"id": "vin_min", "mode": "closed-loop", "overrides": {"plant.vin_v": 43.2}, "t_stop_s": 0.008, "steady_window_s": [0.007, 0.008], "description": "Assumed minus 10 percent input corner"},
+    {"id": "vin_max", "mode": "closed-loop", "overrides": {"plant.vin_v": 52.8}, "t_stop_s": 0.008, "steady_window_s": [0.007, 0.008], "description": "Assumed plus 10 percent input corner"},
+    {"id": "closed_loop_fra", "mode": "closed-loop", "overrides": {"fra.enabled": true}, "t_stop_s": 0.008, "steady_window_s": [0.007, 0.008], "description": "Complete-loop Virtual FRA using configured 100 Hz to 45 kHz sweep"}
+  ],
+  "assertions": [
+    {"id": "shoot_through", "metric": "shoot_through", "op": "==", "limit": 0.0, "severity": "hard", "unit": "samples", "description": "shoot_through_samples for pwm_h and pwm_l"},
+    {"id": "isr_overruns", "metric": "isr_overruns", "op": "==", "limit": 0.0, "severity": "hard", "unit": "count"},
+    {"id": "vout_steady_mean", "metric": "vout_steady_mean", "op": "between", "min": 11.8, "max": 12.2, "severity": "hard", "unit": "V"},
+    {"id": "vout_p2p", "metric": "vout_p2p", "op": "<=", "limit": 0.25, "severity": "hard", "unit": "V"},
+    {"id": "il_peak", "metric": "il_peak", "op": "<=", "limit": 16.0, "severity": "hard", "unit": "A"},
+    {"id": "pm_deg", "metric": "pm_deg", "op": ">=", "limit": 45.0, "severity": "hard", "unit": "deg", "scenarios": ["closed_loop_fra"], "description": "phase_margin_deg from the complete-loop FRA"}
+  ],
+  "notes": "The 43.2 V and 52.8 V corners are explicit simulation assumptions. The source configuration defines only the 48 V nominal input."
+}

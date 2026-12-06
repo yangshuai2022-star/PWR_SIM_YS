@@ -1,0 +1,45 @@
+{
+  "schema": "sim_ys.mna_netlist.v1",
+  "name": "12 V to 24 V asynchronous Boost",
+  "description": "Voltage-mode PI at 100 kHz. The output capacitor starts precharged through the rectifier.",
+  "simulation": {"t_stop_s": 0.012, "sample_period_s": 5e-7},
+  "dsp_bindings": {
+    "clock_hz": 200000000,
+    "modulators": [
+      {"kind": "pwm", "mod_ch": 0, "count_mode": "up_down", "max_pwm_count": 1000,
+       "red_counts": 0, "fed_counts": 0, "max_duty": 0.75, "init_pcmd": 0.05,
+       "soca": {"src": "zero", "prescale": 1}}
+    ],
+    "adc": [
+      {"soc_id": 0, "sig_id": 0, "mod_ch": 0, "trigger": "soca",
+       "adc_bits": 12, "input_is_phys": true, "phys_span": 40,
+       "acq_time_s": 1e-7, "conv_delay_s": 3e-7}
+    ]
+  },
+  "control": {
+    "kind": "voltage_pi", "mod_ch": 0, "soc_id": 0, "ref_v": 24,
+    "start_ref_v": 11.6, "softstart_s": 0.002,
+    "kp": 0.004, "ki": 20, "exec_delay_s": 1.2e-6
+  },
+  "elements": [
+    {"type": "vdc", "name": "Vin", "p": "vin", "n": "0", "v": 12, "r_ser": 0.03},
+    {"type": "sat_inductor", "name": "Lb", "p": "vin", "n": "sw", "l0": 0.0001,
+     "l_sat": 0.00006, "i_sat": 6, "r_ser": 0.04},
+    {"type": "mosfet", "name": "Q1", "d": "sw", "s": "0", "mod_ch": 0, "pin": "A_H",
+     "g_on": 50, "coss_f": 5e-10,
+     "coss_table": [{"v_v": -1, "q_c": -7e-10}, {"v_v": 0, "q_c": 0},
+                    {"v_v": 5, "q_c": 3.5e-9}, {"v_v": 40, "q_c": 1.4e-8}]},
+    {"type": "diode", "name": "D1", "a": "sw", "k": "vout", "vf": 0.4, "g_on": 50},
+    {"type": "capacitor", "name": "Cout", "p": "vout", "n": "0", "c": 0.0001, "r_esr": 0.025, "v_init": 11.55},
+    {"type": "resistor", "name": "Rload", "p": "vout", "n": "0", "r": 24}
+  ],
+  "signals": [{"sig_id": 0, "kind": "node_v", "p": "vout", "n": "0"}],
+  "probes": [
+    {"id": "vout_v", "label": "Vout", "kind": "node_v", "p": "vout", "n": "0"},
+    {"id": "vsw_v", "label": "Switch node", "kind": "node_v", "p": "sw", "n": "0"},
+    {"id": "il_a", "label": "Boost inductor", "kind": "elem_i", "elem": "Lb"},
+    {"id": "pwm_h", "label": "Q1 gate", "kind": "gate", "mod_ch": 0, "pin": "A_H"},
+    {"id": "adc_vout_v", "label": "Vout ADC", "kind": "adc_phys", "unit": "V", "soc_id": 0},
+    {"id": "duty", "label": "PWM duty", "kind": "mod_duty", "mod_ch": 0}
+  ]
+}

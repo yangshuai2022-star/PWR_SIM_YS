@@ -1,0 +1,50 @@
+{
+  "$schema": "../../sim_spec.schema.json",
+  "schema": "sim_ys.sim_spec.v1",
+  "project_name": "ucc28180_082511",
+  "topology": "continuous_boost_pfc_ucc28180",
+  "runner": {
+    "kind": "ucc28180_c",
+    "entrypoint": "build/ucc28180_simys/run"
+  },
+  "locked_hardware": {
+    "plant.ac_input_rms_v": {"value": 110.0, "unit": "V_rms", "description": "V9 source condition"},
+    "plant.ac_input_hz": {"value": 50.0, "unit": "Hz", "description": "V9 source frequency"},
+    "plant.q1_rds_on_ohm": {"value": 0.04, "unit": "ohm", "description": "Q1 on resistance"},
+    "plant.r_shunt_ohm": {"value": 0.004, "unit": "ohm", "description": "R6 current shunt"},
+    "plant.c3_esr_ohm": {"value": 0.001, "unit": "ohm", "description": "C3 ESR"},
+    "plant.c4_esr_ohm": {"value": 0.02, "unit": "ohm", "description": "C4 ESR"},
+    "plant.load_cycle_hz": {"value": 3.0, "unit": "Hz", "description": "V10 load switching frequency"},
+    "plant.load_cycle_duty": {"value": 0.5, "unit": "pu", "description": "V10 load switching duty"},
+    "runner.vcc_turn_on_s": {"value": 0.1, "unit": "s", "description": "Time when VCC is applied"},
+    "runner.vcc_supply_v": {"value": 20.0, "unit": "V", "description": "Applied VCC supply"},
+    "feedback.rhi_ohm": {"value": 1800000.0, "unit": "ohm", "description": "Feedback divider upper resistor"},
+    "feedback.rlo_ohm": {"value": 11350.0, "unit": "ohm", "description": "Feedback divider lower resistor"},
+    "feedback.cap_f": {"value": 1e-10, "unit": "F", "description": "Feedback filter capacitor"},
+    "events.vcc_on_v": {"value": 12.5, "unit": "V", "description": "UVLO turn-on threshold"},
+    "events.vcc_off_v": {"value": 9.0, "unit": "V", "description": "UVLO turn-off threshold"},
+    "events.vcc_ovp_v": {"value": 30.0, "unit": "V", "description": "Supply overvoltage threshold"},
+    "events.fb_soft_ovp_v": {"value": 2.626, "unit": "V", "description": "Soft output overvoltage threshold"},
+    "events.fb_hard_ovp_v": {"value": 2.676, "unit": "V", "description": "Hard output overvoltage threshold"},
+    "events.cs_peak_trip_v": {"value": 1.0, "unit": "V", "description": "Peak-current Schmitt comparator center"},
+    "events.min_off_s": {"value": 3e-07, "unit": "s", "description": "U17 minimum off time"},
+    "events.ramp_reset_delay_s": {"value": 2e-08, "unit": "s", "description": "U43 ramp-reset delay"},
+    "events.gate_rise_delay_s": {"value": 1.5e-08, "unit": "s", "description": "Q1 rising propagation delay"},
+    "events.gate_fall_delay_s": {"value": 1e-08, "unit": "s", "description": "Q1 falling propagation delay"}
+  },
+  "tunable_surface": [
+    {"path": "runner.step_ns", "kind": "config_param", "min": 25.0, "max": 50.0, "unit": "ns", "description": "Evidence-qualified coupling step"}
+  ],
+  "scenarios": [
+    {"id": "startup_and_load_step", "mode": "closed-loop", "overrides": {"runner.step_ns": 25.0}, "t_stop_s": 1.0, "steady_window_s": [0.78, 0.82], "description": "Reference 1 s run with the 780 to 820 ms heavy-load window"},
+    {"id": "short_smoke_2ms", "mode": "closed-loop", "overrides": {"runner.step_ns": 50.0}, "t_stop_s": 0.002, "description": "Short runner smoke case before the 100 ms VCC application"}
+  ],
+  "assertions": [
+    {"id": "runner_duration", "metric": "duration_s", "op": "==", "limit": 1.0, "severity": "hard", "unit": "s", "scenarios": ["startup_and_load_step"]},
+    {"id": "q1_edges", "metric": "q1_edges", "op": ">", "limit": 0.0, "severity": "hard", "unit": "count", "scenarios": ["startup_and_load_step"]},
+    {"id": "smoke_duration", "metric": "duration_s", "op": "==", "limit": 0.002, "severity": "hard", "unit": "s", "scenarios": ["short_smoke_2ms"]},
+    {"id": "pre_vcc_gate_edges", "metric": "q1_edges", "op": "==", "limit": 0, "severity": "hard", "unit": "count", "scenarios": ["short_smoke_2ms"]},
+    {"id": "heavy_vout_regression", "metric": "mean_vout", "op": "between", "min": 388.0, "max": 389.0, "severity": "soft", "unit": "V", "scenarios": ["startup_and_load_step"], "description": "Model regression envelope around the 388.16 V and 388.25 V means documented in DC/SIMPLIS_TO_C_UCC28180.md"}
+  ],
+  "notes": "Build using the compile command in model-evidence.json. Invoke build/ucc28180_simys/run with output.wfs, t_stop_s as duration_s, and runner.step_ns as step_ns. run.c also reports a 940 to 980 ms window when the run reaches it."
+}

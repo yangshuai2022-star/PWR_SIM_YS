@@ -72,6 +72,10 @@ typedef struct {
     void (*on_sample)(DspSubsystem *dsp, const SimCircuit *ckt,
                       double time_s, void *user_ctx);
     void *user_ctx;
+
+    /* Probe values in declaration order at the WFS sample times, even without WFS. */
+    void (*on_wave_sample)(double time_s, const double *values, size_t count,
+                           void *user_ctx);
 } DspCircuitBridge;
 
 /* Initialize bridge linking a DspSubsystem and a SimCircuit */
@@ -121,7 +125,14 @@ int dsp_ckt_probe_mod_duty(DspCircuitBridge *br, const char *id, const char *lab
 int dsp_ckt_sim_run(DspCircuitBridge *br, double t0, double t_stop,
                     const char *wfs_title, const char *wfs_out);
 
-/* Load a declarative JSON netlist (nodes, elements, signals, probes) into SimCircuit & Bridge. */
+/* Assemble a v1 JSON netlist. Optional dsp_bindings configures clock_hz,
+   modulators [{kind: pwm/pfm/ps, mod_ch, ...}] and ADC [{soc_id, sig_id, mod_ch, ...}]
+   under the "modulators" and "adc" keys. Use Dsp*Config field names for numeric
+   settings, count_mode "up" or "up_down", soca/socb trigger objects with src
+   "zero", "period", "cmpc", "on_mid" or "none", and ADC trigger "soca" or "socb".
+   MOSFET coss_table entries are {v_v, q_c}. Transformer and coupled_inductor
+   both use p_pos/p_neg/s_pos/s_neg, signed ratio N2/N1, l_mag and r_mag.
+   If assembly fails, discard the partially assembled circuit and bridge. */
 int dsp_ckt_load_netlist_json(DspCircuitBridge *br, const char *json_path,
                               char *err_buf, size_t err_cap);
 

@@ -1,0 +1,27 @@
+{
+  "$schema": "../../user_config/sim_spec.schema.json",
+  "schema": "sim_ys.sim_spec.v1",
+  "project_name": "boost_mna",
+  "topology": "asynchronous_boost_voltage_mode",
+  "runner": {"kind": "mna_demo", "entrypoint": "examples/mna_netlist_runner.c", "config_path": "configs/boost_mna_netlist.json"},
+  "locked_hardware": {
+    "elements.0.v": {"value": 12, "unit": "V"},
+    "elements.1.l0": {"value": 0.0001, "unit": "H"},
+    "dsp_bindings.clock_hz": {"value": 200000000, "unit": "Hz"},
+    "dsp_bindings.modulators.0.max_pwm_count": {"value": 1000, "unit": "count"},
+    "dsp_bindings.adc.0.phys_span": {"value": 40, "unit": "V"}
+  },
+  "tunable_surface": [
+    {"path": "control.kp", "kind": "config_param", "min": 0.004, "max": 0.012},
+    {"path": "control.ki", "kind": "config_param", "min": 20, "max": 30}
+  ],
+  "scenarios": [
+    {"id": "nominal", "mode": "closed-loop", "overrides": {}, "t_stop_s": 0.012, "steady_window_s": [0.01, 0.012]}
+  ],
+  "assertions": [
+    {"id": "output_dc", "metric": "vout_mean", "op": "between", "min": 23.6, "max": 24.4, "severity": "hard", "unit": "V"},
+    {"id": "output_ripple", "metric": "vout_p2p", "op": "<=", "limit": 0.3, "severity": "hard", "unit": "V"},
+    {"id": "adc_isr_overruns", "metric": "isr_overruns", "op": "==", "limit": 0, "severity": "hard"}
+  ],
+  "notes": "The 24 ohm load and rectifier-precharged output capacitor are nominal simulation assumptions."
+}

@@ -460,7 +460,8 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    if (!wfs_writer_finish(log.wfs, wfs_out)) {
+    if (!dsp_attach_event_trace_wfs(&dsp, log.wfs) ||
+        !wfs_writer_finish(log.wfs, wfs_out)) {
         fprintf(stderr, "Failed to write %s\n", wfs_out);
         wfs_writer_destroy(log.wfs);
         return 1;

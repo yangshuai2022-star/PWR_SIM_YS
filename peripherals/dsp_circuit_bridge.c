@@ -1,6 +1,7 @@
 #include "dsp_circuit_bridge.h"
 #include "sim_json.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -328,52 +329,56 @@ static void emit_bridge_sample(BridgeRunState *rs, double t_now, int use_interp)
         br->on_sample(br->dsp, br->ckt, t_now, br->user_ctx);
     }
 
+    if (br->on_wave_sample == NULL && (rs->wfs == NULL || br->num_probes == 0u)) return;
+
+    double values[DSP_CKT_MAX_WFS_PROBES];
     if (rs->wfs != NULL && br->num_probes > 0u) {
         wfs_writer_append_time(rs->wfs, rs->ax_wave, t_now);
-        for (size_t i = 0; i < br->num_probes; ++i) {
-            const DspCktProbe *p = &br->probes[i];
-            if (p->wfs_ch < 0) continue;
-            switch (p->kind) {
-            case DSP_PROBE_NODE_DIFF_V: {
-                double vp = 0.0, vn = 0.0;
-                if (use_interp) {
-                    (void)sim_ys_ckt_eval_node_v_at(br->ckt, p->arg0, t_now, &vp);
-                    (void)sim_ys_ckt_eval_node_v_at(br->ckt, p->arg1, t_now, &vn);
-                } else {
-                    vp = sim_ys_ckt_node_v(br->ckt, p->arg0);
-                    vn = sim_ys_ckt_node_v(br->ckt, p->arg1);
+    }
+    for (size_t i = 0; i < br->num_probes; ++i) {
+        const DspCktProbe *p = &br->probes[i];
+        double value = NAN;
+        switch (p->kind) {
+        case DSP_PROBE_NODE_DIFF_V:
+            if (use_interp) {
+                double vp, vn;
+                if (sim_ys_ckt_eval_node_v_at(br->ckt, p->arg0, t_now, &vp) &&
+                    sim_ys_ckt_eval_node_v_at(br->ckt, p->arg1, t_now, &vn)) {
+                    value = vp - vn;
                 }
-                wfs_writer_append_f64(rs->wfs, p->wfs_ch, vp - vn);
-                break;
+            } else {
+                value = sim_ys_ckt_node_v(br->ckt, p->arg0) - sim_ys_ckt_node_v(br->ckt, p->arg1);
             }
-            case DSP_PROBE_ELEM_I: {
-                double cur = 0.0;
-                if (use_interp) {
-                    (void)sim_ys_ckt_eval_elem_i_at(br->ckt, p->arg0, t_now, &cur);
-                } else {
-                    cur = sim_ys_ckt_elem_i(br->ckt, p->arg0);
-                }
-                wfs_writer_append_f64(rs->wfs, p->wfs_ch, cur);
-                break;
+            break;
+        case DSP_PROBE_ELEM_I:
+            if (use_interp) {
+                if (!sim_ys_ckt_eval_elem_i_at(br->ckt, p->arg0, t_now, &value)) value = NAN;
+            } else {
+                value = sim_ys_ckt_elem_i(br->ckt, p->arg0);
             }
-            case DSP_PROBE_MOD_PIN: {
-                int pin = dsp_ckt_gate_eval(br->dsp,
-                                            dsp_ckt_encode_gate((uint32_t)p->arg0, (DspGatePinRole)p->arg1),
-                                            t_now);
-                wfs_writer_append_u8(rs->wfs, p->wfs_ch, (uint8_t)(pin ? 1u : 0u));
-                break;
-            }
-            case DSP_PROBE_ADC_PHYS:
-                wfs_writer_append_f64(rs->wfs, p->wfs_ch,
-                                      dsp_adc_read_phys(br->dsp, (uint32_t)p->arg0));
-                break;
-            case DSP_PROBE_MOD_DUTY:
-                wfs_writer_append_f64(rs->wfs, p->wfs_ch,
-                                      dsp_mod_get_active_duty(br->dsp, (uint32_t)p->arg0));
-                break;
+            break;
+        case DSP_PROBE_MOD_PIN:
+            value = dsp_ckt_gate_eval(br->dsp,
+                                      dsp_ckt_encode_gate((uint32_t)p->arg0, (DspGatePinRole)p->arg1),
+                                      t_now);
+            break;
+        case DSP_PROBE_ADC_PHYS:
+            value = dsp_adc_read_phys(br->dsp, (uint32_t)p->arg0);
+            break;
+        case DSP_PROBE_MOD_DUTY:
+            value = dsp_mod_get_active_duty(br->dsp, (uint32_t)p->arg0);
+            break;
+        }
+        values[i] = value;
+        if (rs->wfs != NULL && p->wfs_ch >= 0) {
+            if (p->kind == DSP_PROBE_MOD_PIN) {
+                wfs_writer_append_u8(rs->wfs, p->wfs_ch, (uint8_t)value);
+            } else {
+                wfs_writer_append_f64(rs->wfs, p->wfs_ch, value);
             }
         }
     }
+    if (br->on_wave_sample != NULL) br->on_wave_sample(t_now, values, br->num_probes, br->user_ctx);
 }
 
 static void bridge_diag_cb(void *ctx, const SimStepDiag *d)
@@ -567,13 +572,14 @@ static void br_start_cycle(DspSubsystem *dsp, uint32_t mod_id, double t_now,
             sim_ys_eq_push_time(dsp->eq, t_now + plan.b_off_s, SIM_PRIO_PWM_EDGE,
                                 br_encode_kind(BR_EV_CLS_MOD_OFF_B, mod_id), (int32_t)mod_id, NULL);
         }
+        /* The first SOC reads the circuit after consistent initialization. */
         if (plan.has_soca) {
-            if (plan.soca_s <= 1e-15) br_trig_socs(dsp, DSP_ADC_TRIG_MOD_SOCA, mod_id, t_now);
+            if (!is_first && plan.soca_s <= 1e-15) br_trig_socs(dsp, DSP_ADC_TRIG_MOD_SOCA, mod_id, t_now);
             else sim_ys_eq_push_time(dsp->eq, t_now + plan.soca_s, SIM_PRIO_ADC_SAMPLE,
                                      br_encode_kind(BR_EV_CLS_MOD_SOCA, mod_id), (int32_t)mod_id, NULL);
         }
         if (plan.has_socb) {
-            if (plan.socb_s <= 1e-15) br_trig_socs(dsp, DSP_ADC_TRIG_MOD_SOCB, mod_id, t_now);
+            if (!is_first && plan.socb_s <= 1e-15) br_trig_socs(dsp, DSP_ADC_TRIG_MOD_SOCB, mod_id, t_now);
             else sim_ys_eq_push_time(dsp->eq, t_now + plan.socb_s, SIM_PRIO_ADC_SAMPLE,
                                      br_encode_kind(BR_EV_CLS_MOD_SOCB, mod_id), (int32_t)mod_id, NULL);
         }
@@ -759,6 +765,7 @@ static void br_complete_soc(DspSubsystem *dsp, uint32_t soc_id, double t_now)
 {
     DspAdcSocState *soc = &dsp->adc_socs[soc_id];
     dsp_adc_quantize_soc(soc, soc->held_v);
+    dsp->event_trace.stats.adc_samples++;
     for (uint32_t i = 0; i < DSP_MAX_ADC_INTS; ++i) {
         DspAdcIntState *ai = &dsp->adc_ints[i];
         if (ai->bound && ai->eoc_soc == soc_id && ai->cb != NULL) {
@@ -926,7 +933,9 @@ int dsp_ckt_sim_run(DspCircuitBridge *br, double t0, double t_stop,
         return 0;
     }
 
-    if ((rs.wfs != NULL && br->num_probes > 0u) || br->on_sample != NULL) {
+    int sample_wave = (rs.wfs != NULL && br->num_probes > 0u) ||
+                      br->on_sample != NULL || br->on_wave_sample != NULL;
+    if (sample_wave) {
         emit_bridge_sample(&rs, t0, 0);
         if (br->sample_period_s > 0.0) {
             rs.sample_t0 = t0;
@@ -1132,11 +1141,12 @@ int dsp_ckt_sim_run(DspCircuitBridge *br, double t0, double t_stop,
         }
     }
 
-    if (ok && ((rs.wfs != NULL && br->num_probes > 0u) || br->on_sample != NULL)) {
+    if (ok && sample_wave) {
         emit_bridge_sample(&rs, sim_ys_ckt_time(ckt), 0);
     }
     if (rs.wfs != NULL) {
-        if (!ok || !wfs_writer_finish(rs.wfs, wfs_out)) ok = 0;
+        if (!ok || !dsp_attach_event_trace_wfs(dsp, rs.wfs) ||
+            !wfs_writer_finish(rs.wfs, wfs_out)) ok = 0;
         wfs_writer_destroy(rs.wfs);
     }
     sim_ys_ckt_set_diag_callback(ckt, NULL, NULL);
@@ -1149,11 +1159,11 @@ int dsp_ckt_sim_run(DspCircuitBridge *br, double t0, double t_stop,
 
 static DspGatePinRole parse_pin_role(const char *s)
 {
-    if (s == NULL) return DSP_PIN_MOD_A_H;
+    if (s == NULL || strcmp(s, "A_H") == 0 || strcmp(s, "H") == 0) return DSP_PIN_MOD_A_H;
     if (strcmp(s, "A_L") == 0 || strcmp(s, "L") == 0) return DSP_PIN_MOD_A_L;
     if (strcmp(s, "B_H") == 0) return DSP_PIN_MOD_B_H;
     if (strcmp(s, "B_L") == 0) return DSP_PIN_MOD_B_L;
-    return DSP_PIN_MOD_A_H;
+    return (DspGatePinRole)-1;
 }
 
 static int resolve_json_node(SimCircuit *ckt, const SimJsonValue *obj, const char *key)
@@ -1165,9 +1175,196 @@ static int resolve_json_node(SimCircuit *ckt, const SimJsonValue *obj, const cha
 
 static double json_num_def(const SimJsonValue *obj, const char *key, double def_val)
 {
-    double v = def_val;
-    (void)sim_json_get_double(obj, key, &v);
+    double v;
+    int status = sim_json_get_double(obj, key, &v);
+    return status > 0 ? v : (status == 0 ? def_val : NAN);
+}
+
+static int json_int_def(const SimJsonValue *obj, const char *key, int def_val, int limit)
+{
+    int v = def_val;
+    if (sim_json_get_int(obj, key, &v) < 0 || v < 0 || v >= limit) return -1;
     return v;
+}
+
+static int json_choice(const SimJsonValue *obj, const char *key, int fallback,
+                       const char *const *choices, int count)
+{
+    const char *s;
+    int status = sim_json_get_string(obj, key, &s);
+    if (status <= 0) return status == 0 ? fallback : -1;
+    for (int i = 0; i < count; ++i) {
+        if (strcmp(s, choices[i]) == 0) return i;
+    }
+    return -1;
+}
+
+static int load_soc_trigger(const SimJsonValue *obj, const char *key, DspSocGenConfig *cfg)
+{
+    const SimJsonValue *v = sim_json_get(obj, key);
+    if (v == NULL) return 1;
+    if (v->type != SIM_JSON_OBJECT) return 0;
+    const char *const sources[] = {"none", "zero", "period", "cmpc", "on_mid"};
+    int src = json_choice(v, "src", (int)cfg->src, sources, 5);
+    int prescale = json_int_def(v, "prescale", (int)cfg->prescale, INT_MAX);
+    if (src < 0 || prescale < 1) return 0;
+    cfg->src = (DspSocTriggerSrc)src;
+    cfg->prescale = (uint32_t)prescale;
+    cfg->cmpc_phase = json_num_def(v, "cmpc_phase", cfg->cmpc_phase);
+    return isfinite(cfg->cmpc_phase) && cfg->cmpc_phase >= 0.0 && cfg->cmpc_phase <= 1.0;
+}
+
+static int load_modulator(DspSubsystem *dsp, const SimJsonValue *obj)
+{
+    const char *const kinds[] = {"pwm", "pfm", "ps"};
+    const char *const count_modes[] = {"up_down", "up"};
+    int kind = json_choice(obj, "kind", -1, kinds, 3);
+    int ch = json_int_def(obj, "mod_ch", -1, DSP_MAX_MODULATORS);
+    int mode = json_choice(obj, "count_mode", DSP_COUNT_UP_DOWN, count_modes, 2);
+    if (kind < 0 || ch < 0 || mode < 0 || dsp->mods[ch].configured) return 0;
+
+    DspPwmConfig base = dsp_pwm_default_config();
+    DspPfmConfig pfm = dsp_pfm_default_config();
+    DspPhaseShiftConfig ps = dsp_ps_default_config();
+    const uint32_t max_counts[] = {base.max_pwm_count, pfm.max_pwm_count, ps.max_pwm_count};
+    const uint32_t red_counts[] = {base.red_counts, pfm.red_counts, ps.red_counts_a};
+    const uint32_t fed_counts[] = {base.fed_counts, pfm.fed_counts, ps.fed_counts_a};
+    int period = json_int_def(obj, "max_pwm_count", (int)max_counts[kind], INT_MAX);
+    int red = json_int_def(obj, "red_counts", (int)red_counts[kind], INT_MAX);
+    int fed = json_int_def(obj, "fed_counts", (int)fed_counts[kind], INT_MAX);
+    DspSocGenConfig soca = base.soca, socb = base.socb;
+    int enabled = 1;
+    if (period < 2 || red < 0 || fed < 0 ||
+        sim_json_get_bool(obj, "init_enable", &enabled) < 0 ||
+        !load_soc_trigger(obj, "soca", &soca) || !load_soc_trigger(obj, "socb", &socb)) return 0;
+
+    switch ((DspModType)kind) {
+    case DSP_MOD_PWM:
+        base.count_mode = (DspCountMode)mode;
+        base.max_pwm_count = (uint32_t)period;
+        base.red_counts = (uint32_t)red;
+        base.fed_counts = (uint32_t)fed;
+        base.min_duty = json_num_def(obj, "min_duty", base.min_duty);
+        base.max_duty = json_num_def(obj, "max_duty", base.max_duty);
+        base.init_pcmd = json_num_def(obj, "init_pcmd", base.init_pcmd);
+        base.init_enable = enabled;
+        base.soca = soca;
+        base.socb = socb;
+        return dsp_pwm_config(dsp, (uint32_t)ch, &base);
+    case DSP_MOD_PFM: {
+        const char *const directions[] = {"period_inc", "freq_inc"};
+        int direction = json_choice(obj, "pfm_dir", pfm.pfm_dir, directions, 2);
+        int min_period = json_int_def(obj, "min_pwm_count", (int)pfm.min_pwm_count, INT_MAX);
+        if (min_period < 2 || direction < 0) return 0;
+        pfm.count_mode = (DspCountMode)mode;
+        pfm.pfm_dir = (DspPfmDirection)direction;
+        pfm.min_pwm_count = (uint32_t)min_period;
+        pfm.max_pwm_count = (uint32_t)period;
+        pfm.red_counts = (uint32_t)red;
+        pfm.fed_counts = (uint32_t)fed;
+        pfm.min_duty = json_num_def(obj, "min_duty", pfm.min_duty);
+        pfm.max_duty = json_num_def(obj, "max_duty", pfm.max_duty);
+        pfm.init_duty_cmd = json_num_def(obj, "init_duty_cmd", pfm.init_duty_cmd);
+        pfm.init_pcmd = json_num_def(obj, "init_pcmd", pfm.init_pcmd);
+        pfm.init_enable = enabled;
+        pfm.soca = soca;
+        pfm.socb = socb;
+        return dsp_pfm_config(dsp, (uint32_t)ch, &pfm);
+    }
+    case DSP_MOD_PHASE_SHIFT: {
+        const char *const modes[] = {"unidir", "bidir"};
+        int phase_mode = json_choice(obj, "phase_mode", ps.phase_mode, modes, 2);
+        int phase_counts = json_int_def(obj, "max_phase_counts", (int)ps.max_phase_counts, INT_MAX);
+        int red_a = json_int_def(obj, "red_counts_a", red, INT_MAX);
+        int red_b = json_int_def(obj, "red_counts_b", red, INT_MAX);
+        int fed_a = json_int_def(obj, "fed_counts_a", fed, INT_MAX);
+        int fed_b = json_int_def(obj, "fed_counts_b", fed, INT_MAX);
+        if (phase_mode < 0 || phase_counts < 0 || red_a < 0 || red_b < 0 || fed_a < 0 || fed_b < 0) return 0;
+        ps.count_mode = (DspCountMode)mode;
+        ps.phase_mode = (DspPhaseMode)phase_mode;
+        ps.max_pwm_count = (uint32_t)period;
+        ps.max_phase_counts = (uint32_t)phase_counts;
+        ps.red_counts_a = (uint32_t)red_a;
+        ps.red_counts_b = (uint32_t)red_b;
+        ps.fed_counts_a = (uint32_t)fed_a;
+        ps.fed_counts_b = (uint32_t)fed_b;
+        ps.max_phase_shift = json_num_def(obj, "max_phase_shift", ps.max_phase_shift);
+        ps.init_duty_a = json_num_def(obj, "init_duty_a", ps.init_duty_a);
+        ps.init_duty_b = json_num_def(obj, "init_duty_b", ps.init_duty_b);
+        ps.init_pcmd = json_num_def(obj, "init_pcmd", ps.init_pcmd);
+        ps.init_enable = enabled;
+        ps.soca = soca;
+        ps.socb = socb;
+        return dsp_ps_config(dsp, (uint32_t)ch, &ps);
+    }
+    }
+    return 0;
+}
+
+static int load_adc(DspCircuitBridge *br, const SimJsonValue *obj)
+{
+    const char *const triggers[] = {"none", "soca", "socb"};
+    DspAdcSocConfig cfg = dsp_adc_soc_default_config();
+    int soc = json_int_def(obj, "soc_id", -1, DSP_MAX_ADC_SOC);
+    int sig = json_int_def(obj, "sig_id", -1, DSP_CKT_MAX_SIG_BINDINGS);
+    int ch = json_int_def(obj, "mod_ch", 0, DSP_MAX_MODULATORS);
+    int trigger = json_choice(obj, "trigger", DSP_ADC_TRIG_MOD_SOCA, triggers, 3);
+    if (soc < 0 || sig < 0 || ch < 0 || trigger <= 0 || !br->sig_map[sig].used ||
+        br->dsp->adc_socs[soc].configured || !br->dsp->mods[ch].configured) return 0;
+    const DspModulator *mod = &br->dsp->mods[ch];
+    if ((trigger == DSP_ADC_TRIG_MOD_SOCA ? mod->soca.src : mod->socb.src) == DSP_SOC_SRC_NONE) return 0;
+    cfg.trig_type = (DspAdcTrigType)trigger;
+    cfg.trig_id = (uint32_t)ch;
+    cfg.sig_id = (uint32_t)sig;
+    cfg.acq_time_s = json_num_def(obj, "acq_time_s", cfg.acq_time_s);
+    cfg.conv_delay_s = json_num_def(obj, "conv_delay_s", cfg.conv_delay_s);
+    cfg.v_ref_v = json_num_def(obj, "v_ref_v", cfg.v_ref_v);
+    cfg.phys_span = json_num_def(obj, "phys_span", cfg.phys_span);
+    cfg.zero_pu = json_num_def(obj, "zero_pu", cfg.zero_pu);
+    cfg.adc_bits = json_int_def(obj, "adc_bits", cfg.adc_bits, INT_MAX);
+    if (sim_json_get_bool(obj, "input_is_phys", &cfg.input_is_phys) < 0) return 0;
+    return dsp_adc_config_soc(br->dsp, (uint32_t)soc, &cfg);
+}
+
+static int load_mosfet_params(const SimJsonValue *obj, SimCktMosfetParams *mp,
+                              SimCktChargePoint *points, size_t capacity)
+{
+    *mp = sim_ys_ckt_mosfet_default();
+    mp->g_on_s = json_num_def(obj, "g_on", mp->g_on_s);
+    mp->g_off_s = json_num_def(obj, "g_off", mp->g_off_s);
+    mp->bleeder_g_s = json_num_def(obj, "bleeder_g", mp->bleeder_g_s);
+    mp->coss_f = json_num_def(obj, "coss_f", mp->coss_f);
+    mp->body_diode.vf_v = json_num_def(obj, "body_vf", mp->body_diode.vf_v);
+    mp->body_diode.g_on_s = json_num_def(obj, "body_g_on", mp->body_diode.g_on_s);
+    mp->body_diode.g_off_s = json_num_def(obj, "body_g_off", mp->body_diode.g_off_s);
+    const SimJsonValue *table = sim_json_get(obj, "coss_table");
+    if (table == NULL) return 1;
+    if (table->type != SIM_JSON_ARRAY || table->count < 2u || table->count > capacity) return 0;
+    for (size_t i = 0; i < table->count; ++i) {
+        const SimJsonValue *point = &table->items[i];
+        if (sim_json_get_double(point, "v_v", &points[i].v_v) != 1 ||
+            sim_json_get_double(point, "q_c", &points[i].q_c) != 1) return 0;
+    }
+    mp->coss_table = points;
+    mp->coss_table_len = table->count;
+    return 1;
+}
+
+static int valid_gate_binding(const SimJsonValue *bindings, const DspSubsystem *dsp,
+                              int ch, DspGatePinRole pin)
+{
+    return ch >= 0 && (unsigned)pin <= DSP_PIN_MOD_B_L &&
+        (bindings == NULL || (dsp->mods[ch].configured &&
+         (pin < DSP_PIN_MOD_B_H || dsp->mods[ch].type == DSP_MOD_PHASE_SHIFT)));
+}
+
+static int find_json_probe_node(const SimCircuit *ckt, const SimJsonValue *obj,
+                                const char *key, int optional)
+{
+    const char *name = NULL;
+    int status = sim_json_get_string(obj, key, &name);
+    if (status > 0) return sim_ys_ckt_find_node(ckt, name);
+    return status == 0 && optional ? SIM_GND : -1;
 }
 
 int dsp_ckt_load_netlist_json(DspCircuitBridge *br, const char *json_path,
@@ -1185,11 +1382,39 @@ int dsp_ckt_load_netlist_json(DspCircuitBridge *br, const char *json_path,
     }
 
     SimCircuit *ckt = br->ckt;
+    const char *schema = NULL;
+    int schema_status = sim_json_get_string(root, "schema", &schema);
+    if (schema_status < 0 ||
+        (schema_status > 0 && strcmp(schema, "sim_ys.mna_netlist.v1") != 0)) {
+        if (err_buf && err_cap) snprintf(err_buf, err_cap, "Unsupported netlist schema");
+        sim_json_free(root);
+        return 0;
+    }
     const SimJsonValue *elems = sim_json_get(root, "elements");
     if (elems == NULL || elems->type != SIM_JSON_ARRAY || elems->count == 0u) {
         if (err_buf && err_cap) snprintf(err_buf, err_cap, "Missing 'elements' array in %s", json_path);
         sim_json_free(root);
         return 0;
+    }
+
+    const SimJsonValue *bindings = sim_json_get(root, "dsp_bindings");
+    if (bindings != NULL) {
+        if (bindings->type != SIM_JSON_OBJECT || br->dsp == NULL) goto bad_bindings;
+        double clk_hz = json_num_def(bindings, "clock_hz", br->dsp->clk_hz);
+        if (!isfinite(clk_hz) || clk_hz <= 0.0 || !isfinite(clk_hz * 1000.0)) goto bad_bindings;
+        br->dsp->clk_hz = clk_hz;
+        br->dsp->count_s = 1.0 / clk_hz;
+        const SimJsonValue *mods = sim_json_get(bindings, "modulators");
+        if (mods != NULL) {
+            if (mods->type != SIM_JSON_ARRAY) goto bad_bindings;
+            for (size_t i = 0; i < mods->count; ++i) {
+                if (!load_modulator(br->dsp, &mods->items[i])) {
+                    if (err_buf && err_cap) snprintf(err_buf, err_cap, "Invalid dsp_bindings.modulators[%zu]", i);
+                    sim_json_free(root);
+                    return 0;
+                }
+            }
+        }
     }
 
     for (size_t i = 0; i < elems->count; ++i) {
@@ -1265,7 +1490,7 @@ int dsp_ckt_load_netlist_json(DspCircuitBridge *br, const char *json_path,
                                              json_num_def(el, "i_sat", 10.0),
                                              json_num_def(el, "r_ser", 0.0),
                                              json_num_def(el, "i_init", 0.0));
-        } else if (strcmp(type, "transformer") == 0) {
+        } else if (strcmp(type, "transformer") == 0 || strcmp(type, "coupled_inductor") == 0) {
             int pp = resolve_json_node(ckt, el, "p_pos");
             int pn = resolve_json_node(ckt, el, "p_neg");
             int sp = resolve_json_node(ckt, el, "s_pos");
@@ -1290,33 +1515,36 @@ int dsp_ckt_load_netlist_json(DspCircuitBridge *br, const char *json_path,
             SimCktDiodeParams dp = sim_ys_ckt_diode_default();
             dp.vf_v = json_num_def(el, "vf", dp.vf_v);
             dp.g_on_s = json_num_def(el, "g_on", dp.g_on_s);
+            dp.g_off_s = json_num_def(el, "g_off", dp.g_off_s);
             id = sim_ys_ckt_add_diode_bridge(ckt, name, acp, acn, dcp, dcn, &dp);
         } else if (strcmp(type, "mosfet") == 0) {
             int d = resolve_json_node(ckt, el, "d");
             int s = resolve_json_node(ckt, el, "s");
-            SimCktMosfetParams mp = sim_ys_ckt_mosfet_default();
-            mp.g_on_s = json_num_def(el, "g_on", mp.g_on_s);
-            mp.g_off_s = json_num_def(el, "g_off", mp.g_off_s);
-            mp.coss_f = json_num_def(el, "coss_f", mp.coss_f);
-            mp.body_diode.vf_v = json_num_def(el, "body_vf", mp.body_diode.vf_v);
-            uint32_t mch = (uint32_t)json_num_def(el, "mod_ch", 0.0);
+            SimCktMosfetParams mp;
+            SimCktChargePoint points[32];
+            int mch = json_int_def(el, "mod_ch", 0, DSP_MAX_MODULATORS);
             const char *pin_s = NULL;
-            (void)sim_json_get_string(el, "pin", &pin_s);
-            if (br->dsp != NULL) {
-                id = dsp_ckt_add_mosfet(ckt, br->dsp, name, d, s, &mp, mch, parse_pin_role(pin_s));
-            } else {
-                id = sim_ys_ckt_add_mosfet(ckt, name, d, s, &mp, NULL, NULL, 0);
+            int pin_status = sim_json_get_string(el, "pin", &pin_s);
+            DspGatePinRole pin = parse_pin_role(pin_s);
+            if (pin_status >= 0 && valid_gate_binding(bindings, br->dsp, mch, pin) &&
+                load_mosfet_params(el, &mp, points, sizeof(points) / sizeof(points[0]))) {
+                if (br->dsp != NULL) {
+                    id = dsp_ckt_add_mosfet(ckt, br->dsp, name, d, s, &mp, (uint32_t)mch, pin);
+                } else {
+                    id = sim_ys_ckt_add_mosfet(ckt, name, d, s, &mp, NULL, NULL, 0);
+                }
             }
         } else if (strcmp(type, "halfbridge") == 0) {
             int dcp = resolve_json_node(ckt, el, "dc_p");
             int sw = resolve_json_node(ckt, el, "sw");
             int dcn = resolve_json_node(ckt, el, "dc_n");
-            SimCktMosfetParams mp = sim_ys_ckt_mosfet_default();
-            mp.g_on_s = json_num_def(el, "g_on", mp.g_on_s);
-            mp.coss_f = json_num_def(el, "coss_f", mp.coss_f);
-            uint32_t mch = (uint32_t)json_num_def(el, "mod_ch", 0.0);
-            if (br->dsp != NULL) {
-                id = dsp_ckt_add_halfbridge(ckt, br->dsp, name, dcp, sw, dcn, &mp, &mp, mch, NULL, NULL);
+            SimCktMosfetParams mp;
+            SimCktChargePoint points[32];
+            int mch = json_int_def(el, "mod_ch", 0, DSP_MAX_MODULATORS);
+            if (br->dsp != NULL && valid_gate_binding(bindings, br->dsp, mch, DSP_PIN_MOD_A_H) &&
+                load_mosfet_params(el, &mp, points, sizeof(points) / sizeof(points[0]))) {
+                id = dsp_ckt_add_halfbridge(ckt, br->dsp, name, dcp, sw, dcn,
+                                           &mp, &mp, (uint32_t)mch, NULL, NULL);
             }
         } else if (strcmp(type, "cpl") == 0) {
             int p = resolve_json_node(ckt, el, "p");
@@ -1344,12 +1572,14 @@ int dsp_ckt_load_netlist_json(DspCircuitBridge *br, const char *json_path,
     }
 
     const SimJsonValue *sigs = sim_json_get(root, "signals");
-    if (sigs != NULL && sigs->type == SIM_JSON_ARRAY) {
+    if (sigs != NULL) {
+        if (sigs->type != SIM_JSON_ARRAY || sigs->count > DSP_CKT_MAX_SIG_BINDINGS) goto bad_signals;
         for (size_t i = 0; i < sigs->count; ++i) {
             const SimJsonValue *sg = &sigs->items[i];
-            uint32_t sid = (uint32_t)json_num_def(sg, "sig_id", (double)i);
+            int sid = json_int_def(sg, "sig_id", (int)i, DSP_CKT_MAX_SIG_BINDINGS);
+            if (sid < 0 || br->sig_map[sid].used) goto bad_signals;
             const char *kind = NULL;
-            (void)sim_json_get_string(sg, "kind", &kind);
+            if (sim_json_get_string(sg, "kind", &kind) < 0) goto bad_signals;
             double gain = json_num_def(sg, "gain", 1.0);
             double offset = json_num_def(sg, "offset", 0.0);
             if (kind != NULL && strcmp(kind, "elem_i") == 0) {
@@ -1357,19 +1587,33 @@ int dsp_ckt_load_netlist_json(DspCircuitBridge *br, const char *json_path,
                 (void)sim_json_get_string(sg, "elem", &ename);
                 int eid = sim_ys_ckt_find_elem(ckt, ename);
                 int cl = 0;
-                (void)sim_json_get_bool(sg, "clamp", &cl);
-                if (!dsp_ckt_bind_sig_elem_i(br, sid, eid, gain, offset, cl,
-                                             json_num_def(sg, "min", 0.0),
-                                             json_num_def(sg, "max", 3.3))) {
-                    sim_json_free(root);
-                    return 0;
+                if (sim_json_get_bool(sg, "clamp", &cl) < 0) goto bad_signals;
+                double lo = json_num_def(sg, "min", 0.0);
+                double hi = json_num_def(sg, "max", 3.3);
+                if (cl && (!isfinite(lo) || !isfinite(hi) || lo > hi)) goto bad_signals;
+                if (!dsp_ckt_bind_sig_elem_i(br, (uint32_t)sid, eid, gain, offset, cl,
+                                             lo, hi)) {
+                    goto bad_signals;
+                }
+            } else if (kind == NULL || strcmp(kind, "node_v") == 0) {
+                int np = find_json_probe_node(ckt, sg, "p", 0);
+                int nn = find_json_probe_node(ckt, sg, "n", 1);
+                if (np < 0 || nn < 0 || !dsp_ckt_bind_sig_node(br, (uint32_t)sid, np, nn, gain, offset)) {
+                    goto bad_signals;
                 }
             } else {
-                int np = resolve_json_node(ckt, sg, "p");
-                int nn = 0;
-                const char *ns = NULL;
-                if (sim_json_get_string(sg, "n", &ns) > 0) nn = sim_ys_ckt_node(ckt, ns);
-                if (!dsp_ckt_bind_sig_node(br, sid, np, nn, gain, offset)) {
+                goto bad_signals;
+            }
+        }
+    }
+
+    if (bindings != NULL) {
+        const SimJsonValue *adc = sim_json_get(bindings, "adc");
+        if (adc != NULL) {
+            if (adc->type != SIM_JSON_ARRAY) goto bad_bindings;
+            for (size_t i = 0; i < adc->count; ++i) {
+                if (!load_adc(br, &adc->items[i])) {
+                    if (err_buf && err_cap) snprintf(err_buf, err_cap, "Invalid dsp_bindings.adc[%zu]", i);
                     sim_json_free(root);
                     return 0;
                 }
@@ -1378,43 +1622,68 @@ int dsp_ckt_load_netlist_json(DspCircuitBridge *br, const char *json_path,
     }
 
     const SimJsonValue *probes = sim_json_get(root, "probes");
-    if (probes != NULL && probes->type == SIM_JSON_ARRAY) {
+    if (probes != NULL) {
+        if (probes->type != SIM_JSON_ARRAY || probes->count > DSP_CKT_MAX_WFS_PROBES) goto bad_probes;
         for (size_t i = 0; i < probes->count; ++i) {
             const SimJsonValue *pr = &probes->items[i];
             const char *id_s = NULL, *lbl_s = NULL, *kind_s = NULL;
             if (sim_json_get_string(pr, "id", &id_s) <= 0 ||
                 sim_json_get_string(pr, "kind", &kind_s) <= 0) {
-                continue;
+                goto bad_probes;
+            }
+            if (strlen(id_s) >= SIM_CKT_NAME_CAP) goto bad_probes;
+            for (size_t j = 0; j < br->num_probes; ++j) {
+                if (strcmp(id_s, br->probes[j].id) == 0) goto bad_probes;
             }
             (void)sim_json_get_string(pr, "label", &lbl_s);
+            int added = -1;
             if (strcmp(kind_s, "node_v") == 0) {
-                int np = resolve_json_node(ckt, pr, "p");
-                int nn = 0;
-                const char *ns = NULL;
-                if (sim_json_get_string(pr, "n", &ns) > 0) nn = sim_ys_ckt_node(ckt, ns);
-                (void)dsp_ckt_probe_node_v(br, id_s, lbl_s, np, nn);
+                int np = find_json_probe_node(ckt, pr, "p", 0);
+                int nn = find_json_probe_node(ckt, pr, "n", 1);
+                if (np >= 0 && nn >= 0) added = dsp_ckt_probe_node_v(br, id_s, lbl_s, np, nn);
             } else if (strcmp(kind_s, "elem_i") == 0) {
                 const char *en = NULL;
                 (void)sim_json_get_string(pr, "elem", &en);
                 int eid = sim_ys_ckt_find_elem(ckt, en);
-                if (eid >= 0) (void)dsp_ckt_probe_elem_i(br, id_s, lbl_s, eid);
+                if (eid >= 0) added = dsp_ckt_probe_elem_i(br, id_s, lbl_s, eid);
             } else if (strcmp(kind_s, "gate") == 0) {
-                uint32_t mch = (uint32_t)json_num_def(pr, "mod_ch", 0.0);
+                int mch = json_int_def(pr, "mod_ch", 0, DSP_MAX_MODULATORS);
                 const char *ps = NULL;
-                (void)sim_json_get_string(pr, "pin", &ps);
-                (void)dsp_ckt_probe_gate(br, id_s, lbl_s, mch, parse_pin_role(ps));
+                int pin_status = sim_json_get_string(pr, "pin", &ps);
+                DspGatePinRole pin = parse_pin_role(ps);
+                if (pin_status >= 0 && valid_gate_binding(bindings, br->dsp, mch, pin)) {
+                    added = dsp_ckt_probe_gate(br, id_s, lbl_s, (uint32_t)mch, pin);
+                }
             } else if (strcmp(kind_s, "adc_phys") == 0) {
                 const char *u = NULL;
                 (void)sim_json_get_string(pr, "unit", &u);
-                (void)dsp_ckt_probe_adc_phys(br, id_s, lbl_s, u,
-                                             (uint32_t)json_num_def(pr, "soc_id", 0.0));
+                int soc = json_int_def(pr, "soc_id", 0, DSP_MAX_ADC_SOC);
+                if (soc >= 0 && (bindings == NULL || br->dsp->adc_socs[soc].configured)) {
+                    added = dsp_ckt_probe_adc_phys(br, id_s, lbl_s, u, (uint32_t)soc);
+                }
             } else if (strcmp(kind_s, "mod_duty") == 0) {
-                (void)dsp_ckt_probe_mod_duty(br, id_s, lbl_s,
-                                             (uint32_t)json_num_def(pr, "mod_ch", 0.0));
+                int mch = json_int_def(pr, "mod_ch", 0, DSP_MAX_MODULATORS);
+                if (mch >= 0 && (bindings == NULL || br->dsp->mods[mch].configured)) {
+                    added = dsp_ckt_probe_mod_duty(br, id_s, lbl_s, (uint32_t)mch);
+                }
             }
+            if (added < 0) goto bad_probes;
         }
     }
 
     sim_json_free(root);
     return 1;
+
+bad_bindings:
+    if (err_buf && err_cap) snprintf(err_buf, err_cap, "Invalid dsp_bindings");
+    sim_json_free(root);
+    return 0;
+bad_signals:
+    if (err_buf && err_cap) snprintf(err_buf, err_cap, "Invalid signal binding in signals");
+    sim_json_free(root);
+    return 0;
+bad_probes:
+    if (err_buf && err_cap) snprintf(err_buf, err_cap, "Invalid or duplicate probe in probes");
+    sim_json_free(root);
+    return 0;
 }

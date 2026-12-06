@@ -28,112 +28,106 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 
+try:
+    from tools.c_toolchain import compile_open_shell_exe
+except ModuleNotFoundError as exc:
+    if exc.name != "tools.c_toolchain":
+        raise
+    compile_open_shell_exe = None
+
+
 def _find_core_lib(repo_root: Path) -> Path | None:
-    is_win = platform.system() == "Windows"
-    candidates = (
-        [
-            repo_root / "lib" / "sim_ys_core.lib",
-            repo_root / "build_cmake" / "Release" / "sim_ys_core.lib",
-            repo_root / "build_cmake" / "sim_ys_core.lib",
-        ]
-        if is_win
-        else [
-            repo_root / "lib" / "libsim_ys_core.dylib",
-            repo_root / "build_cmake" / "libsim_ys_core.dylib",
-            repo_root / "build" / "libsim_ys_core.dylib",
-        ]
-    )
-    for c in candidates:
-        if c.is_file():
-            return c
-    return None
+    system = platform.system()
+    filename = {
+        "Windows": "sim_ys_core.lib",
+        "Darwin": "libsim_ys_core.dylib",
+    }.get(system, "libsim_ys_core.so")
+    cmake_dir = repo_root / "build_cmake"
+    candidates = [
+        repo_root / "lib" / filename,
+        cmake_dir / "lib" / filename,
+        cmake_dir / "Release" / filename,
+        cmake_dir / filename,
+        repo_root / "build" / filename,
+    ]
+    return next((path for path in candidates if path.is_file()), None)
 
 
 def compile_user_runner(project_dir: Path, out_dir: Path, force_static: bool = False) -> Path:
-    cfg_dir = project_dir
-    out_dir.mkdir(parents=True, exist_ok=True)
-    exe_name = "user_sim.exe" if platform.system() == "Windows" else "user_sim"
-    out_exe = out_dir / exe_name
-
-    open_shell_srcs = [
-        str(cfg_dir / "03_user_plant.c"),
-        str(REPO_ROOT / "core" / "config" / "sim_json.c"),
-        *sorted(str(p) for p in (REPO_ROOT / "peripherals").glob("*.c")),
-        *(str(p) for module in ("abm", "analog", "logic")
-          for p in sorted((REPO_ROOT / "devices" / module).glob("*.c"))),
-        str(REPO_ROOT / "devices" / "power" / "mosfet_switch.c"),
-        str(REPO_ROOT / "devices" / "power" / "diode_pwl.c"),
-        str(REPO_ROOT / "control" / "filters" / "iir_biquad.c"),
-        str(REPO_ROOT / "control" / "compensators" / "discrete_tf.c"),
+    system = platform.system()
+    out_exe = out_dir / ("user_sim.exe" if system == "Windows" else "user_sim")
+    sources = [
+        project_dir / "03_user_plant.c",
+        REPO_ROOT / "core" / "config" / "sim_json.c",
+        *sorted((REPO_ROOT / "peripherals").glob("*.c")),
+        *(path for module in ("abm", "analog", "logic")
+          for path in sorted((REPO_ROOT / "devices" / module).glob("*.c"))),
+        REPO_ROOT / "devices" / "power" / "mosfet_switch.c",
+        REPO_ROOT / "devices" / "power" / "diode_pwl.c",
+        REPO_ROOT / "control" / "filters" / "iir_biquad.c",
+        REPO_ROOT / "control" / "compensators" / "discrete_tf.c",
     ]
     includes = [
-        f"-I{cfg_dir}",
-        f"-I{REPO_ROOT / 'include'}",
-        f"-I{REPO_ROOT / 'core' / 'config'}",
-        f"-I{REPO_ROOT / 'peripherals'}",
-        f"-I{REPO_ROOT / 'devices' / 'power'}",
-        f"-I{REPO_ROOT / 'devices' / 'analog'}",
-        f"-I{REPO_ROOT / 'devices' / 'logic'}",
-        f"-I{REPO_ROOT / 'control' / 'filters'}",
-        f"-I{REPO_ROOT / 'control' / 'compensators'}",
+        project_dir,
+        REPO_ROOT / "include",
+        REPO_ROOT / "core" / "config",
+        REPO_ROOT / "peripherals",
+        REPO_ROOT / "devices" / "power",
+        REPO_ROOT / "devices" / "analog",
+        REPO_ROOT / "devices" / "logic",
+        REPO_ROOT / "control" / "filters",
+        REPO_ROOT / "control" / "compensators",
     ]
 
     core_lib = None if force_static else _find_core_lib(REPO_ROOT)
-    if platform.system() == "Windows":
-        if core_lib is None:
-            raise RuntimeError("Missing lib/sim_ys_core.lib. Build CMake Release first.")
-        cmd = [
-            "cl", "/nologo", "/O2", "/W3",
-            *includes,
-            *open_shell_srcs,
-            str(core_lib),
-            f"/Fo:{out_dir}{os.sep}",
-            f"/Fe:{out_exe}",
-        ]
-    elif core_lib is not None:
-        lib_dir = core_lib.parent
-        cmd = [
-            os.environ.get("CC", "cc"),
-            "-O3", "-std=c99", "-Wall", "-Wextra", "-Werror",
-            *includes,
-            *open_shell_srcs,
-            str(core_lib),
-            f"-Wl,-rpath,{lib_dir}",
-            "-Wl,-rpath,@loader_path/../lib",
-            "-lm",
-            "-o", str(out_exe),
-        ]
-    else:
-        # Fallback only inside private full-source checkout before libsim_ys_core is built
-        private_core = [
-            str(REPO_ROOT / "core" / "linalg" / "dense_lu.c"),
-            str(REPO_ROOT / "core" / "ode" / "trbdf2_solver.c"),
-            str(REPO_ROOT / "core" / "ode" / "event_scheduler.c"),
-            str(REPO_ROOT / "core" / "pwl" / "pwl_engine.c"),
-            str(REPO_ROOT / "core" / "mna" / "mna_circuit.c"),
-            str(REPO_ROOT / "core" / "wfs_writer" / "wfs_writer.c"),
-            str(REPO_ROOT / "core" / "abi" / "sim_ys_core_abi.c"),
-        ]
-        if not all(Path(p).is_file() for p in private_core):
-            raise RuntimeError(
-                "lib/libsim_ys_core.dylib not found. Run CMake build or use a Release package."
+    if core_lib is not None:
+        if compile_open_shell_exe is not None:
+            return compile_open_shell_exe(
+                sources, out_exe, include_dirs=includes, libraries=[core_lib],
+                rpath_dirs=[core_lib.parent],
             )
-        cmd = [
-            os.environ.get("CC", "cc"),
-            "-O3", "-std=c99", "-Wall", "-Wextra", "-Werror", "-DSIM_YS_STATIC",
-            *includes,
-            f"-I{REPO_ROOT / 'core' / 'linalg'}",
-            f"-I{REPO_ROOT / 'core' / 'ode'}",
-            f"-I{REPO_ROOT / 'core' / 'pwl'}",
-            f"-I{REPO_ROOT / 'core' / 'wfs_writer'}",
-            *open_shell_srcs,
-            *private_core,
-            "-lm", "-lz",
-            "-o", str(out_exe),
-        ]
 
-    subprocess.run(cmd, cwd=REPO_ROOT, check=True)
-    return out_exe
+        # Older public-release manifests omit the compiler helper.
+        out_dir.mkdir(parents=True, exist_ok=True)
+        inputs = [*(f"-I{path}" for path in includes), *map(str, sources), str(core_lib)]
+        if system == "Windows":
+            cmd = ["cl", "/nologo", "/O2", "/W3", *inputs,
+                   f"/Fo:{out_dir}{os.sep}", f"/Fe:{out_exe}"]
+        else:
+            origin = "@loader_path" if system == "Darwin" else "$ORIGIN"
+            cmd = [os.environ.get("CC", "cc"), "-O3", "-std=c99", "-Wall", "-Wextra", "-Werror",
+                   *inputs, f"-Wl,-rpath,{core_lib.parent}", f"-Wl,-rpath,{origin}/../lib",
+                   "-lm", "-o", str(out_exe)]
+        subprocess.run(cmd, cwd=REPO_ROOT, check=True, timeout=120)
+        return out_exe
+    if system == "Windows":
+        raise RuntimeError("Missing lib/sim_ys_core.lib. Build CMake Release first.")
+
+    # Source fallback is available in the private full-source checkout.
+    private_core = [
+        REPO_ROOT / "core" / "linalg" / "dense_lu.c",
+        REPO_ROOT / "core" / "linalg" / "sparse_lu.c",
+        REPO_ROOT / "core" / "ode" / "trbdf2_solver.c",
+        REPO_ROOT / "core" / "ode" / "pop_solver.c",
+        REPO_ROOT / "core" / "ode" / "event_scheduler.c",
+        REPO_ROOT / "core" / "pwl" / "pwl_engine.c",
+        REPO_ROOT / "core" / "mna" / "mna_circuit.c",
+        REPO_ROOT / "core" / "wfs_writer" / "wfs_writer.c",
+        REPO_ROOT / "core" / "abi" / "sim_ys_core_abi.c",
+    ]
+    if not all(path.is_file() for path in private_core):
+        suffix = ".dylib" if system == "Darwin" else ".so"
+        raise RuntimeError(
+            f"lib/libsim_ys_core{suffix} not found. Run CMake build or use a Release package."
+        )
+    if compile_open_shell_exe is None:
+        raise RuntimeError("Static-source builds require tools/c_toolchain.py.")
+    includes.extend(REPO_ROOT / "core" / module
+                    for module in ("linalg", "ode", "pwl", "mna", "wfs_writer"))
+    return compile_open_shell_exe(
+        [*sources, *private_core], out_exe, include_dirs=includes,
+        defines=["SIM_YS_STATIC"], link_flags=["-lz"],
+    )
 
 
 def _sub_env(core_lib: Path | None) -> dict[str, str]:
@@ -144,7 +138,8 @@ def _sub_env(core_lib: Path | None) -> dict[str, str]:
         pp.append(env["PYTHONPATH"])
     env["PYTHONPATH"] = os.pathsep.join(pp)
     if platform.system() == "Windows" and core_lib is not None:
-        env["PATH"] = f"{core_lib.parent}{os.pathsep}{env.get('PATH', '')}"
+        dll_dirs = [str(core_lib.parent), str(core_lib.parent.parent / "bin")]
+        env["PATH"] = os.pathsep.join([*dll_dirs, env.get("PATH", "")])
     return env
 
 

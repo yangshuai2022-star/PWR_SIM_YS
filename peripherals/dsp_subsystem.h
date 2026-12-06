@@ -2,6 +2,8 @@
 #define SIM_PERIPHERALS_DSP_SUBSYSTEM_H
 
 #include "dsp_adc_dac_comp.h"
+#include "dsp_event_trace.h"
+#include "dsp_fault_inject.h"
 #include "dsp_modulator.h"
 #include "dsp_types.h"
 #include "sim_ys/sim_ys_solver.h"
@@ -60,6 +62,13 @@ typedef struct {
     void *ctx;
 } DspTzIntState;
 
+typedef struct {
+    double request;
+    DspWriteKind kind;
+    uint8_t pending;
+    uint8_t clamp;
+} DspPcmdTraceState;
+
 struct DspSubsystem {
     double clk_hz;
     double count_s;
@@ -87,6 +96,12 @@ struct DspSubsystem {
     /* Runtime event queue pointer while dsp_sim_run is executing */
     SimEventQueue *eq;
     int gate_dirty;
+
+    DspEventTrace event_trace;
+    DspPcmdTraceState trace_pcmd[DSP_MAX_MODULATORS];
+    uint8_t trace_adc_clip[DSP_MAX_ADC_SOC];
+    DspFaultConfig fault_config;
+    DspFaultState fault_state;
 };
 
 /* Pure-value steady-state snapshot (no pointers) for multi-frequency FRA warm-start. */
@@ -163,6 +178,12 @@ uint32_t dsp_tz_get_flags(const DspSubsystem *dsp, uint32_t ch);
 double dsp_dac_get_active_v(const DspSubsystem *dsp, uint32_t dac_id);
 double dsp_dac_get_effective_v(const DspSubsystem *dsp, uint32_t dac_id, double t_s);
 int dsp_comp_get_out(const DspSubsystem *dsp, uint32_t cmp_id);
+
+const DspEventTrace *dsp_get_event_trace(const DspSubsystem *dsp);
+void dsp_event_trace_reset(DspSubsystem *dsp);
+void dsp_event_trace_custom(DspSubsystem *dsp, DspTraceEventKind kind, uint32_t channel,
+                            double value, double limit, const char *tag);
+int dsp_attach_event_trace_wfs(const DspSubsystem *dsp, WfsWriter *w);
 
 /* Closed-loop hybrid simulation runner */
 int dsp_sim_run(DspSubsystem *dsp, const DspPlantInterface *plant,

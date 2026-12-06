@@ -18,10 +18,12 @@ import pyqtgraph as pg
 from pyqtgraph.exporters import ImageExporter
 
 from .bode_view import BodeWidget
-from .scope_data import FILE_SUFFIXES, Store, export_csv, file_case
+from .power_measurements import compute_fft_thd, window_power_stats
+from .scope_data import FILE_SUFFIXES, Signal, Source, Store, export_csv, file_case, read_csv
 
 PALETTE = ("#4fdcc4", "#f4c66c", "#73afff", "#ef8cbb", "#c49dfa", "#f29a76")
 CURSOR_COLORS = ("#d4afff", "#f0d082")
+BENCH_COLOR = "#f7a675"
 RECENT_LIMIT = 8
 USER_ROLE = QtCore.Qt.ItemDataRole.UserRole
 STYLE = """
@@ -57,6 +59,7 @@ QTabBar::tab:selected { color: #eef7ff; background: #263949; border-color: #4fdc
 class PaneSetup:
     keys: list = field(default_factory=list)
     y_range: tuple | None = None
+    bench_overlay: Signal | None = None
 
 
 @dataclass
@@ -75,6 +78,7 @@ class Page:
 class Workspace:
     pages: list
     active: int = 0
+    diagnosis_windows: list = field(default_factory=list)
 
 
 @dataclass
@@ -86,6 +90,7 @@ class Pane:
 
     binary: bool = False
     points: dict = field(default_factory=dict)
+    bench_curve: pg.PlotCurveItem | None = None
 
 
 def step_vertices(x, y):
@@ -325,6 +330,13 @@ class Scope(Qt.QMainWindow):
         file_menu.addSeparator()
         file_menu.addAction("保存 PNG…", self.save_png)
         file_menu.addAction("导出 CSV…", self.save_csv)
+        self.waveform_menu = self.menuBar().addMenu("波形测量")
+        self.fft_action = self.waveform_menu.addAction("区间测量 / FFT…", self.show_window_measurements)
+        self.waveform_menu.addAction("叠加实测 CSV…", self.prompt_bench_overlay)
+        self.clear_bench_action = self.waveform_menu.addAction("清除实测叠加", self.clear_bench_overlay)
+        self.waveform_menu.addAction("打开诊断 JSON…", self.prompt_diagnosis_windows)
+        self.diagnosis_menu = self.waveform_menu.addMenu("跳转诊断时间窗")
+        self.waveform_menu.setEnabled(False)
         self.resize(1370, 860)
         self.setMinimumSize(900, 595)
         self.setStyleSheet(STYLE)
@@ -402,6 +414,11 @@ class Scope(Qt.QMainWindow):
         self.display.addWidget(self.bode_panel)
         self.empty_button.setEnabled(False)
         layout.addWidget(self.display, 1)
+        self.cursor_readout = Qt.QLabel(objectName="hint")
+        self.cursor_readout.setToolTip("ΔY 使用连续信号的线性插值或阶跃信号的保持值")
+        self.cursor_readout.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.cursor_readout.hide()
+        layout.addWidget(self.cursor_readout)
         layout.addWidget(self.measurements())
         self.empty_button.setText("打开波形文件…")
         self.empty_button.setEnabled(True)
@@ -615,7 +632,15 @@ class Scope(Qt.QMainWindow):
         column.setContentsMargins(1, 2, 1, 0)
         column.setSpacing(4)
         self.readout = Qt.QLabel(objectName="hint")
-        column.addWidget(self.readout)
+        row = Qt.QHBoxLayout()
+        row.addWidget(self.readout, 1)
+        self.measure_signal = Qt.QComboBox()
+        self.measure_signal.setToolTip("当前窗格的 ΔY 与区间测量信号")
+        self.measure_signal.currentIndexChanged.connect(self.refresh_cursor_readout)
+        row.addWidget(self.measure_signal)
+        self.fft_button = self.button("区间测量 / FFT…", self.show_window_measurements)
+        row.addWidget(self.fft_button)
+        column.addLayout(row)
         self.table = Qt.QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(["信号", "样本数", "最小值", "最大值", "游标 A", "游标 B"])
         self.table.setEditTriggers(Qt.QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -630,6 +655,187 @@ class Scope(Qt.QMainWindow):
     def toggle_measurements(self):
         self.measure_panel.setVisible(self.measure.isChecked())
         self.refresh_measurements()
+
+    def compute_window_measurements(self, signal_id=None, f_fund_hz=None):
+        """Measure the selected signal over A–B or the visible time range."""
+        if self.capture is None or self.active_bode_path is not None:
+            raise ValueError("请先打开时域波形")
+        key = self.measure_signal.currentData() if signal_id is None else signal_id
+        if key not in self.capture.signals:
+            raise ValueError("请选择要测量的信号")
+        use_cursors = self.ab.isChecked() and self.times is not None
+        bounds = sorted(self.times) if use_cursors else self.time_range()
+        lower, upper = (value / 1000 for value in bounds)
+        signal = self.capture.signals[key]
+        t, y = signal.time, signal.value
+        lower, upper = max(lower, t[0]), min(upper, t[-1])
+        if lower >= upper:
+            raise ValueError("测量区间内没有足够的信号数据")
+        start, stop = signal.bounds(lower, upper)
+        section = slice(max(0, start - 1), stop + 1)
+        is_step = signal.kind == "step"
+        result = window_power_stats(t[section], y[section], lower, upper, is_step)
+        result.update(signal_id=key, t_start_s=lower, t_stop_s=upper, use_cursors=use_cursors,
+                      f_fund_hz=None, thd_pct=None, freqs_hz=None, mag_db=None, fft_error=None)
+        fft_t, fft_y = t[start:stop], y[start:stop]
+        if start == stop or t[start] > lower:
+            left = y[start - 1] if is_step else np.interp(lower, t[section], y[section])
+            fft_t, fft_y = np.r_[lower, fft_t], np.r_[left, fft_y]
+        if start == stop or t[stop - 1] < upper:
+            right = y[stop - 1] if is_step else np.interp(upper, t[section], y[section])
+            fft_t, fft_y = np.r_[fft_t, upper], np.r_[fft_y, right]
+        try:
+            freqs, mag, fundamental, thd = compute_fft_thd(fft_t, fft_y, f_fund_hz, is_step=is_step)
+            result.update(freqs_hz=freqs, mag_db=mag, f_fund_hz=fundamental, thd_pct=thd)
+        except ValueError as error:
+            result["fft_error"] = str(error)
+        return result
+
+    def show_window_measurements(self):
+        try:
+            result = self.compute_window_measurements()
+        except ValueError as error:
+            self.statusBar().showMessage(str(error))
+            return None
+        meta = self.capture.signals[result["signal_id"]].describe()
+        dialog = Qt.QDialog(self)
+        dialog.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.setWindowTitle(f"区间测量 / FFT · {meta['label']}")
+        dialog.resize(680, 430)
+        layout = Qt.QVBoxLayout(dialog)
+        source = "A–B" if result["use_cursors"] else "视窗"
+        lower, upper = (result[key] * 1000 for key in ("t_start_s", "t_stop_s"))
+        layout.addWidget(Qt.QLabel(f"{source} {lower:.9g} – {upper:.9g} ms"))
+        fields = [(label, result[key], meta["unit"]) for label, key in (
+            ("AVG", "avg"), ("RMS", "rms"), ("Min", "min"), ("Max", "max"), ("P2P", "p2p"))]
+        duty = result["duty_high_frac"]
+        if duty is not None:
+            fields.append(("Duty", 100 * duty, "%"))
+        fields.extend((("THD", result["thd_pct"], "%"), ("f_fund", result["f_fund_hz"], "Hz")))
+        metrics = "   ·   ".join(f"{label} {display_value(value)} {unit}".rstrip() for label, value, unit in fields)
+        readout = Qt.QLabel(metrics, objectName="windowMeasurementReadout", wordWrap=True)
+        readout.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(readout)
+        if result["fft_error"]:
+            layout.addWidget(Qt.QLabel(result["fft_error"], wordWrap=True))
+        else:
+            plot = pg.PlotWidget(background="#111822")
+            plot.setLabel("bottom", "频率", units="Hz")
+            plot.setLabel("left", "幅值", units="dB re 1")
+            plot.showGrid(x=True, y=True, alpha=0.26)
+            plot.plot(result["freqs_hz"], result["mag_db"], pen=pg.mkPen(PALETTE[0]))
+            peak = float(result["mag_db"].max())
+            plot.setYRange(peak - 120, peak + 6, padding=0)
+            layout.addWidget(plot, 1)
+        close = Qt.QDialogButtonBox(Qt.QDialogButtonBox.StandardButton.Close)
+        close.rejected.connect(dialog.close)
+        layout.addWidget(close)
+        dialog.show()
+        return dialog
+
+    def _active_pane_setup(self):
+        if self.active_bode_path is not None or not self.panes:
+            raise ValueError("请先选择时域窗格")
+        return self.page.panes[self.page.selected]
+
+    def _set_bench_overlay(self, signal):
+        setup = self._active_pane_setup()
+        setup.bench_overlay = signal
+        self.clear_bench_action.setEnabled(signal is not None)
+        self.refresh_headers()
+        self.update_view()
+
+    def load_bench_overlay(self, path, bench_col=None):
+        """Replace the active pane's bench overlay with a time-normalized CSV trace."""
+        self._active_pane_setup()
+        channels = {signal.id: signal for signal in read_csv(Source(Path(path), "", "Bench"))}
+        key = self.measure_signal.currentData()
+        names = (key, key.rsplit(".", 1)[-1]) if key is not None else ()
+        if bench_col is not None:
+            names = (bench_col,)
+        elif len(channels) == 1:
+            names = tuple(channels)
+        signal = next((channels[name] for name in names if name in channels), None)
+        if signal is None:
+            available = ", ".join(channels)
+            raise ValueError(f"请选择实测 CSV 信号列（{available or '没有可用信号'}）")
+        self._set_bench_overlay(signal)
+        return True
+
+    def prompt_bench_overlay(self):
+        path, _ = Qt.QFileDialog.getOpenFileName(self, "叠加实测 CSV", str(self.directory), "CSV (*.csv *.csv.gz)")
+        if not path:
+            return
+        try:
+            channels = read_csv(Source(Path(path), "", "Bench"))
+            if not channels:
+                raise ValueError("实测 CSV 没有可用信号")
+            selected = channels[0].id
+            if len(channels) > 1:
+                selected, ok = Qt.QInputDialog.getItem(self, "实测 CSV", "信号列",
+                                                       [channel.id for channel in channels], editable=False)
+                if not ok:
+                    return
+            self._set_bench_overlay(next(channel for channel in channels if channel.id == selected))
+        except (OSError, ValueError) as error:
+            self.statusBar().showMessage(f"无法叠加实测 CSV：{error}")
+
+    def clear_bench_overlay(self):
+        self._set_bench_overlay(None)
+
+    def load_diagnosis_windows(self, path):
+        """Load and expose zoom windows for the active time-domain capture."""
+        self._active_pane_setup()
+        diagnosis = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+        if not isinstance(diagnosis, dict) or diagnosis.get("schema") != "diagnosis.v1":
+            raise ValueError("需要 diagnosis.v1 JSON")
+        entries = diagnosis.get("suggested_zoom_windows")
+        if not isinstance(entries, list):
+            raise ValueError("诊断缺少 suggested_zoom_windows 列表")
+        windows = []
+        for index, entry in enumerate(entries):
+            try:
+                lower, upper = entry["t_start_s"], entry["t_stop_s"]
+                if (type(lower) not in (int, float) or type(upper) not in (int, float)
+                        or not np.isfinite([float(lower), float(upper)]).all() or lower >= upper):
+                    raise ValueError("无效的时间范围")
+                reason = str(entry.get("reason", ""))
+            except (KeyError, TypeError, ValueError, OverflowError) as error:
+                raise ValueError(f"无效的 suggested_zoom_windows[{index}]") from error
+            windows.append((lower, upper, reason))
+        self.workspace.diagnosis_windows = windows
+        self.refresh_diagnosis_menu()
+        return tuple(windows)
+
+    def prompt_diagnosis_windows(self):
+        path, _ = Qt.QFileDialog.getOpenFileName(self, "打开诊断 JSON", str(self.directory), "JSON (*.json)")
+        if path:
+            try:
+                windows = self.load_diagnosis_windows(path)
+                self.statusBar().showMessage(f"已载入 {len(windows)} 个诊断时间窗")
+            except (OSError, ValueError) as error:
+                self.statusBar().showMessage(f"无法读取诊断 JSON：{error}")
+
+    def refresh_diagnosis_menu(self):
+        self.diagnosis_menu.clear()
+        windows = self.workspace.diagnosis_windows if self.workspace else ()
+        for index, (lower, upper, reason) in enumerate(windows):
+            label = f"{lower * 1000:.9g} – {upper * 1000:.9g} ms"
+            if reason:
+                label += f" · {reason}"
+            action = self.diagnosis_menu.addAction(label, partial(self.jump_to_diagnosis_window, index))
+            action.setEnabled(max(lower, self.capture.lower) < min(upper, self.capture.upper))
+        self.diagnosis_menu.setEnabled(bool(windows))
+
+    def jump_to_diagnosis_window(self, index):
+        self._active_pane_setup()
+        lower, upper, _ = self.workspace.diagnosis_windows[index]
+        lower, upper = max(self.capture.lower, lower), min(self.capture.upper, upper)
+        if lower >= upper:
+            return False
+        self.set_range(lower * 1000, upper * 1000)
+        self.refresh_zoom()
+        return True
 
     @staticmethod
     def button(title, callback, shortcut=None):
@@ -717,6 +923,8 @@ class Scope(Qt.QMainWindow):
         self._watch_file(path if path.is_file() else None)
         self.layout_tools.setVisible(False)
         self.measure_panel.setVisible(False)
+        self.waveform_menu.setEnabled(False)
+        self.cursor_readout.hide()
         self.display.setCurrentWidget(self.bode_panel)
         self.reload_button.setEnabled(True)
         self.statusBar().showMessage(f"Bode / 扫频视图 · {case.label}")
@@ -739,6 +947,7 @@ class Scope(Qt.QMainWindow):
         self.recent_menu.setEnabled(False)
         self.navigation.setEnabled(False)
         self.layout_tools.setEnabled(False)
+        self.waveform_menu.setEnabled(False)
         self.display.setEnabled(False)
         self.statusBar().showMessage("读取仿真记录…")
         self.workers.start(Job(partial(self.store.get, case_id), self.loaded))
@@ -760,6 +969,7 @@ class Scope(Qt.QMainWindow):
                     self.cases.setCurrentIndex(self.cases.findData(self.capture.case.id))
                 self.layout_tools.setVisible(True)
                 self.layout_tools.setEnabled(True)
+                self.waveform_menu.setEnabled(bool(self.panes) and self.active_bode_path is None)
                 self.measure_panel.setVisible(self.measure.isChecked())
             self.statusBar().showMessage(error)
             return
@@ -782,6 +992,7 @@ class Scope(Qt.QMainWindow):
         self.layout_tools.setVisible(True)
         self.layout_tools.setEnabled(True)
         self.measure_panel.setVisible(self.measure.isChecked())
+        self.refresh_diagnosis_menu()
         warning = f" · {len(capture.warnings)} 个来源无法读取" if capture.warnings else ""
         self.statusBar().showMessage(f"{len(capture.signals)} 个可用信号 · {capture.case.label}{warning}")
         QtCore.QTimer.singleShot(150, self.check_renderer)
@@ -970,6 +1181,7 @@ class Scope(Qt.QMainWindow):
         if keys is not None and keys != setup.keys:
             setup.keys = keys
             self.set_traces(self.panes[index], keys, index)
+            self.refresh_measure_signal()
             self.refresh_headers()
             self.update_view()
 
@@ -994,7 +1206,25 @@ class Scope(Qt.QMainWindow):
         enabled = 0 <= index < len(self.panes)
         self.edit.setEnabled(enabled)
         self.pane_options.setEnabled(enabled)
+        self.waveform_menu.setEnabled(enabled and self.active_bode_path is None)
+        self.clear_bench_action.setEnabled(enabled and self.page.panes[index].bench_overlay is not None)
+        self.refresh_measure_signal()
         self.refresh_headers()
+
+    def refresh_measure_signal(self):
+        key = self.measure_signal.currentData()
+        with QtCore.QSignalBlocker(self.measure_signal):
+            self.measure_signal.clear()
+            if 0 <= self.page.selected < len(self.panes):
+                pane = self.panes[self.page.selected]
+                for signal_id in pane.traces:
+                    meta = self.capture.signals[signal_id].describe()
+                    self.measure_signal.addItem(meta["label"], signal_id)
+            self.measure_signal.setCurrentIndex(max(0, self.measure_signal.findData(key)))
+        has_signal = self.measure_signal.count() > 0
+        self.fft_button.setEnabled(has_signal)
+        self.fft_action.setEnabled(has_signal)
+        self.refresh_cursor_readout()
 
     def refresh_headers(self):
         for index, pane in enumerate(self.panes):
@@ -1012,6 +1242,10 @@ class Scope(Qt.QMainWindow):
                 suffix = f" [{unit}]" if unit else ""
                 note = self.sampling_notes.get(signal["id"], "")
                 tags.append(f'<span style="color:{color}">{escape(title + suffix + note)}</span>')
+            bench = self.page.panes[index].bench_overlay
+            if bench is not None:
+                name = escape(f"实测 {bench.source.path.name} · {bench.column}")
+                tags.append(f'<span style="color:{BENCH_COLOR}">{name}</span>')
             pane.label.setText("　".join(tags))
             pane.plot.setLabel("left", next(iter(units)) if len(units) == 1 else "")
             pane.plot.getAxis("left").setTicks([[(0, "0"), (1, "1")]] if pane.binary else None)
@@ -1144,7 +1378,7 @@ class Scope(Qt.QMainWindow):
             return
         self.stats = {key: record[2:] for key, record in results.items()}
         notes = {}
-        for pane in self.panes:
+        for pane, setup in zip(self.panes, self.page.panes):
             extrema = []
             for key, (curve, color) in pane.traces.items():
                 time, value, samples, y0, y1 = results[key]
@@ -1179,7 +1413,20 @@ class Scope(Qt.QMainWindow):
                     extrema.extend((y0, y1))
                 elif len(y) and np.isfinite(y).any():
                     extrema.extend((np.nanmin(y), np.nanmax(y)))
-            if pane.binary and self.auto_y.isChecked():
+            bench = setup.bench_overlay
+            if bench is not None:
+                if pane.bench_curve is None:
+                    pen = pg.mkPen(BENCH_COLOR, width=1.5, style=QtCore.Qt.PenStyle.DashLine)
+                    pane.bench_curve = pg.PlotCurveItem(pen=pen, connect="finite")
+                    pane.plot.addItem(pane.bench_curve)
+                bt, by, _, minimum, maximum = bench.view(lower / 1000, upper / 1000, budget)
+                pane.bench_curve.setData(x=bt * 1000, y=by)
+                if minimum is not None:
+                    extrema.extend((minimum, maximum))
+            elif pane.bench_curve is not None:
+                pane.plot.removeItem(pane.bench_curve)
+                pane.bench_curve = None
+            if pane.binary and self.auto_y.isChecked() and bench is None:
                 pane.plot.setYRange(-0.08, 1.08, padding=0)
             elif extrema and self.auto_y.isChecked():
                 y0, y1 = min(extrema), max(extrema)
@@ -1208,19 +1455,40 @@ class Scope(Qt.QMainWindow):
                         line.setValue(self.times[slot])
 
     def cursor_moved(self, slot, line):
+        if self.times is None:
+            return
         self.times[slot] = float(line.value())
         self.sync_cursors()
         self.refresh_measurements()
 
+    def refresh_cursor_readout(self):
+        visible = self.ab.isChecked() and self.times is not None and bool(self.panes) and self.active_bode_path is None
+        self.cursor_readout.setVisible(visible)
+        if not visible:
+            return
+        a, b = self.times
+        delta = b - a
+        freq = 1000 / abs(delta) if delta else None
+        text = (f"tA {a:.9g} ms   ·   tB {b:.9g} ms   ·   Δt {duration_label(delta)}"
+                f"   ·   1/Δt {display_value(freq)} Hz")
+        key = self.measure_signal.currentData()
+        if key is not None:
+            signal = self.capture.signals[key]
+            try:
+                dy = cursor_value(signal, b / 1000, np.inf) - cursor_value(signal, a / 1000, np.inf)
+            except ValueError:
+                dy = None
+            meta = signal.describe()
+            text += f"   ·   ΔY {meta['label']} {display_value(dy)} {meta['unit']}".rstrip()
+        self.cursor_readout.setText(text)
+
     def refresh_measurements(self):
+        self.refresh_cursor_readout()
         if not self.measure.isChecked():
             return
         lower, upper = self.time_range()
         text = f"视窗 {lower:.9g} – {upper:.9g} ms   ·   {duration_label(upper - lower)}"
         times = self.times if self.ab.isChecked() else None
-        if times:
-            delta = times[1] - times[0]
-            text += f"   |   A {times[0]:.9g} ms   B {times[1]:.9g} ms   Δt {duration_label(delta)}"
         self.readout.setText(text)
         keys = self.active_signals()
         self.table.setRowCount(len(keys))

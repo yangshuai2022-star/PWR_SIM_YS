@@ -1,0 +1,129 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "SIM_YS simulation specification v1",
+  "type": "object",
+  "required": ["schema", "project_name", "topology", "runner", "locked_hardware", "tunable_surface", "scenarios", "assertions"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {"type": "string"},
+    "schema": {"const": "sim_ys.sim_spec.v1"},
+    "project_name": {"type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9_.-]+$"},
+    "topology": {"type": "string", "minLength": 1},
+    "runner": {
+      "type": "object",
+      "required": ["kind", "entrypoint"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"enum": ["user_config", "ucc28180_c", "mna_demo", "binary"]},
+        "entrypoint": {"type": "string", "minLength": 1, "description": "Runner path relative to the repository root."},
+        "config_path": {"type": "string", "minLength": 1, "description": "Configuration path relative to the repository root."}
+      }
+    },
+    "locked_hardware": {
+      "type": "object",
+      "description": "Read-only physical, ADC, switching and protection parameters. Tunables and scenario overrides must leave these values intact.",
+      "propertyNames": {"$ref": "#/definitions/path"},
+      "additionalProperties": {"$ref": "#/definitions/hardware_value"}
+    },
+    "tunable_surface": {
+      "type": "array",
+      "items": {"$ref": "#/definitions/tunable"}
+    },
+    "scenarios": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/definitions/scenario"}
+    },
+    "assertions": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/definitions/assertion"}
+    },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_iterations": {"type": "integer", "minimum": 1},
+        "rollback_on_fail": {"type": "boolean"}
+      }
+    },
+    "notes": {"type": "string"}
+  },
+  "definitions": {
+    "path": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$",
+      "description": "Dot-separated ASCII identifiers. Path comparisons ignore case and leading zeroes in numeric segments."
+    },
+    "overrides": {
+      "type": "object",
+      "description": "Assignments to dot paths. Nested objects qualify leaf paths.",
+      "propertyNames": {"$ref": "#/definitions/path"},
+      "additionalProperties": {
+        "if": {"type": "object"},
+        "then": {"$ref": "#/definitions/overrides"}
+      }
+    },
+    "hardware_value": {
+      "type": ["number", "boolean", "string", "object"],
+      "required": ["value"],
+      "additionalProperties": false,
+      "properties": {
+        "value": {"type": ["number", "boolean", "string"]},
+        "unit": {"type": "string"},
+        "description": {"type": "string"}
+      }
+    },
+    "tunable": {
+      "type": "object",
+      "required": ["path", "kind"],
+      "additionalProperties": false,
+      "properties": {
+        "path": {"$ref": "#/definitions/path"},
+        "kind": {"enum": ["config_param", "c_header_macro", "ctrl_json"]},
+        "min": {"type": "number"},
+        "max": {"type": "number"},
+        "unit": {"type": "string"},
+        "description": {"type": "string"}
+      }
+    },
+    "scenario": {
+      "type": "object",
+      "required": ["id", "mode", "overrides"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "mode": {"type": "string", "minLength": 1},
+        "overrides": {"$ref": "#/definitions/overrides"},
+        "t_stop_s": {"type": "number", "exclusiveMinimum": 0},
+        "steady_window_s": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {"type": "number", "minimum": 0}
+        },
+        "description": {"type": "string"}
+      }
+    },
+    "assertion": {
+      "type": "object",
+      "required": ["id", "metric", "op", "severity"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "metric": {"type": "string", "minLength": 1},
+        "op": {"enum": ["==", "<=", ">=", "<", ">", "between"]},
+        "severity": {"enum": ["hard", "soft"]},
+        "limit": {"type": "number"},
+        "min": {"type": "number"},
+        "max": {"type": "number"},
+        "unit": {"type": "string"},
+        "scenarios": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "description": {"type": "string"}
+      },
+      "if": {"properties": {"op": {"const": "between"}}},
+      "then": {"required": ["min", "max"]},
+      "else": {"required": ["limit"]}
+    }
+  }
+}

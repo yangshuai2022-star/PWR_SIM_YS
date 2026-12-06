@@ -1,0 +1,39 @@
+{
+  "schema": "sim_ys.mna_netlist.v1",
+  "name": "24 V dual active bridge",
+  "description": "Open-loop single phase shift. PS A drives primary bridge diagonals and PS B drives secondary diagonals. The secondary DC return uses the simulator reference node.",
+  "simulation": {"t_stop_s": 0.004, "sample_period_s": 5e-7},
+  "dsp_bindings": {
+    "clock_hz": 200000000,
+    "modulators": [
+      {"kind": "ps", "mod_ch": 0, "count_mode": "up_down", "max_pwm_count": 1000,
+       "max_phase_shift": 0.25, "init_pcmd": 0.4, "red_counts": 20, "fed_counts": 20}
+    ]
+  },
+  "elements": [
+    {"type": "vdc", "name": "Vin", "p": "vin", "n": "0", "v": 24, "r_ser": 0.02},
+    {"type": "mosfet", "name": "QP1", "d": "vin", "s": "pri_a", "g_on": 80, "mod_ch": 0, "pin": "A_H"},
+    {"type": "mosfet", "name": "QP2", "d": "pri_a", "s": "0", "g_on": 80, "mod_ch": 0, "pin": "A_L"},
+    {"type": "mosfet", "name": "QP3", "d": "vin", "s": "pri_b", "g_on": 80, "mod_ch": 0, "pin": "A_L"},
+    {"type": "mosfet", "name": "QP4", "d": "pri_b", "s": "0", "g_on": 80, "mod_ch": 0, "pin": "A_H"},
+    {"type": "inductor", "name": "Llk", "p": "pri_a", "n": "pri_dot", "l": 1e-5, "r_ser": 0.035},
+    {"type": "coupled_inductor", "name": "T1", "p_pos": "pri_dot", "p_neg": "pri_b",
+     "s_pos": "sec_a", "s_neg": "sec_b", "ratio": 1, "l_mag": 0.00025, "r_mag": 0.05},
+    {"type": "mosfet", "name": "QS1", "d": "vout", "s": "sec_a", "g_on": 80, "mod_ch": 0, "pin": "B_H"},
+    {"type": "mosfet", "name": "QS2", "d": "sec_a", "s": "0", "g_on": 80, "mod_ch": 0, "pin": "B_L"},
+    {"type": "mosfet", "name": "QS3", "d": "vout", "s": "sec_b", "g_on": 80, "mod_ch": 0, "pin": "B_L"},
+    {"type": "mosfet", "name": "QS4", "d": "sec_b", "s": "0", "g_on": 80, "mod_ch": 0, "pin": "B_H"},
+    {"type": "capacitor", "name": "Cout", "p": "vout", "n": "0", "c": 0.0001, "r_esr": 0.02, "v_init": 22},
+    {"type": "resistor", "name": "Rload", "p": "vout", "n": "0", "r": 12}
+  ],
+  "probes": [
+    {"id": "vout_v", "label": "Vout", "kind": "node_v", "p": "vout", "n": "0"},
+    {"id": "vpri_v", "label": "Primary bridge voltage", "kind": "node_v", "p": "pri_a", "n": "pri_b"},
+    {"id": "vsec_v", "label": "Secondary bridge voltage", "kind": "node_v", "p": "sec_a", "n": "sec_b"},
+    {"id": "ilk_a", "label": "Transfer inductor current", "kind": "elem_i", "elem": "Llk"},
+    {"id": "ps_a_h", "label": "Primary diagonal 1", "kind": "gate", "mod_ch": 0, "pin": "A_H"},
+    {"id": "ps_a_l", "label": "Primary diagonal 2", "kind": "gate", "mod_ch": 0, "pin": "A_L"},
+    {"id": "ps_b_h", "label": "Secondary diagonal 1", "kind": "gate", "mod_ch": 0, "pin": "B_H"},
+    {"id": "ps_b_l", "label": "Secondary diagonal 2", "kind": "gate", "mod_ch": 0, "pin": "B_L"}
+  ]
+}

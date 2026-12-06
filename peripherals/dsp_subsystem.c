@@ -22,8 +22,12 @@ enum {
     EV_CLS_COMP_DELAY = 16,
     EV_CLS_COMP_LEB_END = 17,
     EV_CLS_LOG_SAMPLE = 18,
-    EV_CLS_LOG_EDGE = 19
+    EV_CLS_LOG_EDGE = 19,
+    EV_CLS_DROP_PULSE_START = 20,
+    EV_CLS_DROP_PULSE_STOP = 21
 };
+
+enum { TRACE_IN_RANGE = 0, TRACE_HIGH, TRACE_LOW };
 
 static uint32_t encode_kind(uint32_t cls, uint32_t id)
 {
@@ -77,6 +81,13 @@ static void schedule_db_timer(DspSubsystem *dsp, uint32_t mod_id, int leg, doubl
 
 static void evaluate_comps_at(DspSubsystem *dsp, double t_now);
 
+static void trace_comp_rise(DspSubsystem *dsp, uint32_t cmp_id, double t_now, const char *tag)
+{
+    dsp->event_trace.stats.comp_trips++;
+    dsp_event_trace_record(&dsp->event_trace, t_now, DSP_TRACE_COMP_TRIP,
+                           cmp_id, 1.0, 1.0, tag);
+}
+
 static void on_hs_turn_on(DspSubsystem *dsp, uint32_t mod_id, double t_now)
 {
     for (uint32_t d = 0; d < DSP_MAX_DACS; ++d) {
@@ -91,7 +102,11 @@ static void on_hs_turn_on(DspSubsystem *dsp, uint32_t mod_id, double t_now)
         if (cmp->configured && cmp->cfg.bind_leb_mod_id == (int)mod_id &&
             cmp->cfg.leb_s > 0.0) {
             double leb_end = -1.0;
+            int prev_out = cmp->out_state;
             dsp_comp_start_leb(cmp, t_now, &leb_end);
+            if (!prev_out && cmp->out_state) {
+                trace_comp_rise(dsp, c, t_now, "leb_inverted");
+            }
             if (dsp->eq != NULL) {
                 sim_ys_eq_cancel_kind(dsp->eq, encode_kind(EV_CLS_COMP_DELAY, c));
                 sim_ys_eq_cancel_kind(dsp->eq, encode_kind(EV_CLS_COMP_LEB_END, c));
@@ -120,10 +135,17 @@ static void apply_leg_raw(DspSubsystem *dsp, uint32_t mod_id, int leg,
     }
 }
 
+static int mod_post_off(const DspSubsystem *dsp, uint32_t mod_id)
+{
+    const DspModulator *m = &dsp->mods[mod_id];
+    return !m->active_enable || m->cbc_post_latched || m->ost_latched ||
+           (dsp->fault_state.drop_pulse_active & (UINT32_C(1) << mod_id));
+}
+
 static void update_mod_post_off(DspSubsystem *dsp, uint32_t mod_id, double t_now)
 {
     DspModulator *m = &dsp->mods[mod_id];
-    int post_off = (!m->active_enable || m->cbc_post_latched || m->ost_latched) ? 1 : 0;
+    int post_off = mod_post_off(dsp, mod_id);
     int prev_a_h = m->leg_a.out_h;
     double next_a = -1.0;
     if (dsp_db_set_post_off(&m->leg_a, t_now, dsp->count_s, post_off, &next_a)) {
@@ -140,6 +162,44 @@ static void update_mod_post_off(DspSubsystem *dsp, uint32_t mod_id, double t_now
         }
         schedule_db_timer(dsp, mod_id, 1, next_b);
     }
+}
+
+static void start_drop_pulse(DspSubsystem *dsp, uint32_t mod_id)
+{
+    dsp->fault_state.drop_pulse_active |= UINT32_C(1) << mod_id;
+    dsp_event_trace_custom(dsp, DSP_TRACE_CUSTOM, mod_id, 1.0,
+                            dsp->fault_config.drop_pulse[mod_id].t_stop_s, "fault_drop_pulse");
+}
+
+static int schedule_drop_pulses(DspSubsystem *dsp, double t0, int resuming)
+{
+    for (uint32_t m = 0; m < DSP_MAX_MODULATORS; ++m) {
+        if (!dsp->mods[m].configured) {
+            continue;
+        }
+        if (dsp->fault_config.drop_pulse_mask & (UINT32_C(1) << m)) {
+            const DspFaultWindow *window = &dsp->fault_config.drop_pulse[m];
+            if (t0 < window->t_stop_s) {
+                if (window->t_start_s <= t0) {
+                    start_drop_pulse(dsp, m);
+                } else if (!sim_ys_eq_push_time(dsp->eq, window->t_start_s, SIM_PRIO_PLANT_SWITCH,
+                                               encode_kind(EV_CLS_DROP_PULSE_START, m),
+                                               (int32_t)m, NULL)) {
+                    return 0;
+                }
+                if (!sim_ys_eq_push_time(dsp->eq, window->t_stop_s, SIM_PRIO_PLANT_SWITCH,
+                                         encode_kind(EV_CLS_DROP_PULSE_STOP, m),
+                                         (int32_t)m, NULL)) {
+                    return 0;
+                }
+            }
+        }
+        /* Copied deadband state may reflect a blank configured on the source DSP. */
+        if (resuming && dsp->mods[m].leg_a.post_db_off != mod_post_off(dsp, m)) {
+            update_mod_post_off(dsp, m, t0);
+        }
+    }
+    return 1;
 }
 
 static void cancel_intracycle_events(SimEventQueue *q, uint32_t mod_id)
@@ -161,7 +221,48 @@ static void trigger_adc_socs(DspSubsystem *dsp, DspAdcTrigType trig_type,
                              uint32_t trig_id, double t_now);
 
 static void apply_xbar_action(DspSubsystem *dsp, uint32_t mod_id,
-                              DspXbarAction act, double t_now);
+                              DspXbarAction act, double t_now, const char *origin);
+
+static void trace_pcmd_load(DspSubsystem *dsp, uint32_t mod_id, double t_now)
+{
+    DspPcmdTraceState *cmd = &dsp->trace_pcmd[mod_id];
+    if (!cmd->pending) {
+        return;
+    }
+    cmd->pending = 0;
+    DspEventTrace *trace = &dsp->event_trace;
+    const DspModulator *mod = &dsp->mods[mod_id];
+    double lo = 0.0;
+    double hi = 1.0;
+    const char *tag = "pfm_pcmd";
+    if (cmd->kind == DSP_WRITE_PWM_PCMD) {
+        lo = mod->min_duty;
+        hi = mod->max_duty;
+        tag = "duty";
+    } else if (cmd->kind == DSP_WRITE_PS_PCMD) {
+        lo = (mod->phase_mode == DSP_PHASE_BIDIR) ? -1.0 : 0.0;
+        tag = "phase_pcmd";
+    }
+
+    trace->stats.duty_updates++;
+    if (cmd->request >= hi) {
+        trace->stats.duty_high_clamps++;
+        if (cmd->clamp != TRACE_HIGH) {
+            dsp_event_trace_record(trace, t_now, DSP_TRACE_PWM_CLAMP_HIGH,
+                                   mod_id, cmd->request, hi, tag);
+        }
+        cmd->clamp = TRACE_HIGH;
+    } else if (cmd->request <= lo) {
+        trace->stats.duty_low_clamps++;
+        if (cmd->clamp != TRACE_LOW) {
+            dsp_event_trace_record(trace, t_now, DSP_TRACE_PWM_CLAMP_LOW,
+                                   mod_id, cmd->request, lo, tag);
+        }
+        cmd->clamp = TRACE_LOW;
+    } else if (cmd->request > lo && cmd->request < hi) {
+        cmd->clamp = TRACE_IN_RANGE;
+    }
+}
 
 static void start_mod_cycle(DspSubsystem *dsp, uint32_t mod_id, double t_now,
                             int forced_end, int is_first_cycle, int use_tick_grid)
@@ -176,6 +277,9 @@ static void start_mod_cycle(DspSubsystem *dsp, uint32_t mod_id, double t_now,
 
     DspCyclePlan plan;
     dsp_mod_begin_cycle(m, t_now, dsp->clk_hz, forced_end, is_first_cycle, &plan);
+    if (is_first_cycle || m->load_mode == DSP_LOAD_ZERO) {
+        trace_pcmd_load(dsp, mod_id, t_now);
+    }
 
     for (uint32_t d = 0; d < DSP_MAX_DACS; ++d) {
         DspDacState *dac = &dsp->dacs[d];
@@ -256,14 +360,24 @@ static void start_mod_cycle(DspSubsystem *dsp, uint32_t mod_id, double t_now,
         if (rule->mod_id == mod_id && rule->polarity == DSP_XBAR_LEVEL_HIGH &&
             rule->comp_id < DSP_MAX_COMPS && dsp->comps[rule->comp_id].configured &&
             dsp->comps[rule->comp_id].out_state) {
-            apply_xbar_action(dsp, mod_id, rule->action, t_now);
+            apply_xbar_action(dsp, mod_id, rule->action, t_now, "xbar");
         }
     }
     evaluate_comps_at(dsp, t_now);
 }
 
+static void trace_cbc_latch(DspSubsystem *dsp, uint32_t mod_id, double t_now,
+                            uint32_t flag, const char *tag)
+{
+    if ((dsp->mods[mod_id].tz_flags & flag) == 0u) {
+        dsp->event_trace.stats.cbc_trips++;
+        dsp_event_trace_record(&dsp->event_trace, t_now, DSP_TRACE_TZ_CBC,
+                               mod_id, (double)flag, 0.0, tag);
+    }
+}
+
 static void apply_xbar_action(DspSubsystem *dsp, uint32_t mod_id,
-                              DspXbarAction act, double t_now)
+                              DspXbarAction act, double t_now, const char *origin)
 {
     if (mod_id >= DSP_MAX_MODULATORS || !dsp->mods[mod_id].configured) {
         return;
@@ -271,6 +385,7 @@ static void apply_xbar_action(DspSubsystem *dsp, uint32_t mod_id,
     DspModulator *m = &dsp->mods[mod_id];
     switch (act) {
     case DSP_ACT_PRE_DB_CBC_RESET:
+        trace_cbc_latch(dsp, mod_id, t_now, DSP_TZ_CBC_PRE, "pre_db_reset");
         m->cbc_pre_latched = 1;
         m->tz_flags |= DSP_TZ_CBC_PRE;
         if (dsp->eq != NULL) {
@@ -285,6 +400,7 @@ static void apply_xbar_action(DspSubsystem *dsp, uint32_t mod_id,
         }
         break;
     case DSP_ACT_PRE_DB_CBC_SET:
+        trace_cbc_latch(dsp, mod_id, t_now, DSP_TZ_CBC_PRE, "pre_db_set");
         m->cbc_pre_latched = 1;
         m->tz_flags |= DSP_TZ_CBC_PRE;
         if (dsp->eq != NULL) {
@@ -301,6 +417,7 @@ static void apply_xbar_action(DspSubsystem *dsp, uint32_t mod_id,
         }
         break;
     case DSP_ACT_POST_DB_CBC_OFF:
+        trace_cbc_latch(dsp, mod_id, t_now, DSP_TZ_CBC_POST, "post_db_off");
         m->cbc_post_latched = 1;
         m->tz_flags |= DSP_TZ_CBC_POST;
         update_mod_post_off(dsp, mod_id, t_now);
@@ -309,6 +426,9 @@ static void apply_xbar_action(DspSubsystem *dsp, uint32_t mod_id,
         if (!m->ost_latched) {
             m->ost_latched = 1;
             m->tz_flags |= DSP_TZ_OST;
+            dsp->event_trace.stats.ost_trips++;
+            dsp_event_trace_record(&dsp->event_trace, t_now, DSP_TRACE_TZ_OST,
+                                   mod_id, DSP_TZ_OST, 0.0, origin);
             update_mod_post_off(dsp, mod_id, t_now);
             if (dsp->tz_ints[mod_id].bound && dsp->tz_ints[mod_id].cb != NULL) {
                 int prev_in_isr = dsp->in_isr;
@@ -333,6 +453,9 @@ static void apply_xbar_action(DspSubsystem *dsp, uint32_t mod_id,
 static void dispatch_comp_edge(DspSubsystem *dsp, uint32_t cmp_id,
                                int prev_out, int new_out, double t_now)
 {
+    if (!prev_out && new_out) {
+        trace_comp_rise(dsp, cmp_id, t_now, "output_rise");
+    }
     for (size_t r = 0; r < dsp->num_xbar_rules; ++r) {
         const DspXbarRule *rule = &dsp->xbar_rules[r];
         if (rule->comp_id != cmp_id) {
@@ -347,7 +470,7 @@ static void dispatch_comp_edge(DspSubsystem *dsp, uint32_t cmp_id,
             match = 1;
         }
         if (match) {
-            apply_xbar_action(dsp, rule->mod_id, rule->action, t_now);
+            apply_xbar_action(dsp, rule->mod_id, rule->action, t_now, "xbar");
         }
     }
 }
@@ -393,42 +516,40 @@ static int alloc_commit_slot(DspSubsystem *dsp, int owner_type, uint32_t owner_i
     return -1;
 }
 
+static void apply_pcmd_write(DspSubsystem *dsp, const DspPendingWrite *w, double t_now)
+{
+    if (w->id >= DSP_MAX_MODULATORS || !dsp->mods[w->id].configured) {
+        return;
+    }
+    DspModulator *m = &dsp->mods[w->id];
+    double lo = (w->kind == DSP_WRITE_PS_PCMD && m->phase_mode == DSP_PHASE_BIDIR)
+        ? -1.0 : 0.0;
+    m->shadow_pcmd = clamp_d(w->d0, lo, 1.0);
+    if (w->kind == DSP_WRITE_PWM_PCMD) {
+        m->shadow_duty_a = clamp_d(m->shadow_pcmd, m->min_duty, m->max_duty);
+    }
+    DspPcmdTraceState *cmd = &dsp->trace_pcmd[w->id];
+    cmd->request = w->d0;
+    cmd->kind = w->kind;
+    cmd->pending = 1;
+    if (m->load_mode == DSP_LOAD_IMMEDIATE) {
+        dsp_mod_commit_shadow(m, dsp->clk_hz);
+        trace_pcmd_load(dsp, w->id, t_now);
+    }
+}
+
 static void apply_write_now(DspSubsystem *dsp, const DspPendingWrite *w, double t_now)
 {
     switch (w->kind) {
     case DSP_WRITE_PWM_PCMD:
-        if (w->id < DSP_MAX_MODULATORS && dsp->mods[w->id].configured) {
-            DspModulator *m = &dsp->mods[w->id];
-            m->shadow_pcmd = clamp_d(w->d0, 0.0, 1.0);
-            m->shadow_duty_a = clamp_d(m->shadow_pcmd, m->min_duty, m->max_duty);
-            if (m->load_mode == DSP_LOAD_IMMEDIATE) {
-                dsp_mod_commit_shadow(m, dsp->clk_hz);
-            }
-        }
-        break;
     case DSP_WRITE_PFM_PCMD:
-        if (w->id < DSP_MAX_MODULATORS && dsp->mods[w->id].configured) {
-            DspModulator *m = &dsp->mods[w->id];
-            m->shadow_pcmd = clamp_d(w->d0, 0.0, 1.0);
-            if (m->load_mode == DSP_LOAD_IMMEDIATE) {
-                dsp_mod_commit_shadow(m, dsp->clk_hz);
-            }
-        }
+    case DSP_WRITE_PS_PCMD:
+        apply_pcmd_write(dsp, w, t_now);
         break;
     case DSP_WRITE_PFM_DUTY:
         if (w->id < DSP_MAX_MODULATORS && dsp->mods[w->id].configured) {
             DspModulator *m = &dsp->mods[w->id];
             m->shadow_duty_a = clamp_d(w->d0, m->min_duty, m->max_duty);
-            if (m->load_mode == DSP_LOAD_IMMEDIATE) {
-                dsp_mod_commit_shadow(m, dsp->clk_hz);
-            }
-        }
-        break;
-    case DSP_WRITE_PS_PCMD:
-        if (w->id < DSP_MAX_MODULATORS && dsp->mods[w->id].configured) {
-            DspModulator *m = &dsp->mods[w->id];
-            double lo = (m->phase_mode == DSP_PHASE_BIDIR) ? -1.0 : 0.0;
-            m->shadow_pcmd = clamp_d(w->d0, lo, 1.0);
             if (m->load_mode == DSP_LOAD_IMMEDIATE) {
                 dsp_mod_commit_shadow(m, dsp->clk_hz);
             }
@@ -501,13 +622,17 @@ static void apply_write_now(DspSubsystem *dsp, const DspPendingWrite *w, double 
     case DSP_WRITE_TZ_CLEAR_OST:
         if (w->id < DSP_MAX_MODULATORS && dsp->mods[w->id].configured) {
             DspModulator *m = &dsp->mods[w->id];
+            if (m->ost_latched) {
+                dsp_event_trace_record(&dsp->event_trace, t_now, DSP_TRACE_TZ_CLEAR_OST,
+                                       w->id, 0.0, DSP_TZ_OST, "software");
+            }
             m->ost_latched = 0;
             m->tz_flags &= ~DSP_TZ_OST;
             update_mod_post_off(dsp, w->id, t_now);
         }
         break;
     case DSP_WRITE_TZ_FORCE_OST:
-        apply_xbar_action(dsp, w->id, DSP_ACT_POST_DB_OST_OFF, t_now);
+        apply_xbar_action(dsp, w->id, DSP_ACT_POST_DB_OST_OFF, t_now, "software");
         break;
     default:
         break;
@@ -529,7 +654,38 @@ static void submit_write(DspSubsystem *dsp, const DspPendingWrite *w)
     apply_write_now(dsp, w, dsp->now_s);
 }
 
-static void invoke_isr_with_delay(DspSubsystem *dsp, int owner_type, uint32_t owner_id,
+static void record_isr_overrun(DspSubsystem *dsp, DspFaultIsrSource source, uint32_t owner_id,
+                                uint64_t *overrun_ptr, double t_now)
+{
+    (*overrun_ptr)++;
+    dsp->event_trace.stats.isr_overruns++;
+    dsp_event_trace_record(&dsp->event_trace, t_now, DSP_TRACE_ISR_OVERRUN,
+                           owner_id, (double)*overrun_ptr, 0.0,
+                           source == DSP_FAULT_ADC_INT ? "adc_int" : "timer");
+}
+
+static void release_commit_slot(DspSubsystem *dsp, int slot_idx, int *active_slot_ptr)
+{
+    DspCommitSlot *slot = &dsp->commit_pool[slot_idx];
+    slot->used = 0;
+    if (*active_slot_ptr != slot_idx) {
+        return;
+    }
+    *active_slot_ptr = -1;
+    if (dsp->fault_config.isr_mask != 0u) {
+        /* Jitter can let a newer invocation commit before an older one. */
+        for (int i = 0; i < DSP_MAX_PENDING_COMMITS; ++i) {
+            const DspCommitSlot *pending = &dsp->commit_pool[i];
+            if (pending->used && pending->owner_type == slot->owner_type &&
+                pending->owner_id == slot->owner_id) {
+                *active_slot_ptr = i;
+                break;
+            }
+        }
+    }
+}
+
+static void invoke_isr_with_delay(DspSubsystem *dsp, DspFaultIsrSource source, uint32_t owner_id,
                                   double exec_delay_s, DspIsrCallback cb, void *ctx,
                                   int *active_slot_ptr, uint64_t *overrun_ptr,
                                   uint64_t *isr_count_ptr, double t_now)
@@ -538,14 +694,27 @@ static void invoke_isr_with_delay(DspSubsystem *dsp, int owner_type, uint32_t ow
         return;
     }
     (*isr_count_ptr)++;
+    int jitter_enabled = dsp->fault_config.isr_mask != 0u;
+    if (jitter_enabled) {
+        double extra_delay = dsp_fault_isr_extra_delay(dsp, source, owner_id, t_now);
+        if (extra_delay > 0.0) {
+            exec_delay_s += extra_delay;
+        }
+        if (exec_delay_s <= 0.0 && *active_slot_ptr >= 0 && dsp->eq != NULL) {
+            record_isr_overrun(dsp, source, owner_id, overrun_ptr, t_now);
+        }
+    }
     int slot_idx = -1;
     if (exec_delay_s > 0.0 && dsp->eq != NULL) {
         if (*active_slot_ptr >= 0) {
-            (*overrun_ptr)++;
+            record_isr_overrun(dsp, source, owner_id, overrun_ptr, t_now);
         }
-        slot_idx = alloc_commit_slot(dsp, owner_type, owner_id);
+        slot_idx = alloc_commit_slot(dsp, source, owner_id);
         if (slot_idx >= 0) {
             *active_slot_ptr = slot_idx;
+        } else if (jitter_enabled) {
+            dsp->fault_state.isr_schedule_failed = 1;
+            return;
         }
     }
 
@@ -565,26 +734,75 @@ static void invoke_isr_with_delay(DspSubsystem *dsp, int owner_type, uint32_t ow
 
     if (slot_idx >= 0) {
         if (dsp->commit_pool[slot_idx].count > 0u) {
-            sim_ys_eq_push_time(dsp->eq, t_now + exec_delay_s, SIM_PRIO_CTRL_ISR,
-                             encode_kind(EV_CLS_ISR_COMMIT, (uint32_t)slot_idx),
-                             slot_idx, NULL);
-        } else {
-            dsp->commit_pool[slot_idx].used = 0;
-            if (*active_slot_ptr == slot_idx) {
-                *active_slot_ptr = -1;
+            int scheduled = sim_ys_eq_push_time(dsp->eq, t_now + exec_delay_s, SIM_PRIO_CTRL_ISR,
+                                               encode_kind(EV_CLS_ISR_COMMIT, (uint32_t)slot_idx),
+                                               slot_idx, NULL);
+            if (!scheduled && jitter_enabled) {
+                dsp->fault_state.isr_schedule_failed = 1;
+                release_commit_slot(dsp, slot_idx, active_slot_ptr);
             }
+        } else {
+            release_commit_slot(dsp, slot_idx, active_slot_ptr);
         }
+    }
+}
+
+static void trace_adc_sample(DspSubsystem *dsp, uint32_t soc_id, double t_now)
+{
+    const DspAdcSocState *soc = &dsp->adc_socs[soc_id];
+    const DspAdcSocConfig *cfg = &soc->cfg;
+    DspEventTrace *trace = &dsp->event_trace;
+    uint32_t max_code = (UINT32_C(1) << (unsigned)cfg->adc_bits) - 1u;
+    trace->stats.adc_samples++;
+    if (soc->raw_code != 0u && soc->raw_code != max_code) {
+        dsp->trace_adc_clip[soc_id] = TRACE_IN_RANGE;
+        return;
+    }
+
+    double pu = cfg->input_is_phys ? soc->held_v / cfg->phys_span + cfg->zero_pu
+                                  : soc->held_v / cfg->v_ref_v;
+    if (soc->raw_code == max_code && pu > 1.0) {
+        trace->stats.adc_clip_high++;
+        if (dsp->trace_adc_clip[soc_id] != TRACE_HIGH) {
+            double limit = cfg->input_is_phys ? (1.0 - cfg->zero_pu) * cfg->phys_span
+                                             : cfg->v_ref_v;
+            dsp_event_trace_record(trace, t_now, DSP_TRACE_ADC_CLIP_HIGH,
+                                   soc_id, soc->held_v, limit, NULL);
+        }
+        dsp->trace_adc_clip[soc_id] = TRACE_HIGH;
+    } else if (soc->raw_code == 0u && pu < 0.0) {
+        trace->stats.adc_clip_low++;
+        if (dsp->trace_adc_clip[soc_id] != TRACE_LOW) {
+            double limit = cfg->input_is_phys ? -cfg->zero_pu * cfg->phys_span : 0.0;
+            dsp_event_trace_record(trace, t_now, DSP_TRACE_ADC_CLIP_LOW,
+                                   soc_id, soc->held_v, limit, NULL);
+        }
+        dsp->trace_adc_clip[soc_id] = TRACE_LOW;
+    } else {
+        dsp->trace_adc_clip[soc_id] = TRACE_IN_RANGE;
     }
 }
 
 static void complete_adc_soc(DspSubsystem *dsp, uint32_t soc_id, double t_now)
 {
     DspAdcSocState *soc = &dsp->adc_socs[soc_id];
-    dsp_adc_quantize_soc(soc, soc->held_v);
+    uint64_t prev_seq = soc->seq;
+    int stuck = 0;
+    if (dsp->fault_config.adc_mask & (UINT32_C(1) << soc_id)) {
+        stuck = dsp_fault_adc_convert(dsp, soc_id, t_now);
+    } else {
+        dsp_adc_quantize_soc(soc, soc->held_v);
+    }
+    if (stuck) {
+        dsp->event_trace.stats.adc_samples++;
+        dsp->trace_adc_clip[soc_id] = TRACE_IN_RANGE;
+    } else if (soc->seq != prev_seq) {
+        trace_adc_sample(dsp, soc_id, t_now);
+    }
     for (uint32_t i = 0; i < DSP_MAX_ADC_INTS; ++i) {
         DspAdcIntState *ai = &dsp->adc_ints[i];
         if (ai->bound && ai->eoc_soc == soc_id && ai->cb != NULL) {
-            invoke_isr_with_delay(dsp, 0, i, ai->exec_delay_s, ai->cb, ai->ctx,
+            invoke_isr_with_delay(dsp, DSP_FAULT_ADC_INT, i, ai->exec_delay_s, ai->cb, ai->ctx,
                                   &ai->active_commit_slot, &ai->overrun_count,
                                   &ai->isr_count, t_now);
         }
@@ -639,7 +857,11 @@ int dsp_pwm_config(DspSubsystem *dsp, uint32_t ch, const DspPwmConfig *cfg)
     if (dsp == NULL || ch >= DSP_MAX_MODULATORS) {
         return 0;
     }
-    return dsp_mod_init_pwm(&dsp->mods[ch], cfg);
+    int ok = dsp_mod_init_pwm(&dsp->mods[ch], cfg);
+    if (ok) {
+        memset(&dsp->trace_pcmd[ch], 0, sizeof(dsp->trace_pcmd[ch]));
+    }
+    return ok;
 }
 
 int dsp_pfm_config(DspSubsystem *dsp, uint32_t ch, const DspPfmConfig *cfg)
@@ -647,7 +869,11 @@ int dsp_pfm_config(DspSubsystem *dsp, uint32_t ch, const DspPfmConfig *cfg)
     if (dsp == NULL || ch >= DSP_MAX_MODULATORS) {
         return 0;
     }
-    return dsp_mod_init_pfm(&dsp->mods[ch], cfg);
+    int ok = dsp_mod_init_pfm(&dsp->mods[ch], cfg);
+    if (ok) {
+        memset(&dsp->trace_pcmd[ch], 0, sizeof(dsp->trace_pcmd[ch]));
+    }
+    return ok;
 }
 
 int dsp_ps_config(DspSubsystem *dsp, uint32_t ch, const DspPhaseShiftConfig *cfg)
@@ -655,7 +881,11 @@ int dsp_ps_config(DspSubsystem *dsp, uint32_t ch, const DspPhaseShiftConfig *cfg
     if (dsp == NULL || ch >= DSP_MAX_MODULATORS) {
         return 0;
     }
-    return dsp_mod_init_ps(&dsp->mods[ch], cfg);
+    int ok = dsp_mod_init_ps(&dsp->mods[ch], cfg);
+    if (ok) {
+        memset(&dsp->trace_pcmd[ch], 0, sizeof(dsp->trace_pcmd[ch]));
+    }
+    return ok;
 }
 
 int dsp_adc_config_soc(DspSubsystem *dsp, uint32_t soc_id, const DspAdcSocConfig *cfg)
@@ -663,7 +893,11 @@ int dsp_adc_config_soc(DspSubsystem *dsp, uint32_t soc_id, const DspAdcSocConfig
     if (dsp == NULL || soc_id >= DSP_MAX_ADC_SOC) {
         return 0;
     }
-    return dsp_adc_soc_init(&dsp->adc_socs[soc_id], cfg);
+    int ok = dsp_adc_soc_init(&dsp->adc_socs[soc_id], cfg);
+    if (ok) {
+        dsp->trace_adc_clip[soc_id] = TRACE_IN_RANGE;
+    }
+    return ok;
 }
 
 int dsp_adc_bind_int(DspSubsystem *dsp, uint32_t int_id, uint32_t eoc_soc,
@@ -965,6 +1199,36 @@ int dsp_comp_get_out(const DspSubsystem *dsp, uint32_t cmp_id)
     return dsp->comps[cmp_id].out_state;
 }
 
+const DspEventTrace *dsp_get_event_trace(const DspSubsystem *dsp)
+{
+    return (dsp != NULL) ? &dsp->event_trace : NULL;
+}
+
+void dsp_event_trace_reset(DspSubsystem *dsp)
+{
+    if (dsp != NULL) {
+        dsp_event_trace_init(&dsp->event_trace);
+        for (size_t i = 0u; i < DSP_MAX_MODULATORS; ++i) {
+            dsp->trace_pcmd[i].clamp = TRACE_IN_RANGE;
+        }
+        memset(dsp->trace_adc_clip, 0, sizeof(dsp->trace_adc_clip));
+    }
+}
+
+void dsp_event_trace_custom(DspSubsystem *dsp, DspTraceEventKind kind, uint32_t channel,
+                            double value, double limit, const char *tag)
+{
+    if (dsp != NULL) {
+        dsp->event_trace.stats.user_events++;
+        dsp_event_trace_record(&dsp->event_trace, dsp->now_s, kind, channel, value, limit, tag);
+    }
+}
+
+int dsp_attach_event_trace_wfs(const DspSubsystem *dsp, WfsWriter *w)
+{
+    return dsp_event_trace_attach_wfs(dsp_get_event_trace(dsp), w);
+}
+
 static int refresh_signals(DspRunCtx *rc, double t, const double *x)
 {
     if (rc->plant->eval_signals != NULL && rc->dsp->num_signals > 0u) {
@@ -1119,6 +1383,7 @@ static int on_discrete_event(SimSolver *solver, SimEventQueue *q,
             DspModulator *m = &dsp->mods[id];
             if (m->load_mode == DSP_LOAD_PRD) {
                 dsp_mod_commit_shadow(m, dsp->clk_hz);
+                trace_pcmd_load(dsp, id, t_now);
             }
             for (uint32_t d = 0; d < DSP_MAX_DACS; ++d) {
                 DspDacState *dac = &dsp->dacs[d];
@@ -1217,21 +1482,20 @@ static int on_discrete_event(SimSolver *solver, SimEventQueue *q,
             for (size_t k = 0; k < slot->count; ++k) {
                 apply_write_now(dsp, &slot->writes[k], t_now);
             }
-            if (slot->owner_type == 0 && slot->owner_id < DSP_MAX_ADC_INTS &&
-                dsp->adc_ints[slot->owner_id].active_commit_slot == (int)id) {
-                dsp->adc_ints[slot->owner_id].active_commit_slot = -1;
-            } else if (slot->owner_type == 1 && slot->owner_id < DSP_MAX_TIMERS &&
-                       dsp->timers[slot->owner_id].active_commit_slot == (int)id) {
-                dsp->timers[slot->owner_id].active_commit_slot = -1;
+            if (slot->owner_type == DSP_FAULT_ADC_INT && slot->owner_id < DSP_MAX_ADC_INTS) {
+                release_commit_slot(dsp, (int)id, &dsp->adc_ints[slot->owner_id].active_commit_slot);
+            } else if (slot->owner_type == DSP_FAULT_TIMER_ISR && slot->owner_id < DSP_MAX_TIMERS) {
+                release_commit_slot(dsp, (int)id, &dsp->timers[slot->owner_id].active_commit_slot);
+            } else {
+                slot->used = 0;
             }
-            slot->used = 0;
         }
         break;
     case EV_CLS_TIMER:
         if (id < DSP_MAX_TIMERS && dsp->timers[id].configured) {
             DspTimerState *tm = &dsp->timers[id];
             trigger_adc_socs(dsp, DSP_ADC_TRIG_TIMER, id, t_now);
-            invoke_isr_with_delay(dsp, 1, id, tm->exec_delay_s, tm->cb, tm->ctx,
+            invoke_isr_with_delay(dsp, DSP_FAULT_TIMER_ISR, id, tm->exec_delay_s, tm->cb, tm->ctx,
                                   &tm->active_commit_slot, &tm->overrun_count,
                                   &tm->isr_count, t_now);
             if (ev->period_ticks <= 0) {
@@ -1254,6 +1518,16 @@ static int on_discrete_event(SimSolver *solver, SimEventQueue *q,
         }
         break;
     case EV_CLS_COMP_LEB_END:
+        evaluate_comps_at(dsp, t_now);
+        break;
+    case EV_CLS_DROP_PULSE_START:
+    case EV_CLS_DROP_PULSE_STOP:
+        if (cls == EV_CLS_DROP_PULSE_START) {
+            start_drop_pulse(dsp, id);
+        } else {
+            dsp->fault_state.drop_pulse_active &= ~(UINT32_C(1) << id);
+        }
+        update_mod_post_off(dsp, id, t_now);
         evaluate_comps_at(dsp, t_now);
         break;
     case EV_CLS_LOG_SAMPLE:
@@ -1317,7 +1591,8 @@ static void save_checkpoint(const DspSubsystem *dsp, const SimSolver *solver,
     SimEvent ev;
     while (ckpt->pending_event_count < SIM_EVENT_QUEUE_CAP && sim_ys_eq_pop(eq, &ev)) {
         uint32_t cls = kind_class(ev.kind);
-        if (cls == EV_CLS_LOG_SAMPLE || cls == EV_CLS_LOG_EDGE) {
+        if (cls == EV_CLS_LOG_SAMPLE || cls == EV_CLS_LOG_EDGE ||
+            cls == EV_CLS_DROP_PULSE_START || cls == EV_CLS_DROP_PULSE_STOP) {
             continue;
         }
         ev.user_ctx = NULL;
@@ -1358,6 +1633,9 @@ static int run_internal(DspSubsystem *dsp, const DspWarmCheckpoint *ckpt_in,
         memcpy(dsp->comps, ckpt_in->comps, sizeof(dsp->comps));
         memcpy(dsp->sig_bus, ckpt_in->sig_bus, sizeof(dsp->sig_bus));
         memcpy(dsp->commit_pool, ckpt_in->commit_pool, sizeof(dsp->commit_pool));
+        /* Trace latches and unloaded command diagnostics are outside the checkpoint. */
+        memset(dsp->trace_pcmd, 0, sizeof(dsp->trace_pcmd));
+        memset(dsp->trace_adc_clip, 0, sizeof(dsp->trace_adc_clip));
         for (uint32_t i = 0; i < DSP_MAX_ADC_INTS; ++i) {
             dsp->adc_ints[i].active_commit_slot = ckpt_in->adc_int_active_slot[i];
         }
@@ -1373,6 +1651,7 @@ static int run_internal(DspSubsystem *dsp, const DspWarmCheckpoint *ckpt_in,
         dsp->num_signals = plant->num_signals;
         dsp->now_s = t0;
     }
+    memset(&dsp->fault_state, 0, sizeof(dsp->fault_state));
 
     size_t comp_guards = 0;
     for (uint32_t c = 0; c < DSP_MAX_COMPS; ++c) {
@@ -1438,7 +1717,15 @@ static int run_internal(DspSubsystem *dsp, const DspWarmCheckpoint *ckpt_in,
                 sim_ys_eq_push_time(eq, ev->time_s, ev->priority, ev->kind, ev->arg, NULL);
             }
         }
-    } else {
+    }
+    if ((dsp->fault_config.drop_pulse_mask != 0u || ckpt_in != NULL) &&
+        !schedule_drop_pulses(dsp, t0, ckpt_in != NULL)) {
+        dsp->eq = NULL;
+        sim_ys_eq_destroy(eq);
+        sim_ys_solver_destroy(solver);
+        return 0;
+    }
+    if (ckpt_in == NULL) {
         for (uint32_t m = 0; m < DSP_MAX_MODULATORS; ++m) {
             if (dsp->mods[m].configured) {
                 dsp->mods[m].total_counts = (uint64_t)llround(t0 * dsp->clk_hz);
@@ -1472,7 +1759,8 @@ static int run_internal(DspSubsystem *dsp, const DspWarmCheckpoint *ckpt_in,
     hooks.on_discrete_event = on_discrete_event;
     hooks.on_state_event = on_state_event;
 
-    int ok = sim_ys_hybrid_run(solver, eq, t_stop, &hooks, &rc);
+    int ok = sim_ys_hybrid_run(solver, eq, t_stop, &hooks, &rc) &&
+             !dsp->fault_state.isr_schedule_failed;
     if (ok && log_hooks != NULL && log_hooks->on_sample != NULL) {
         double t_end = sim_ys_solver_time(solver);
         const double *x_end = sim_ys_solver_state(solver);

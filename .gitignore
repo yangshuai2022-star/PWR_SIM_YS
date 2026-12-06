@@ -19,3 +19,4 @@ __pycache__/
 dist/
 
 user_config/projects/.workbench/
+runs/

@@ -1,0 +1,660 @@
+"""MCP entry points over the SIM_YS validators, runners and analysis tools."""
+
+from __future__ import annotations
+
+from base64 import b64decode, b64encode
+from contextlib import contextmanager
+from hashlib import sha256
+from html import escape
+import json
+import math
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+from uuid import uuid4
+
+import numpy as np
+
+from tools import analyze_wfs, compare_bench, run_matrix
+from tools.diagnose_run import FRA_METRICS, _trace, compact_json
+from tools.validate_sim_spec import (
+    _object_with_unique_keys, _override_leaves, _path_parts,
+    _touches_locked, validate_sim_spec_file,
+)
+from tools.validate_user_config import validate_project_config
+
+
+ROOT = run_matrix.ROOT
+CONFIG = "01_sim_config.json"
+CONTROLLER = "02_user_controller.h"
+SPEC = "sim_spec.json"
+PASS = "PASS"
+VERDICTS = ("FAIL_SOLVER", "FAIL_SAFETY", "FAIL_SPEC", PASS)
+SIGN_OFF_BOUNDARY = "Software/Model PASS != Hardware/Bench Sign-Off"
+
+
+def _path(value, base=None):
+    path = Path(value).expanduser()
+    return ((base / path) if base is not None else path).resolve()
+
+
+def _read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_object_with_unique_keys)
+
+
+def _write_atomic(path, data, mode=None):
+    with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        temp = Path(stream.name)
+        try:
+            stream.write(data)
+            stream.close()
+            if mode is not None:
+                temp.chmod(mode)
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def _checked_spec(path):
+    errors, _ = validate_sim_spec_file(path)
+    if errors:
+        raise ValueError("\n".join(errors))
+    return _read_json(path)
+
+
+def _bind_project(project, spec):
+    runner = spec["runner"]
+    if runner["kind"] != "user_config":
+        return
+    # The repository runner may supply the build recipe for a project outside the
+    # checkout. Always build the actual project's plant and controller.
+    runner["config_path"] = str(project / CONFIG)
+    entry = ROOT / runner["entrypoint"]
+    local_entry = project / entry.name
+    if local_entry.is_file() and (project.is_relative_to(ROOT) or not entry.is_file()):
+        runner["entrypoint"] = str(local_entry)
+    if not (project / "03_user_plant.c").is_file():
+        raise FileNotFoundError(f"Missing project plant: {project / '03_user_plant.c'}")
+
+
+def _output_dir(project, out_dir, run_id):
+    output = _path(out_dir) if out_dir is not None else project / "runs" / run_id
+    for shared in ("build", "build_cmake"):
+        if output.is_relative_to((ROOT / shared).resolve()):
+            raise ValueError(f"Choose an independent run directory outside {ROOT / shared}")
+    return output
+
+
+def _run_matrix(spec, output, ledger, run_id, *, scenarios=None, workers=None):
+    if (output / "matrix_summary.json").exists():
+        raise ValueError(f"Matrix result already exists in {output}. Choose a separate out_dir.")
+    with TemporaryDirectory(prefix="sim-ys-mcp-spec-") as temp:
+        effective_spec = Path(temp) / SPEC
+        effective_spec.write_text(compact_json(spec), encoding="utf-8")
+        return run_matrix.run_matrix(effective_spec, scenarios=scenarios, workers=workers,
+                                     out_dir=output, ledger=ledger, run_id=run_id)
+
+
+def sim_validate(project_dir, spec_path=None):
+    """Validate the simulation specification and, where applicable, the user project."""
+    project = _path(project_dir)
+    path = _path(spec_path or SPEC, project)
+    spec_errors, spec_warnings = validate_sim_spec_file(path)
+    runner_kind = None if spec_errors else _read_json(path)["runner"]["kind"]
+    checks = {"sim_spec": {"errors": spec_errors, "warnings": spec_warnings}}
+    if runner_kind == "user_config" or (project / CONFIG).is_file():
+        errors, warnings = validate_project_config(project / CONFIG)
+        if not (project / CONTROLLER).is_file():
+            errors.append(f"Missing controller header: {project / CONTROLLER}")
+        checks["user_config"] = {"errors": errors, "warnings": warnings}
+    return {"status": "INVALID" if any(c["errors"] for c in checks.values()) else PASS,
+            "project_dir": str(project), "spec_path": str(path), "checks": checks}
+
+
+def _override_assignments(spec, overrides):
+    locked = {name: _path_parts(name) for name in spec["locked_hardware"]}
+    tunables = {_path_parts(t["path"]): t for t in spec["tunable_surface"] if t["kind"] == "config_param"}
+    assignments = {}
+    for path, value in _override_leaves(overrides):
+        name = ".".join(path)
+        for key, locked_path in locked.items():
+            if _touches_locked(path, locked_path):
+                return {}, {"status": "REJECTED_LOCKED_HARDWARE", "path": name, "locked_path": key,
+                            "message": f"{name} overlaps locked_hardware key {key}"}
+        if name in assignments:
+            raise ValueError(f"Duplicate override path {name!r}")
+        tunable = tunables.get(path)
+        if tunable is None:
+            return {}, {"status": "REJECTED_TUNABLE_SURFACE", "path": name,
+                        "message": "Override must name a config_param in tunable_surface"}
+        lo, hi = tunable.get("min"), tunable.get("max")
+        if lo is not None or hi is not None:
+            if (type(value) not in (float, int) or (type(value) is float and not math.isfinite(value))
+                    or (lo is not None and value < lo) or (hi is not None and value > hi)):
+                return {}, {"status": "REJECTED_TUNABLE_BOUNDS", "path": name, "min": lo, "max": hi,
+                            "message": "Override must be a finite number within tunable_surface bounds"}
+        assignments[name] = value
+    return assignments, None
+
+
+def sim_run(project_dir, scenario_id, overrides=None, spec_path=None, out_dir=None):
+    """Run one scenario with validated, run-local config overrides."""
+    project = _path(project_dir)
+    spec = _checked_spec(_path(spec_path or SPEC, project))
+    if overrides is not None and not isinstance(overrides, dict):
+        raise ValueError("overrides must be an object")
+    assignments, rejection = _override_assignments(spec, {} if overrides is None else overrides)
+    if rejection is not None:
+        return rejection
+
+    scenario = next((case for case in spec["scenarios"] if case["id"] == scenario_id), None)
+    if scenario is None:
+        raise ValueError(f"Unknown scenario {scenario_id!r}")
+    if assignments:
+        baseline = {".".join(path): value for path, value in _override_leaves(scenario["overrides"])}
+        scenario["overrides"] = baseline | assignments
+    _bind_project(project, spec)
+    run_id = uuid4().hex
+    output = _output_dir(project, out_dir, run_id)
+    summary = _run_matrix(spec, output, output / "ledger.jsonl", run_id, scenarios=[scenario_id], workers=1)
+    return _read_json(Path(summary["scenarios"][0]["diagnosis_path"]))
+
+
+class BudgetGuard:
+    """Track completed matrix attempts and retain the best tested file snapshot."""
+
+    def __init__(self, project_dir, ledger_path, session_id, max_iterations=8, *,
+                 spec_path=None, rollback_on_fail=True):
+        if type(max_iterations) is not int or max_iterations < 1:
+            raise ValueError("max_iterations must be a positive integer")
+        self.project = _path(project_dir)
+        ledger = _path(ledger_path)
+        directory = ledger.with_name(ledger.name + ".sessions")
+        project_key = sha256(str(self.project).encode()).hexdigest()
+        session_key = sha256(compact_json([str(spec_path), session_id]).encode()).hexdigest()
+        self.directory = directory / project_key
+        self.state_path = self.directory / f"{session_key}.json"
+        self.session_id = session_id
+        self.max_iterations = max_iterations
+        self.rollback_on_fail = rollback_on_fail
+
+    @contextmanager
+    def locked(self):
+        self.directory.mkdir(parents=True, exist_ok=True)
+        with (self.directory / "project.lock").open("a+b") as stream, run_matrix._ledger_lock(stream):
+            yield _read_json(self.state_path) if self.state_path.exists() else {"iterations": 0}
+
+    def capture(self):
+        names = {CONFIG, CONTROLLER} | {path.name for path in self.project.glob("ctrl_*.json")}
+        files = {}
+        for name in sorted(names):
+            path = self.project / name
+            if path.is_symlink():
+                raise ValueError(f"Budget snapshots require regular project files: {path}")
+            if path.is_file():
+                files[name] = {"data": b64encode(path.read_bytes()).decode("ascii"),
+                               "mode": stat.S_IMODE(path.stat().st_mode)}
+            elif path.exists():
+                raise ValueError(f"Budget snapshots require regular project files: {path}")
+        return files
+
+    def _apply_snapshot(self, desired, current):
+        for name, entry in desired.items():
+            if entry != current.get(name):
+                _write_atomic(self.project / name, b64decode(entry["data"]), entry["mode"])
+        for name in current.keys() - desired.keys():
+            (self.project / name).unlink(missing_ok=True)
+
+    def _save(self, state):
+        _write_atomic(self.state_path, compact_json(state).encode("utf-8"))
+
+    def _rollback(self, state):
+        current = self.capture()
+        desired = state["best_files"]
+        if current != desired:
+            if current != state["last_files"]:
+                raise RuntimeError("Project files changed after the final attempt. Rollback needs review.")
+            try:
+                self._apply_snapshot(desired, current)
+            except OSError:
+                self._apply_snapshot(current, self.capture())
+                raise
+        state["rolled_back"] = True
+        state.pop("last_files")
+        self._save(state)
+
+    def report(self, state):
+        rolled_back = state.get("rolled_back", False)
+        last_failures = state.get("last_failures", [])
+        return {"session_id": self.session_id, "iterations": state["iterations"],
+                "max_iterations": self.max_iterations, "best_run": state.get("best_run"),
+                "exhausted": state["iterations"] >= self.max_iterations,
+                "rolled_back": rolled_back, "last_failures": last_failures,
+                "remaining_failures": state["best_failures"] if rolled_back else last_failures}
+
+    def exhausted(self, state):
+        if state["iterations"] < self.max_iterations:
+            return False
+        if "last_files" in state and self.rollback_on_fail:
+            self._rollback(state)
+        return True
+
+    def record(self, state, summary, files):
+        margin = summary["worst_hard_margin"]
+        score = [VERDICTS.index(summary["verdict"]), summary["passed_count"], margin is not None, margin]
+        failures = [item for item in summary["scenarios"] if item["verdict"] != PASS]
+        if state["iterations"] == 0 or score > state["best_score"]:
+            state.update(best_run=summary["run_id"], best_score=score, best_files=files,
+                         best_failures=failures)
+        state["iterations"] += 1
+        state["last_failures"] = failures
+        state.pop("rolled_back", None)
+        state.pop("last_files", None)
+        if state["iterations"] >= self.max_iterations and failures and self.rollback_on_fail:
+            state["last_files"] = files
+        self._save(state)
+        self.exhausted(state)
+        return self.report(state)
+
+
+def sim_run_matrix(project_dir, spec_path=None, scenarios=None, workers=None, out_dir=None,
+                   ledger_path=None, session_id=None):
+    """Run a scenario matrix and account for the attempt in a persistent session."""
+    project = _path(project_dir)
+    path = _path(spec_path or SPEC, project)
+    spec = _checked_spec(path)
+    _bind_project(project, spec)
+    ledger = _path(ledger_path) if ledger_path is not None else project / "runs" / "ledger.jsonl"
+    budget = spec.get("budget", {})
+    guard = BudgetGuard(project, ledger, session_id if session_id is not None else "default",
+                        budget.get("max_iterations", 8), spec_path=path,
+                        rollback_on_fail=budget.get("rollback_on_fail", True))
+    with guard.locked() as state:
+        if guard.exhausted(state):
+            return {"status": "BUDGET_EXHAUSTED", "budget": guard.report(state), "ledger_path": str(ledger)}
+        snapshot = guard.capture()
+        run_id = uuid4().hex
+        output = _output_dir(project, out_dir, run_id)
+        summary = _run_matrix(spec, output, ledger, run_id, scenarios=scenarios, workers=workers)
+        report = guard.record(state, summary, snapshot)
+    return {**summary, "budget": report, "summary_path": str(output / "matrix_summary.json"),
+            "ledger_path": str(ledger)}
+
+
+def _fra_runner(project, output):
+    config_path = project / CONFIG
+    if config_path.is_file() and (project / SPEC).is_file():
+        spec = _checked_spec(project / SPEC)
+        if spec["runner"]["kind"] == "user_config":
+            return (*_compile_user_fra(project, output, spec), config_path)
+
+    env = os.environ.copy()
+    local = (project, project / "bin", project / "out")
+    for directory in local:
+        for name in ("user_sim", "buck_vmc_sim"):
+            runner = directory / f"{name}{run_matrix.EXE}"
+            if runner.is_file() and os.access(runner, os.X_OK):
+                return runner, env, config_path if config_path.is_file() else None
+    if config_path.is_file() and (project / "04_run_sim.py").is_file():
+        spec = {"runner": {"kind": "user_config", "entrypoint": str(project / "04_run_sim.py")}}
+        return (*_compile_user_fra(project, output, spec), config_path)
+    if project in (ROOT, ROOT / "topologies" / "buck_vmc"):
+        for directory in ("bin", "build_cmake/bin", "build"):
+            runner = ROOT / directory / f"buck_vmc_sim{run_matrix.EXE}"
+            if runner.is_file() and os.access(runner, os.X_OK):
+                return runner, env, None
+    raise FileNotFoundError(f"No FRA-capable user_sim or buck_vmc_sim for {project}")
+
+
+def _compile_user_fra(project, output, spec):
+    _bind_project(project, spec)
+    return run_matrix._compile_runner(spec, output)
+
+
+def sim_fra(project_dir, mode="complete_loop", ctrl_json=None, target_fc_hz=7000.0,
+            target_pm_deg=55.0, auto_design=False, points=60, out_dir=None):
+    """Measure virtual FRA and optionally synthesize a controller with fra_sweep.py."""
+    if mode not in ("complete_loop", "plant"):
+        raise ValueError("mode must be complete_loop or plant")
+    if type(points) is not int or points < 2:
+        raise ValueError("points must be an integer >= 2")
+    if auto_design and mode == "complete_loop" and ctrl_json is None:
+        raise ValueError("Complete-loop auto-design requires ctrl_json for de-embedding")
+    project = _path(project_dir)
+    output = _output_dir(project, out_dir, uuid4().hex)
+    runner, env, config_path = _fra_runner(project, output)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    output.mkdir(parents=True, exist_ok=True)
+    csv_path = output / "fra.csv"
+    command = [sys.executable, ROOT / "tools" / "fra_sweep.py", "--runner", runner,
+               "--mode", mode, "--points", str(points), "--out-csv", csv_path,
+               "--target-fc", str(target_fc_hz), "--target-pm", str(target_pm_deg),
+               "--workers", str(min(points, os.cpu_count() or 1, 8))]
+    if config_path is not None:
+        command.extend(["--config", config_path])
+        config = _read_json(config_path)
+        if (auto_design and ctrl_json is None
+                and config["dsp_peripherals"]["f_sw_hz"] != 100_000):
+            raise ValueError("Plant auto-design at this sample rate requires ctrl_json with matching fs_hz")
+        fra = config.get("fra", {})
+        for flag, key in (("f-start", "f_start_hz"), ("f-stop", "f_stop_hz"), ("amp", "amp"),
+                          ("settle-cycles", "settle_cycles"), ("meas-cycles", "meas_cycles"),
+                          ("warm-t-stop", "warm_t_stop_s"), ("controller-kind", "controller_kind")):
+            if key in fra:
+                command.extend([f"--{flag}", str(fra[key])])
+    if ctrl_json is not None:
+        command.extend(["--ctrl-json", _path(ctrl_json, project)])
+    if auto_design:
+        command.append("--auto-design")
+    proc = subprocess.run(command, cwd=output, env=env, capture_output=True, text=True, timeout=600)
+    if proc.returncode:
+        raise RuntimeError(f"FRA failed (exit {proc.returncode}): {(proc.stderr or proc.stdout)[-2000:]}")
+
+    metadata = _read_json(csv_path.with_suffix(".json"))
+    stability = metadata["stability_metrics"] or {}
+    design = {key: None if isinstance(value, float) and not math.isfinite(value) else value
+              for key, value in (metadata["auto_design_summary"] or {}).items()}
+    metrics = {}
+    for name, field in FRA_METRICS.items():
+        value = stability.get(field)
+        metrics[name] = value if value is not None and math.isfinite(value) else None
+    return {**metrics, "status": stability.get("status", metadata["quality_summary"]["status"]),
+            "csv": str(csv_path), "ctrl_json": design.get("out_ctrl_json"), "ctrl_h": design.get("out_ctrl_h"),
+            "auto_design": design or None}
+
+
+def _window_samples(t, y, start, stop, step):
+    if not len(t):
+        return None
+    start, stop = max(start, t[0]), min(stop, t[-1])
+    if start > stop:
+        return None
+    i, j = t.searchsorted(start), t.searchsorted(stop, side="right")
+    tw, yw = t[i:j], y[i:j].astype(float)
+    ends = [lo for lo in (start, stop) if not len(tw) or lo < tw[0] or lo > tw[-1]]
+    if ends:
+        ends = np.unique(ends)
+        values = y[t.searchsorted(ends, side="right") - 1] if step else np.interp(ends, t, y)
+        tw, yw = np.r_[tw, ends], np.r_[yw, values]
+        order = np.argsort(tw, kind="stable")
+        tw, yw = tw[order], yw[order]
+    return tw, yw
+
+
+def _window_gate_pair(entries, axes, data, start, stop):
+    if not {"pwm_h", "pwm_l"} <= entries.keys():
+        return None
+    t_h, t_l = (axes[entries[name]["axis"]] for name in ("pwm_h", "pwm_l"))
+    if not len(t_h) or not len(t_l):
+        return None
+    h, l = data["pwm_h"], data["pwm_l"]
+    start, stop = max(start, t_h[0], t_l[0]), min(stop, t_h[-1], t_l[-1])
+    if start > stop:
+        return None
+    if not np.array_equal(t_h, t_l):
+        times = np.union1d(t_h, t_l)
+        times = times[(times >= max(t_h[0], t_l[0])) & (times <= min(t_h[-1], t_l[-1]))]
+        h, l = h[t_h.searchsorted(times, side="right") - 1], l[t_l.searchsorted(times, side="right") - 1]
+        t_h = times
+
+    # Include the previous gate state so edges exactly at the window start are
+    # counted, while computing duty and shoot-through only inside the window.
+    tw, hw = _window_samples(t_h, h, start, stop, True)
+    _, lw = _window_samples(t_h, l, start, stop, True)
+    report = analyze_wfs._analyze_gate_pair(tw, hw, tw, lw, np.ones(tw.size, bool), "pwm_h", "pwm_l")
+    edges = {}
+    for tag, gate in (("h", h), ("l", l)):
+        first, last = t_h.searchsorted(start), t_h.searchsorted(stop, side="right")
+        span = slice(max(0, first - 1), last)
+        for transition, find in (("rise", analyze_wfs._rising_edges), ("fall", analyze_wfs._falling_edges)):
+            values = find(t_h[span], gate[span] > 0.5)
+            edges[f"{tag}_{transition}_s"] = values
+    rises = edges["h_rise_s"]
+    report.update(edges={name: times.tolist() for name, times in edges.items()}, h_rising_edges=len(rises),
+                  switching_freq_hz=(len(rises) - 1) / (rises[-1] - rises[0])
+                  if len(rises) > 1 and rises[-1] > rises[0] else None,
+                  min_deadtime_red_ns=analyze_wfs._min_deadtime_ns(edges["l_fall_s"], edges["h_rise_s"]),
+                  min_deadtime_fed_ns=analyze_wfs._min_deadtime_ns(edges["h_fall_s"], edges["l_rise_s"]))
+    return report
+
+
+def sim_inspect_window(wfs_path, t_start_s, t_stop_s, signals=None):
+    """Measure a waveform window with bounded endpoints and no raw sample arrays."""
+    if not all(math.isfinite(t) for t in (t_start_s, t_stop_s)) or t_start_s >= t_stop_s:
+        raise ValueError("Require finite t_start_s < t_stop_s")
+    path = _path(wfs_path)
+    manifest, axes, data = analyze_wfs._load_wfs(path)
+    entries = {entry["id"]: entry for entry in manifest["signals"]}
+    selected = list(entries) if signals is None else signals
+    missing = set(selected) - entries.keys()
+    if missing:
+        raise ValueError(f"Unknown signals: {', '.join(sorted(missing))}")
+    if not any(t.size and t_start_s <= t[-1] and t_stop_s >= t[0] for t in axes.values()):
+        raise ValueError("Requested window is outside the archive")
+    stats = {}
+    for name in selected:
+        entry = entries[name]
+        step = entry.get("kind") == "step" if "kind" in entry else data[name].dtype.kind in "bui"
+        clipped = _window_samples(axes[entry["axis"]], data[name], t_start_s, t_stop_s, step)
+        if clipped is None:
+            stats[name] = None
+            continue
+        t, y = clipped
+        dt, dy = np.diff(t), np.diff(y)
+        positive = dt > 0
+        report = analyze_wfs._channel_stats(t, y, np.ones(t.size, bool), step)
+        stats[name] = {key: report[f"window_{key}"] for key in ("min", "max", "mean", "rms", "p2p")}
+        stats[name]["max_abs_slew"] = float(np.max(np.abs(dy[positive] / dt[positive]))) if np.any(positive) else None
+
+    trace = _trace(path, manifest)
+    events = [event for event in trace.get("events", []) if event.get("t_s") is not None
+              and event["t_s"] <= t_stop_s and event.get("t_stop_s", event["t_s"]) >= t_start_s]
+    return {"wfs_path": str(path), "t_start_s": t_start_s, "t_stop_s": t_stop_s, "signals": stats,
+            "gate_pair": _window_gate_pair(entries, axes, data, t_start_s, t_stop_s),
+            "events": sorted(events, key=lambda event: event["t_s"]),
+            "dropped_events": trace.get("stats", {}).get("dropped_events", 0)}
+
+
+def _artifact_path(path, base):
+    local = _path(path, base)
+    return local if local.exists() or Path(path).is_absolute() else _path(path)
+
+
+def _resolve_run(source, ledger=None):
+    if isinstance(source, dict):
+        return source, Path.cwd()
+    path = _path(source)
+    if path.is_dir():
+        matrix, diag = path / "matrix_summary.json", path / "diagnosis.json"
+        path = matrix if matrix.is_file() else diag
+    if path.is_file():
+        return _read_json(path), path.parent
+    if ledger is not None:
+        with ledger.open(encoding="utf-8") as stream:
+            for line in stream:
+                if line.strip():
+                    record = json.loads(line)
+                    if record["run_id"] == source:
+                        return record, ledger.parent
+    raise FileNotFoundError(f"No simulation result or ledger run ID {source!r}")
+
+
+def _diagnoses(document, base):
+    if document.get("schema") == "sim_ys.diagnosis.v1":
+        return [(document, base)]
+    if "scenarios" not in document:
+        raise ValueError("Expected a matrix_summary.json or diagnosis.v1 result")
+    results = []
+    for scenario in document["scenarios"]:
+        path = _artifact_path(scenario["diagnosis_path"], base)
+        diagnosis = _read_json(path)
+        if diagnosis.get("run_id") != document["run_id"]:
+            raise ValueError(f"Diagnosis {path} belongs to a different run")
+        results.append((diagnosis, path.parent))
+    return results
+
+
+def sim_compare(run_a, run_b, ledger_path=None):
+    """Compare scenarios and assertion margins from run A to run B."""
+    ledger = _path(ledger_path) if ledger_path is not None else None
+    a, b = (_resolve_run(source, ledger) for source in (run_a, run_b))
+    old, new = ({diag["scenario_id"]: diag for diag, _ in _diagnoses(*item)} for item in (a, b))
+    scenarios, regressions, improvements = [], [], []
+    for scenario in sorted(old.keys() | new.keys()):
+        before, after = old.get(scenario, {}), new.get(scenario, {})
+        verdict_a, verdict_b = before.get("verdict"), after.get("verdict")
+        change = {"scenario_id": scenario, "verdict_a": verdict_a, "verdict_b": verdict_b}
+        if not after:
+            regressions.append({**change, "reason": "scenario_removed"})
+        elif verdict_a and VERDICTS.index(verdict_b) != VERDICTS.index(verdict_a):
+            bucket = improvements if VERDICTS.index(verdict_b) > VERDICTS.index(verdict_a) else regressions
+            bucket.append({**change, "reason": "verdict_changed"})
+
+        left, right = ({item["id"]: item for item in diag.get("assertions", [])} for diag in (before, after))
+        assertions = []
+        for assertion in sorted(left.keys() | right.keys()):
+            prior, current = left.get(assertion, {}), right.get(assertion, {})
+            m1, m2 = prior.get("margin"), current.get("margin")
+            delta = m2 - m1 if m1 is not None and m2 is not None else None
+            row = {"assertion_id": assertion, "margin_a": m1, "margin_b": m2,
+                   "delta_margin": delta if delta is not None and math.isfinite(delta) else None,
+                   "passed_a": prior.get("passed"), "passed_b": current.get("passed")}
+            assertions.append(row)
+            comparison = {"scenario_id": scenario, **row}
+            if prior and not current and after:
+                regressions.append({**comparison, "reason": "assertion_removed"})
+            elif current and not prior and not current["passed"]:
+                regressions.append({**comparison, "reason": "new_failed_assertion"})
+            elif delta:
+                bucket = improvements if delta > 0 else regressions
+                bucket.append({**comparison, "reason": "margin_changed"})
+        scenarios.append({**change, "assertions": assertions})
+    return {"run_a": a[0]["run_id"], "run_b": b[0]["run_id"], "scenarios": scenarios,
+            "regressions": regressions, "improvements": improvements}
+
+
+def _table(columns, rows):
+    headings = "".join(f"<th scope='col'>{escape(name)}</th>" for name in columns)
+    body = "".join("<tr>" + "".join(f"<td>{escape(str(value))}</td>" for value in row) + "</tr>"
+                   for row in rows)
+    return f"<table><thead><tr>{headings}</tr></thead><tbody>{body}</tbody></table>"
+
+
+def sim_pack_review(run_dir_or_summary, out_html=None):
+    """Write a standalone HTML report for human review of simulation evidence."""
+    document, base = _resolve_run(run_dir_or_summary)
+    reports = _diagnoses(document, base)
+    output = _path(out_html) if out_html is not None else base / "review.html"
+    scenario_rows, margin_rows, evidence = [], [], []
+    for diag, location in reports:
+        scenario = diag["scenario_id"]
+        trust = diag["solver_trust"]
+        scenario_rows.append((scenario, diag["verdict"], trust["status"]))
+        for assertion in diag["assertions"]:
+            margin_rows.append((scenario, assertion["id"], assertion["metric"],
+                                assertion["measured"], assertion["target"], assertion["margin"],
+                                assertion["severity"], PASS if assertion["passed"] else "FAIL"))
+        timeline = _table(("Time (s)", "Source", "Event", "Detail"), (
+            (event["t_s"], event["source"], event["event"], event.get("detail", ""))
+            for event in diag["first_failure_timeline"]
+        )) if diag["first_failure_timeline"] else "<p>No failure events recorded.</p>"
+        links = []
+        for key, label in (("wfs_path", "WFS waveform"), ("bode_csv_path", "Bode CSV")):
+            if key in diag["artifacts"]:
+                artifact = _artifact_path(diag["artifacts"][key], location)
+                if artifact.is_file():
+                    links.append(f'<a href="{escape(artifact.as_uri(), quote=True)}">{label}</a>')
+                else:
+                    links.append(f"{label} unavailable")
+        evidence.append(f"<section><h3>{escape(scenario)}</h3><p>{' · '.join(links)}</p>"
+                        f"<p>{escape(trust.get('notes', ''))}</p>{timeline}</section>")
+    title = f"SIM_YS review · {document['project_name']}"
+    scenarios = _table(("Scenario", "Verdict", "Solver trust"), scenario_rows)
+    margins = _table(("Scenario", "Assertion", "Metric", "Measured", "Target", "Margin", "Severity", "Result"),
+                     margin_rows)
+    html = f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{escape(title)}</title>
+<style>
+body {{ font: 16px/1.5 system-ui, sans-serif; max-width: 78rem; padding: 1rem; margin: auto; color: #183046; }}
+table {{ border-collapse: collapse; width: 100%; }}
+th, td {{ border-bottom: 1px solid #ccd7e1; padding: .4rem .6rem; text-align: left; }}
+th {{ background: #eaf1f6; }}
+.boundary {{ padding: .75rem; border-left: 4px solid #a05c00; background: #fff4df; font-weight: bold; }}
+</style>
+</head>
+<body>
+<h1>{escape(title)}</h1>
+<p>Run {escape(document["run_id"])} · <strong>{escape(document["verdict"])}</strong></p>
+<p class="boundary">{SIGN_OFF_BOUNDARY}</p>
+<h2>Scenario verdicts</h2>
+{scenarios}
+<h2>Assertion margins</h2>
+{margins}
+<h2>First failure timeline and artifacts</h2>
+{"".join(evidence)}
+</body>
+</html>
+"""
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(html, encoding="utf-8")
+    return {"status": "OK", "out_html": str(output), "run_id": document["run_id"],
+            "verdict": document["verdict"], "scenario_count": len(reports)}
+
+
+def sim_compare_bench(kind, sim_path, bench_csv, sim_signal=None, bench_col=None):
+    """Compare WFS or Bode data against bench CSV with the repository algorithms."""
+    if kind == "time":
+        return compare_bench.compare_time_series(_path(sim_path), _path(bench_csv), sim_signal, bench_col)
+    if kind == "bode":
+        if sim_signal is not None or bench_col is not None:
+            raise ValueError("sim_signal and bench_col apply to time comparisons only")
+        return compare_bench.compare_bode(_path(sim_path), _path(bench_csv))
+    raise ValueError("kind must be time or bode")
+
+
+_STRING = {"type": "string", "minLength": 1}
+_NUMBER = {"type": "number"}
+_POSITIVE = {"type": "number", "exclusiveMinimum": 0}
+_STRINGS = {"type": "array", "items": _STRING}
+_PROJECT = {"project_dir": _STRING, "spec_path": _STRING}
+_RUN = {"type": ["string", "object"], "description": "Run path, ledger run ID or result object."}
+
+
+def _tool(handler, description, required, properties):
+    return {"name": handler.__name__, "description": description,
+            "inputSchema": {"type": "object", "required": required, "properties": properties,
+                            "additionalProperties": False}}
+
+
+TOOL_SCHEMAS = [
+    _tool(sim_validate, "Validate simulation specs, user config and controller sample rate.",
+          ["project_dir"], _PROJECT),
+    _tool(sim_run, "Run a single guarded scenario and return a compact diagnosis.v1.",
+          ["project_dir", "scenario_id"], {**_PROJECT, "scenario_id": _STRING, "out_dir": _STRING,
+          "overrides": {"type": "object", "description": "Nested or dotted config assignments within tunable_surface."}}),
+    _tool(sim_run_matrix, "Run scenarios in parallel, update the ledger and enforce the session budget.",
+          ["project_dir"], {**_PROJECT, "scenarios": {**_STRINGS, "minItems": 1},
+          "workers": {"type": "integer", "minimum": 1}, "out_dir": _STRING,
+          "ledger_path": _STRING, "session_id": _STRING}),
+    _tool(sim_fra, "Measure plant or full-loop frequency response and optionally synthesize a controller.",
+          ["project_dir"], {"project_dir": _STRING, "mode": {"type": "string", "enum": ["complete_loop", "plant"]},
+          "ctrl_json": _STRING, "target_fc_hz": _POSITIVE, "target_pm_deg": _POSITIVE,
+          "auto_design": {"type": "boolean"}, "points": {"type": "integer", "minimum": 2}, "out_dir": _STRING}),
+    _tool(sim_inspect_window, "Measure waveform statistics, gate edges and DSP events in a time window in seconds.",
+          ["wfs_path", "t_start_s", "t_stop_s"], {"wfs_path": _STRING, "t_start_s": _NUMBER,
+          "t_stop_s": _NUMBER, "signals": _STRINGS}),
+    _tool(sim_compare, "Report verdict changes, assertion margin deltas, regressions and improvements.",
+          ["run_a", "run_b"], {"run_a": _RUN, "run_b": _RUN, "ledger_path": _STRING}),
+    _tool(sim_pack_review, "Create a standalone HTML report for human simulation sign-off.",
+          ["run_dir_or_summary"], {"run_dir_or_summary": {"type": ["string", "object"]}, "out_html": _STRING}),
+    _tool(sim_compare_bench, "Compare simulation time traces or Bode response against bench CSV.",
+          ["kind", "sim_path", "bench_csv"], {"kind": {"type": "string", "enum": ["time", "bode"]},
+          "sim_path": _STRING, "bench_csv": _STRING, "sim_signal": _STRING, "bench_col": _STRING}),
+]

@@ -715,7 +715,8 @@ int main(int argc, char **argv)
     }
 
     if (wfs_out != NULL) {
-        if (!ok || !wfs_writer_finish(log.wfs, wfs_out)) ok = 0;
+        if (!ok || !dsp_attach_event_trace_wfs(&dsp, log.wfs) ||
+            !wfs_writer_finish(log.wfs, wfs_out)) ok = 0;
         wfs_writer_destroy(log.wfs);
     }
     if (!ok) {

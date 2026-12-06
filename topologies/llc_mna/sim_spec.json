@@ -1,0 +1,26 @@
+{
+  "$schema": "../../user_config/sim_spec.schema.json",
+  "schema": "sim_ys.sim_spec.v1",
+  "project_name": "llc_mna",
+  "topology": "halfbridge_llc_diode_rectifier",
+  "runner": {"kind": "mna_demo", "entrypoint": "examples/mna_netlist_runner.c", "config_path": "configs/llc_mna_netlist.json"},
+  "locked_hardware": {
+    "elements.0.v": {"value": 48, "unit": "V"},
+    "elements.2.c": {"value": 1.69e-7, "unit": "F"},
+    "elements.3.l": {"value": 1.5e-5, "unit": "H"},
+    "elements.4.l_mag": {"value": 9e-5, "unit": "H"},
+    "elements.4.ratio": 1,
+    "dsp_bindings.modulators.0.red_counts": {"value": 20, "unit": "count"},
+    "dsp_bindings.modulators.0.fed_counts": {"value": 20, "unit": "count"}
+  },
+  "tunable_surface": [],
+  "scenarios": [
+    {"id": "nominal", "mode": "open-loop", "overrides": {}, "t_stop_s": 0.004, "steady_window_s": [0.003, 0.004]}
+  ],
+  "assertions": [
+    {"id": "output_dc", "metric": "vout_mean", "op": "between", "min": 22, "max": 24, "severity": "hard", "unit": "V"},
+    {"id": "output_ripple", "metric": "vout_p2p", "op": "<=", "limit": 0.35, "severity": "hard", "unit": "V"},
+    {"id": "shoot_through", "metric": "shoot_through", "op": "==", "limit": 0, "severity": "hard"}
+  ],
+  "notes": "PFM starts at 100 kHz. The resonant capacitor starts at half the input voltage and the output at 20 V. The secondary DC return shares the simulation reference."
+}

@@ -107,6 +107,13 @@ add_shell_target(buck_mna_demo
     ${PERIPH_ALL_SRCS}
 )
 
+add_shell_target(mna_netlist_runner
+    examples/mna_netlist_runner.c
+    core/config/sim_json.c
+    control/compensators/pi_pif_pid.c
+    ${PERIPH_ALL_SRCS}
+)
+
 add_shell_target(ucc28180_pfc
     user_config/projects/ucc28180_082511/run.c
     devices/power/diode_pwl.c

@@ -2,11 +2,9 @@
 
 [简体中文](README.md) | **English**
 
-> Release `v0.2.0` (synced from `main`): adds the conservation-form **MNA-DAE netlist engine (`sim_ys_circuit.h`)**, continuous **analog behavioral & sequential logic devices (`sim_ys_abm`)**, **UCC28180 continuous PFC model**, and **prebuilt macOS arm64 + Windows 11 x64 binaries (`libsim_ys_core.dylib` / `sim_ys_core.dll`)**, all verified alongside 240-pt Virtual FRA and unified Scope across the 4 Open-Core isolation gates.
+> **AI-First Switching Power Supply & Digital Control Verification Engine (AI-First CAE · Release `v0.3.0`)**
 
-> **License-free, engineering-grade switching power converter and digital-control closed-loop verification workspace — run your real C99 control firmware directly against variable-step switching circuits and DSP peripheral timing, then perform 240-pt Virtual FRA sweeps, margin checks, and interactive Scope inspection in one repository.**
-
-TR-BDF2 Variable-Step Stiff ODE · MNA-DAE Netlist · Continuous ABM & Logic · Superdense-Time Events · DSP Peripherals · 240-pt Virtual FRA · Exact H(z) & C99 · macOS arm64 + Windows 11 x64 · Open-Core ABI
+Unlike commercial GUI simulators built for human mouse clicks (PLECS / SIMPLIS / LTspice / Simulink), **PWR_SIM_YS** is engineered from the ground up as an **AI-Agent-native CAE kernel**: **text-contract driven (`sim_spec.v1`) + pure-C99 millisecond headless execution + causal structured `diagnosis.v1` JSON (`< 4 KB`) + 8-tool local `sim-ys-mcp` server + hardware-faithful DSP & F28004x SIL adapters**. Engineers lock the topology, hardware bounds, and acceptance redlines; AI iterates on C99 control laws, runs concurrent scenario matrices and 240-pt Virtual FRA, diagnoses root causes, and delivers signed HTML + `.wfs` evidence for human Scope review.
 
 ![Python](https://img.shields.io/badge/Python-%3E%3D3.10-blue)
 ![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20arm64-black)
@@ -14,36 +12,37 @@ TR-BDF2 Variable-Step Stiff ODE · MNA-DAE Netlist · Continuous ABM & Logic · 
 [![GitHub Release](https://img.shields.io/github/v/release/yangshuai2022-star/PWR_SIM_YS)](https://github.com/yangshuai2022-star/PWR_SIM_YS/releases/latest)
 ![License](https://img.shields.io/badge/License-Open--Core%20Non--Commercial-orange)
 
-**PWR_SIM_YS** is a switching-level time/frequency-domain digital-control co-simulation workspace developed by **Yang Shuai (杨帅)**, author of the open-source power-electronics CAE suite [**power-design-toolkit**](https://github.com/yangshuai2022-star/power-design-toolkit). It unifies **stiff variable-step circuit simulation, hardware-faithful DSP peripheral modeling, 240-point quadrature-demodulated Virtual FRA, exact discrete $H(z)$ compensators, single-file `float32_t` C99 code generation, and a PyQtGraph OpenGL Scope** in a standalone repository with zero commercial simulator dependencies.
+TR-BDF2 Stiff ODE · POP Steady-State · Sparse LU · MNA-DAE Netlists · Energy & Zeno V&V · Continuous ABM & Logic · DSP EventTrace & Fault Injection · C2000 F28004x SIL · 240-pt Virtual FRA · Exact H(z) & C99 · 8-Tool `sim-ys-mcp` · macOS arm64 + Windows 11 x64
+
+**PWR_SIM_YS** is the Open-Core switching-level digital-control co-simulation workspace developed by **Yang Shuai (杨帅)**, author of [**power-design-toolkit**](https://github.com/yangshuai2022-star/power-design-toolkit).
 
 ### Four Engineering Rules
 
-1. **Hardware-faithful DSP closed-loop timing, not idealized block diagrams.** Every switching cycle advances through realistic firmware-to-hardware stages: `PWM/PFM/PS SOC trigger -> ADC S+H and conversion delay -> ADCINT ISR (5 µs default compute latency) -> shadow register write -> ZERO-point load -> complementary RED/FED deadband -> PWL/MOSFET Coss power stage`, alongside ns-level fast paths (`DAC + periodic slope compensation -> COMP(LEB + 35 ns delay) -> XBAR CBC/OST`).
-2. **Exact discrete $H(z)$ semantics with zero silent re-fitting.** Downstream compensator wrappers (`SimDiscreteTf`) and generated C99 headers execute the exact `sos` / `b,a` difference equations produced by `power_control_tools` with anti-windup state freeze and strict `fs_hz == f_sw_hz` rate checking.
-3. **Clean Open-Core boundary between open shell and binary solver kernel.** The core `TR-BDF2` / `MNA-DAE` / `PWL` / `WFS` engine is exposed strictly through `95` sanitized opaque-handle APIs (`sim_ys_*` / `wfs_writer_*`); the DSP peripheral layer, analog/logic/ABM behavioral library, control library, topologies, tools, and Scope UI are **100% open-source and extensible**.
-4. **Software metrics and hardware sign-off remain distinct.** Passing builds, steady-state ripple, zero shoot-through, zero ISR overruns, and simulated Bode margins are **software/model-level evidence only**, never a substitute for bench testing, thermal/EMI verification, or high-voltage isolation sign-off.
+1. **AI-First contracts, causal feedback & guardrails.** Declare operating scenarios, `locked_hardware` parameters, and hard/soft acceptance bounds in [`sim_spec.schema.json`](user_config/sim_spec.schema.json) (`sim_spec.v1`). Every run emits `.wfs` waveforms plus a compact `diagnosis.v1` report (`< 4 KB`, surfacing ordered trip/clamp events, assertion margins, and solver trust). [`sim-ys-mcp`](mcp/sim_ys_mcp/README.md) exposes 8 guarded tools with `BudgetGuard` rollback on budget exhaustion.
+2. **Hardware-faithful DSP timing & C2000 F28004x host SIL.** Switching cycles follow physical controller-hardware staging (`PWM/PFM/PS SOC -> ADC S+H & delay -> ADCINT ISR (5 µs default) -> ZERO shadow load -> complementary RED/FED deadband -> PWL/MNA stage` plus `DAC + ramp -> COMP(LEB + 35 ns) -> XBAR CBC/OST`), paired with zero-`malloc` `DspEventTrace` ([`dsp_event_trace.h`](peripherals/dsp_event_trace.h)), fault injection ([`dsp_fault_inject.h`](peripherals/dsp_fault_inject.h)), and the [F28004x DriverLib/shadow-register adapter](mcu_adapters/c2000_f28004x/README.md).
+3. **Exact discrete $H(z)$ semantics & Open-Core isolation.** The sanitized binary kernel `libsim_ys_core` exports `102` opaque `sim_ys_*` / `wfs_writer_*` symbols covering `TR-BDF2`, sparse-LU `MNA-DAE`, `POP` periodic steady state, `.ckpt` snapshots, and energy/Zeno V&V checks; peripherals, ABM/logic, control algorithms, F28004x SIL, MCP, and Scope are open source, enforcing `fs_hz == f_sw_hz`.
+4. **Software metrics and hardware sign-off remain distinct.** Passing builds, zero shoot-through, zero ISR overruns, dual-tolerance convergence (`--verify-convergence`), simulated Bode margins, and MCP PASS reports are **software/model-level evidence only**, never a substitute for bench measurements, thermal/EMI verification, or high-voltage isolation sign-off.
 
 ---
 
-## 1. End-to-End Architecture & Measured Showcase
+## 1. AI-First Architecture & Measured Showcase
 
 ```mermaid
 flowchart TD
-    A["Step 1: 01_sim_config.json (with JSON Schema validation)"] --> B["DSP Peripheral Layer (peripherals/: PWM/ADC/DAC/COMP/XBAR)"]
-    C["Step 2: 02_user_controller.h (User pure-C99 control law)"] --> B
-    D["Step 3: 03_user_plant.c (Circuit ODEs & shared signal bus)"] --> E["Open-Core Stiff Variable-Step Kernel libsim_ys_core"]
-    B --> E
-    E --> F["Single-file .wfs archive + tools/analyze_wfs.py headless verification"]
-    E --> G["C99 Quadrature FRA Probe + DspWarmCheckpoint multi-core Virtual FRA (240 pts)"]
-    G --> H["power_control_tools.fra (De-embedding / Fc·PM·GM·Ms·Mt / Auto-Design 3P3Z)"]
-    H --> I["Export exact ctrl_tuned.json & C99 float32_t .h -> Switching closed-loop re-verification"]
-    F --> J["Unified Desktop Scope (Time-domain waveforms + Deadband zoom + Bode overlay)"]
-    H --> J
+    A["sim_spec.v1 Contract<br/>(Scenarios + locked_hardware + Assertions)"] --> B["sim-ys-mcp (8 Tools + BudgetGuard)<br/>tools/run_matrix.py Parallel Runner"]
+    C["User C99 Control / F28004x SIL<br/>02_user_controller.h / DriverLib Shim"] --> D["DSP Peripheral Layer (peripherals/)<br/>EventTrace + FaultInject + Virtual FRA Probe"]
+    E["Declarative MNA Netlists / 03_user_plant.c<br/>Buck / Boost / LLC / DAB + ABM"] --> F["Open-Core Kernel libsim_ys_core (102 ABI)<br/>TR-BDF2 / POP / Sparse LU / .ckpt / Energy+Zeno V&V"]
+    B --> D
+    D --> F
+    F --> G["diagnosis.v1 (&lt;4 KB Causal Report)<br/>+ Single-File .wfs + 240-pt Virtual FRA"]
+    G --> H{"AI Auto-Tuning & Dual-Tolerance Replay<br/>(--auto-design 3P3Z & --verify-convergence)"}
+    H -->|FAIL| B
+    H -->|PASS| I["compare_bench.py + sim_pack_review HTML<br/>Unified Desktop Scope (Cursors / FFT / THD / CSV Overlay)"]
 ```
 
 ### Measured Example: `48 V -> 12 V` Synchronous Buck VMC (`100 kHz`, `5 µs` ISR, `50 ns` Deadband, `4 Ω -> 2 Ω` Load Step)
 
-Verified end-to-end with [`user_config/projects/demo_buck_48v12v/`](user_config/projects/demo_buck_48v12v) across open-loop check, baseline `2P2Z` closed-loop, 240-point Virtual FRA, `3P3Z` auto-design, and switching-level re-verification:
+Verified end-to-end with [`user_config/projects/demo_buck_48v12v/`](user_config/projects/demo_buck_48v12v) and [`tools/ai_tuning_demo.py`](tools/ai_tuning_demo.py) across baseline `2P2Z` failure diagnosis, 240-pt Virtual FRA, autonomous `3P3Z` synthesis, multi-scenario switching re-verification, and offline HTML review:
 
 | Case | Steady `Vout` Mean / Ripple `p2p` | Startup Peak `Vout` / `IL_peak` | Crossover `Fc` | Phase Margin `PM` | Gain Margin `GM` | `Ms / Mt` | FRA Runtime (14 cores) & Checks |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -57,18 +56,19 @@ Verified end-to-end with [`user_config/projects/demo_buck_48v12v/`](user_config/
 
 ---
 
-## 2. Capability Matrix
+## 2. Capability Matrix (`v0.3.0`)
 
 | Module | Capabilities | Location / Entry Point |
 | :--- | :--- | :--- |
-| **Open-Core Solver & MNA Engine** | Variable-step stiff `TR-BDF2`, conservation-form `MNA-DAE` netlist solver (`sim_ys_circuit.h`), `Superdense-Time` events, dense LU (`SimScaledLu`), PWL matrix exponential, and single-file `.wfs` archive | `lib/`, `include/sim_ys/`, `python/sim_ys/` |
-| **Continuous ABM & Logic Devices** | Op-amps, OTAs, hysteresis comparators, ZCDs, carriers, `TABLE/FREQ` convolution, D/SR/JK latches, counters, nonlinear `I-V` devices, and `sim_ys_abm` static library wrapper | [`devices/`](devices/abm/abm_blocks.c), [`DC/ANALOG_ABM.md`](DC/ANALOG_ABM.md) |
-| **Chip-Agnostic DSP Peripherals** | TI C2000 / STM32G474 compatible `PWM` / `PFM` / `Phase-Shift` modulators, `ZERO` shadow loads, complementary `RED/FED` deadband, `16`-channel ADC SOC/EOC, `DAC + slope`, `COMP + LEB`, `XBAR CBC/OST`, and `DspWarmCheckpoint` | [`peripherals/`](peripherals/dsp_subsystem.h), [`DC/AGENT_WORKFLOW_GUIDE.md`](DC/AGENT_WORKFLOW_GUIDE.md) |
-| **Power / Analog / Control Primitives** | Zero-`malloc` C99 MOSFET (with nonlinear `Coss` tables & body diodes), PWL diodes, comparators/ZCD, DF2T SOS filters, exact `H(z)` `SimDiscreteTf` with anti-windup, and single-file C99 codegen | `devices/`, `control/`, `power_control_tools/` |
-| **240-pt Multi-Core Virtual FRA** | Zero-`malloc` C99 `3x3` quadrature least-squares demodulator, automatic amplitude back-off on saturation, phase unwrapping, `Fc/PM/GM/Ms/Mt`, controller de-embedding, and `1p1z/2p2z/3p3z/type_ii/type_iii/pidf` synthesis | [`tools/fra_sweep.py`](tools/fra_sweep.py) |
-| **Step-by-Step User Workspace** | 4-step project template + IDE JSON Schema tooltips + zero-dependency physics/DSP pre-flight validator (`--validate-only`) + runnable `demo_buck_48v12v` reference project | [`user_config/`](user_config/README.md), [`DC/USER_CONFIG_MANUAL.md`](DC/USER_CONFIG_MANUAL.md) |
-| **Unified Desktop Scope** | PySide6 + PyQtGraph OpenGL Scope displaying multi-axis `.wfs` waveforms/deadband/solver diagnostics alongside dual-pane FRA Bode plots and multi-CSV overlays in one window | `scope/`, [`tools/open_scope.py`](tools/open_scope.py) |
-| **Reference Topologies & Behavioral Cases** | Synchronous Buck VMC (open/closed-loop/FRA), Buck PCMC, LLC half-bridge, `buck_mna_demo`, `abm_compensation` / `current_mirror_ramp`, UCC28180 continuous PFC, and B2 plugin (`--ctrl-plugin`) | `topologies/`, `examples/`, [`user_config/projects/ucc28180_082511/`](user_config/projects/ucc28180_082511) |
+| **AI-First Contracts & Causal Diagnosis** | `sim_spec.v1` schema checks (`locked_hardware`, hard/soft assertions), `run_matrix.py` concurrent scenario runner, `diagnose_run.py` compact `< 4 KB` `diagnosis.v1` JSON, `--verify-convergence`, and `DspEventTrace` | [`user_config/sim_spec.schema.json`](user_config/sim_spec.schema.json), [`tools/schemas/diagnosis.schema.json`](tools/schemas/diagnosis.schema.json), [`tools/run_matrix.py`](tools/run_matrix.py), [`peripherals/dsp_event_trace.h`](peripherals/dsp_event_trace.h) |
+| **Native MCP Server & Guardrails** | 8 stdio JSON-RPC tools (`sim_validate`, `sim_run`, `sim_run_matrix`, `sim_fra`, `sim_inspect_window`, `sim_compare`, `sim_pack_review`, `sim_compare_bench`), `locked_hardware` tamper guard & `BudgetGuard` auto-rollback | [`mcp/sim_ys_mcp/`](mcp/sim_ys_mcp/README.md), [`tools/ai_tuning_demo.py`](tools/ai_tuning_demo.py) |
+| **C2000 F28004x SIL & Fault Injection** | Host-side replay of unmodified F28004x ePWM/ADC/CMPSS/XBAR DriverLib & bit-field shadows (zero delta vs native DSP); injectable ISR jitter, stuck ADC, and dropped PWM pulses | [`mcu_adapters/c2000_f28004x/`](mcu_adapters/c2000_f28004x/README.md), [`examples/f28004x_buck_sil/`](examples/f28004x_buck_sil/), [`peripherals/dsp_fault_inject.h`](peripherals/dsp_fault_inject.h) |
+| **Declarative MNA Topologies & SVG** | Zero-custom-ODE execution for Buck / Boost / LLC / DAB netlists via `bin/mna_netlist_runner` plus declarative SVG schematic rendering | [`peripherals/dsp_circuit_bridge.h`](peripherals/dsp_circuit_bridge.h), [`tools/render_mna_svg.py`](tools/render_mna_svg.py), [`configs/`](configs/), [`topologies/`](topologies/) |
+| **Open-Core Numerical Kernel** | `102` exported `sim_ys_*`/`wfs_writer_*` symbols: stiff `TR-BDF2`, sparse-LU `MNA-DAE`, **POP** periodic steady-state acceleration, `.ckpt` full snapshots, and energy/Zeno V&V diagnostics | `lib/`, `include/sim_ys/`, `python/sim_ys/` |
+| **Chip-Agnostic DSP Peripherals** | TI C2000 / STM32G474 compatible `PWM` / `PFM` / `Phase-Shift`, `ZERO` shadow loads, `RED/FED` deadband, `16`-channel ADC SOC/EOC, `DAC + slope`, `COMP + LEB`, `XBAR CBC/OST`, `DspWarmCheckpoint` | [`peripherals/`](peripherals/dsp_subsystem.h), [`DC/AGENT_WORKFLOW_GUIDE.md`](DC/AGENT_WORKFLOW_GUIDE.md) |
+| **240-pt Virtual FRA & Exact $H(z)$** | Zero-`malloc` C99 `3x3` quadrature demodulator, auto back-off, phase unwrap, `Fc/PM/GM/Ms/Mt`, controller de-embedding & `3P3Z` C99 codegen; exact `SimDiscreteTf` | [`tools/fra_sweep.py`](tools/fra_sweep.py), `control/`, `power_control_tools/` |
+| **Bench CSV Comparison & Scope UI** | `compare_bench.py` time/Bode CSV alignment against lab data; Scope adds A/B cursors (`Δt, 1/Δt, Δy`), RMS/AVG/P2P/THD/FFT, bench overlay & jump-to-anomaly window | [`tools/compare_bench.py`](tools/compare_bench.py), `scope/`, [`tools/open_scope.py`](tools/open_scope.py) |
+| **Continuous ABM / Logic & Examples** | Op-amps, OTAs, hysteresis comparators, ZCDs, `TABLE/FREQ` convolution, digital logic primitives, Step-by-Step template, UCC28180 PFC, and B2 `--ctrl-plugin` | [`devices/`](devices/abm/abm_blocks.c), [`DC/ANALOG_ABM.md`](DC/ANALOG_ABM.md), [`user_config/projects/ucc28180_082511/`](user_config/projects/ucc28180_082511) |
 
 ---
 
@@ -76,8 +76,8 @@ Verified end-to-end with [`user_config/projects/demo_buck_48v12v/`](user_config/
 
 | Platform | Status | How to Obtain & Run |
 | :--- | :--- | :--- |
-| **macOS Apple Silicon (`arm64`)** | **Clone & run out of the box** | Pre-built sanitized `lib/libsim_ys_core.dylib`, `lib/libsim_ys_abm.a`, and `bin/*` binaries are included in the repository |
-| **Windows 11 x64 (`x86_64`)** | **Clone & run out of the box (and Release zip)** | Pre-built MSVC `lib/sim_ys_core.dll`, `lib/sim_ys_core.lib`, `lib/sim_ys_abm.lib`, and `bin/*.exe` are bundled in the repository (also downloadable via [Releases](https://github.com/yangshuai2022-star/PWR_SIM_YS/releases)) |
+| **macOS Apple Silicon (`arm64`)** | **Clone & run out of the box** | Pre-built sanitized `lib/libsim_ys_core.dylib`, `lib/libsim_ys_abm.a`, and `bin/*` (including `mna_netlist_runner`) are bundled in the repo |
+| **Windows 11 x64 (`x86_64`)** | **Clone & run out of the box (and Release zip)** | Pre-built MSVC `lib/sim_ys_core.dll`, `lib/sim_ys_core.lib`, `lib/sim_ys_abm.lib`, and `bin/*.exe` are bundled in the repo (also in [Releases](https://github.com/yangshuai2022-star/PWR_SIM_YS/releases)) |
 
 > **Licensing ([LICENSE](LICENSE) / [CORE_BINARY_LICENSE.md](CORE_BINARY_LICENSE.md))**:
 > - Free for personal learning, academic research, and non-commercial technical evaluation;
@@ -126,75 +126,65 @@ cd PWR_SIM_YS
 
 ---
 
-## 5. Quick Start: 3 Minutes to Closed-Loop, Virtual FRA & Scope
+## 5. Quick Start: From AI-First Loop to Scope Review
 
-### 5.1 Route A: Zero-Edit First Run (Prebuilt Binary & Built-In `demo_buck_48v12v`)
+### 5.1 Route A: AI-First `sim_spec` Matrix, `sim-ys-mcp` & Autonomous Buck Tuning
 
 ```sh
-# 1) Run the precompiled 48V->12V Buck VMC closed-loop switching simulation + load step
-#    (On Windows, use .\bin\buck_vmc_sim.exe and .venv\Scripts\python)
+# 1) Validate sim_spec.v1 contracts for demo_buck_48v12v and ucc28180_082511
+.venv/bin/python tools/validate_sim_spec.py user_config/projects/demo_buck_48v12v/sim_spec.json
+.venv/bin/python tools/validate_sim_spec.py user_config/projects/ucc28180_082511/sim_spec.json
+
+# 2) Execute the concurrent scenario matrix & emit compact diagnosis.v1 (with dual-tolerance check)
+PYTHONPATH=.:scope .venv/bin/python tools/run_matrix.py   --spec user_config/projects/demo_buck_48v12v/sim_spec.json   --verify-convergence
+
+# 3) Run the end-to-end autonomous MCP Buck VMC tuning demo -> tuned 3P3Z + HTML sign-off report
+PYTHONPATH=.:scope .venv/bin/python tools/ai_tuning_demo.py
+
+# 4) Launch the local stdio MCP server for Claude Code / Codex / Cursor / Antigravity (see mcp/sim_ys_mcp/README.md)
+PYTHONPATH=. .venv/bin/python -m mcp.sim_ys_mcp.server
+```
+
+### 5.2 Route B: Declarative MNA Topologies (Boost / LLC / DAB) & SVG Topology Preview
+
+```sh
+# 1) Run Boost / LLC / DAB netlists without authoring custom C ODEs (use .\bin\mna_netlist_runner.exe on Windows)
+./bin/mna_netlist_runner --netlist configs/boost_mna_netlist.json --wfs-out boost_mna.wfs
+./bin/mna_netlist_runner --netlist configs/llc_mna_netlist.json   --wfs-out llc_mna.wfs
+./bin/mna_netlist_runner --netlist configs/dab_mna_netlist.json   --wfs-out dab_mna.wfs
+
+# 2) Render SVG schematic preview and open waveforms in Scope
+.venv/bin/python tools/render_mna_svg.py --netlist configs/boost_mna_netlist.json --out boost_topology.svg
+.venv/bin/python tools/open_scope.py boost_mna.wfs
+```
+
+### 5.3 Route C: C2000 F28004x Host SIL Replay & Fault Injection
+
+```sh
+# 1) Replay unmodified F28004x ePWM/ADC/CMPSS/XBAR DriverLib & bit-field ISRs on host:
+#    see mcu_adapters/c2000_f28004x/README.md and examples/f28004x_buck_sil/
+# 2) Inject ISR compute jitter, stuck ADC channels, or dropped PWM pulses via peripherals/dsp_fault_inject.h
+#    and verify capture in DspEventTrace (.wfs) and Scope.
+```
+
+### 5.4 Route D: Prebuilt Runners, `user_config/`, 240-pt Virtual FRA & Bench CSV Alignment
+
+```sh
+# 1) Run precompiled Buck VMC / UCC28180 PFC / MNA / ABM demos + headless check
 ./bin/buck_vmc_sim --mode closed-loop --wfs-out demo_cl.wfs
-
-# 2) Run headless quantitative acceptance checks (steady-state mean/ripple, shoot_through=0, deadband, f_sw)
-.venv/bin/python tools/analyze_wfs.py --gate-pair pwm_h,pwm_l --t-start 0.007 --t-stop 0.008 demo_cl.wfs
-
-# 3) Inspect time-domain waveforms, deadband edges, and solver step diagnostics in Scope
-.venv/bin/python tools/open_scope.py demo_cl.wfs
-
-# 4) Or run the complete built-in Step-by-Step demo (validate -> compile -> closed-loop -> 240-pt FRA -> Scope)
-.venv/bin/python user_config/projects/demo_buck_48v12v/04_run_sim.py --mode closed-loop --fra --open-scope
-
-# 5) Try the new UCC28180 continuous PFC / MNA netlist / ABM behavioral demos
 ./bin/ucc28180_pfc ucc_demo.wfs 0.01 50
 ./bin/buck_mna_demo --netlist configs/buck_mna_netlist.json --wfs-out mna_demo.wfs
-./bin/abm_compensation --wfs-out abm_demo.wfs
-.venv/bin/python tools/open_scope.py ucc_demo.wfs
+.venv/bin/python tools/analyze_wfs.py --gate-pair pwm_h,pwm_l --t-start 0.007 --t-stop 0.008 demo_cl.wfs
+
+# 2) Run the built-in Step-by-Step demo (validate -> compile -> closed-loop -> 240-pt FRA -> Scope)
+.venv/bin/python user_config/projects/demo_buck_48v12v/04_run_sim.py --mode closed-loop --fra --open-scope
+
+# 3) Compare against bench CSV data & inspect in Scope (A/B cursors, FFT/THD, CSV overlay)
+.venv/bin/python tools/compare_bench.py --help
+.venv/bin/python tools/open_scope.py demo_cl.wfs
 ```
 
-**Expected terminal output**:
-
-```text
-USER_SIM (closed-loop) PASS: vout_steady=11.993 V (pp=0.103 V), il_peak=9.895 A, shoot_through=0, overruns=0, ost=0
-Summary: vout_mean=11.994 V, vout_pp=0.1028 V, shoot_through=0, wfs=.../out/demo_buck_48v12v_closed-loop.wfs
-```
-
-### 5.2 Route B: Integrate Your Own Plant Parameters & C99 Control Code via `user_config/`
-
-Full parameter definitions, SI units, allowed bounds, cross-field rules, and SDK contracts are documented in [**`DC/USER_CONFIG_MANUAL.md`**](DC/USER_CONFIG_MANUAL.md):
-
-```sh
-# 1) Copy the 4-step template to your own project folder (outputs go under out/, ignored by Git)
-cp -r user_config/template_step_by_step user_config/projects/my_buck
-
-# 2) Edit your specs and C control law:
-#    - 01_sim_config.json    : Vin/Vref/L/C/Load/f_sw/Deadband/ADC spans/ISR delay/FRA (with IDE Schema hover hints)
-#    - 02_user_controller.h  : Pure C99 control law (keep USER_CTRL_FS_HZ == f_sw_hz)
-#    - 03_user_plant.c       : No edits needed for synchronous Buck; edit ODEs/signals only when changing topology
-
-# 3) Zero-cost pre-flight validation (catches ADC saturation, ISR overruns, Nyquist violations, and Fs mismatch)
-.venv/bin/python user_config/projects/my_buck/04_run_sim.py --validate-only --fra
-
-# 4) One-click compile, simulate, and verify open-loop & closed-loop
-.venv/bin/python user_config/projects/my_buck/04_run_sim.py --mode open-loop
-.venv/bin/python user_config/projects/my_buck/04_run_sim.py --mode closed-loop --fra --open-scope
-```
-
-> Using **Claude Code / Codex / Cursor**? Copy [`user_config/AGENT_PROMPT_TEMPLATE.md`](user_config/AGENT_PROMPT_TEMPLATE.md) directly into your prompt and point your agent to [`AGENTS.md`](AGENTS.md), [`DC/USER_CONFIG_MANUAL.md`](DC/USER_CONFIG_MANUAL.md), and [`DC/AGENT_WORKFLOW_GUIDE.md`](DC/AGENT_WORKFLOW_GUIDE.md).
-
-### 5.3 Route C: 240-Point Multi-Core Virtual FRA, Auto-Design & Bode Overlay
-
-```sh
-# 1) Run 240-pt parallel closed-loop FRA sweep + plant de-embedding + 3P3Z auto-design + C99 float32_t export
-PYTHONPATH=.:scope .venv/bin/python tools/fra_sweep.py   --runner ./bin/buck_vmc_sim   --mode complete_loop   --ctrl-json topologies/buck_vmc/buck_vmc_ctrl_baseline.json   --auto-design --target-fc 7000 --target-pm 55   --out-csv user_config/projects/demo_buck_48v12v/out/loop_before.csv   --out-ctrl-json user_config/projects/demo_buck_48v12v/out/ctrl_tuned.json   --out-ctrl-h user_config/projects/demo_buck_48v12v/out/ctrl_tuned.h
-
-# 2) Re-verify the tuned 3P3Z controller at the switching level
-PYTHONPATH=.:scope .venv/bin/python tools/fra_sweep.py   --runner ./bin/buck_vmc_sim   --mode complete_loop   --ctrl-json user_config/projects/demo_buck_48v12v/out/ctrl_tuned.json   --out-csv user_config/projects/demo_buck_48v12v/out/loop_after.csv
-
-# 3) Open Bode plot in the unified Scope UI (click "+ 叠加对比 CSV" to overlay loop_before.csv)
-.venv/bin/python tools/open_scope.py user_config/projects/demo_buck_48v12v/out/loop_after.csv
-```
-
-### 5.4 Route D: B2 External Control Plugin (`--ctrl-plugin`) & CMake Full Rebuild
+### 5.5 Route E: B2 External Control Plugin (`--ctrl-plugin`) & CMake Full Rebuild
 
 ```sh
 # Compile only your control shared library and attach it to a precompiled simulator binary
@@ -212,17 +202,19 @@ cmake --build build_out --parallel
 
 ```text
 PWR_SIM_YS/
-├── user_config/              # Step-by-Step user template, JSON Schema, demo_buck_48v12v & AI prompt template
-├── include/sim_ys/           # Public Open-Core C ABI headers (4 stable headers)
-├── peripherals/              # Chip-agnostic DSP peripheral behavioral layer (PWM/PFM/PS/ADC/DAC/COMP/XBAR/FRA)
-├── devices/                  # C99 MOSFET/diode power primitives, analog comparators/ZCD, digital logic
+├── mcp/sim_ys_mcp/           # 8-tool local stdio MCP server, locked_hardware guard & BudgetGuard rollback
+├── user_config/              # sim_spec.schema.json, Step-by-Step template, demo_buck_48v12v & ucc28180_082511
+├── mcu_adapters/             # C2000 F28004x DriverLib & register-shadow SIL adapter
+├── include/sim_ys/           # Public Open-Core C ABI headers (102 exported symbols)
+├── peripherals/              # Chip-agnostic DSP peripherals (PWM/PFM/PS/ADC/DAC/COMP/XBAR/FRA/EventTrace/FaultInject/CircuitBridge)
+├── devices/                  # C99 MOSFET/diode power primitives, analog comparators/ZCD/ABM & digital logic
 ├── control/                  # C99 filters, compensators (exact H(z) SimDiscreteTf), Clarke/Park/PLL
 ├── power_control_tools/      # Controller synthesis, phase unwrap, Fc/PM/GM/Ms/Mt, de-embedding & auto-design
-├── topologies/               # Buck VMC / Buck PCMC / LLC half-bridge open topologies
-├── scope/                    # Unified PySide6 + PyQtGraph time-domain & Bode desktop Scope
+├── topologies/               # Buck VMC / Buck PCMC / LLC half-bridge & Boost/LLC/DAB MNA specs
+├── scope/                    # PySide6 + PyQtGraph Scope (time/Bode/cursors/FFT/THD/bench overlay/jump-to-anomaly)
 ├── python/sim_ys/            # Python ctypes bindings & lightweight helper API
-├── tools/                    # fra_sweep.py / analyze_wfs.py / validate_user_config.py / open_scope.py
-├── examples/ & configs/      # B2 plugin, buck_mna_demo, ABM behavioral examples & MNA netlist config
+├── tools/                    # run_matrix / diagnose_run / validate_sim_spec / fra_sweep / compare_bench / render_mna_svg / ai_tuning_demo / open_scope
+├── examples/ & configs/      # F28004x Buck SIL, mna_netlist_runner, B2 plugin, Boost/LLC/DAB MNA netlists & ABM examples
 ├── DC/                       # Setup guide, ABM/logic manuals, UCC28180 manual & measured showcase assets
 ├── lib/ & bin/               # Sanitized sim_ys_core dual-platform binaries (macOS arm64 + Win11 x64)
 ├── setup_env.sh / .ps1       # One-click Python environment setup for macOS and Windows
@@ -233,14 +225,14 @@ PWR_SIM_YS/
 
 ## 7. Documentation
 
-Start with the [step-by-step analog modeling guide](DC/ANALOG_AGENT_STEP_BY_STEP.md). Behavioral device guides cover [logic](DC/LOGIC_DEVICES.md), [analog devices](DC/ANALOG_DEVICE_INTERFACES.md), [signal blocks](DC/ABM_SIGNAL_INTERFACES.md) and [circuit assembly](DC/ANALOG_ABM.md).
-
-- [Setup & Troubleshooting Guide (`DC/SETUP_GUIDE.md`)](DC/SETUP_GUIDE.md)
-- [Step 1–4 Parameter Dictionary & SDK Manual (`DC/USER_CONFIG_MANUAL.md`)](DC/USER_CONFIG_MANUAL.md)
+- [MCP Server Setup & 8-Tool Reference (`mcp/sim_ys_mcp/README.md`)](mcp/sim_ys_mcp/README.md)
+- [C2000 F28004x SIL Adapter Guide (`mcu_adapters/c2000_f28004x/README.md`)](mcu_adapters/c2000_f28004x/README.md)
+- [`sim_spec.v1` JSON Schema](user_config/sim_spec.schema.json) · [`diagnosis.v1` JSON Schema](tools/schemas/diagnosis.schema.json)
+- [Setup & Troubleshooting (`DC/SETUP_GUIDE.md`)](DC/SETUP_GUIDE.md) · [Step 1–4 Manual (`DC/USER_CONFIG_MANUAL.md`)](DC/USER_CONFIG_MANUAL.md)
+- [Step-by-Step Analog Modeling (`DC/ANALOG_AGENT_STEP_BY_STEP.md`)](DC/ANALOG_AGENT_STEP_BY_STEP.md) · [ABM (`DC/ANALOG_ABM.md`)](DC/ANALOG_ABM.md) · [Logic (`DC/LOGIC_DEVICES.md`)](DC/LOGIC_DEVICES.md) · [Analog Interfaces (`DC/ANALOG_DEVICE_INTERFACES.md`)](DC/ANALOG_DEVICE_INTERFACES.md) · [ABM Signal Blocks (`DC/ABM_SIGNAL_INTERFACES.md`)](DC/ABM_SIGNAL_INTERFACES.md)
 - [SIMPLIS Netlist to Modifiable C Circuit: UCC28180 PFC (`DC/SIMPLIS_TO_C_UCC28180.md`)](DC/SIMPLIS_TO_C_UCC28180.md)
-- [AI Agent Peripheral Modeling, C2000/STM32 Mapping & Troubleshooting (`DC/AGENT_WORKFLOW_GUIDE.md`)](DC/AGENT_WORKFLOW_GUIDE.md)
+- [AI Agent Peripheral Modeling (`DC/AGENT_WORKFLOW_GUIDE.md`)](DC/AGENT_WORKFLOW_GUIDE.md) · [Agent Rules (`AGENTS.md`)](AGENTS.md)
 - [`user_config/` Overview](user_config/README.md) · [`01_sim_config.schema.json`](user_config/01_sim_config.schema.json) · [AI Prompt Template](user_config/AGENT_PROMPT_TEMPLATE.md)
-- [Agent Engineering Instructions (`AGENTS.md`)](AGENTS.md)
 - [Open-Shell License (`LICENSE`)](LICENSE) · [Core Binary License (`CORE_BINARY_LICENSE.md`)](CORE_BINARY_LICENSE.md)
 
 ---
@@ -248,12 +240,11 @@ Start with the [step-by-step analog modeling guide](DC/ANALOG_AGENT_STEP_BY_STEP
 ## 8. Verification Scope & Engineering Boundaries
 
 - **Verified**:
-  - All 4 Open-Core security and isolation gates pass (symbol allowlist, sanitized binaries, zero core solver sources in archive, isolated black-box consumer test suite);
-  - `user_config/template_step_by_step/` and `demo_buck_48v12v/` pass parameter/header rate checks, open/closed-loop waveform verification, and 240-pt Virtual FRA + `3P3Z` closed-loop re-verification;
-  - All 58 unit, ODE torture, MNA-DAE, ABM/logic, DSP peripheral, FRA, Scope, and config-validator tests pass on the maintained development source baseline.
+  - All 4 Open-Core security and isolation gates pass on both macOS arm64 and Windows 11 x64 (MSVC) CI (`102` symbol allowlist, sanitized binaries, zero core solver sources in archive, isolated black-box consumer test suite covering `sim_spec`/`MCP`/`mna_netlist_runner`);
+  - Full development baseline (`113` C99 and Python tests) passes across `TR-BDF2` / energy + Zeno V&V, `POP` periodic steady state, sparse LU, Boost/LLC/DAB MNA netlists, F28004x SIL adapter, fault injection, 240-pt Virtual FRA, MCP closed-loop tuning, bench comparison, and Scope.
 - **Explicit Boundaries**:
   - Models assume declared lumped circuit parameters (plus explicit `Coss`/`Ron`/ESR); **simulation PASS does not certify physical PCB layout, gate-drive parasitics, thermal margins, EMI/EMC, or high-voltage isolation**;
-  - `user_config/template_step_by_step/` defaults to synchronous Buck; other topologies (Boost/LLC/PSFB/DAB) require implementing their corresponding plant equations in `03_user_plant.c` and independent verification.
+  - `user_config/template_step_by_step/` defaults to synchronous Buck; other topologies can use [declarative MNA netlists](configs/boost_mna_netlist.json) or custom ODEs in `03_user_plant.c` with independent verification.
 
 ---
 
@@ -271,7 +262,7 @@ Power Electronics · Digital Power · Embedded Control · Control Algorithms
 
 ![WeChat Official Account QR (Switching Power Supply Simulation & Practical Design)](DC/assets/wechat_official_account.jpg)
 
-> For bug reports, please include your OS, Python version, config file (`01_sim_config.json`), expected behavior, actual output/error, and Scope screenshots where applicable. For **commercial licensing or custom collaboration**, please contact the author directly via Email or WeChat.
+> For bug reports, please include your OS, Python version, config file (`01_sim_config.json` or `sim_spec.json`), expected behavior, actual output/error, and Scope screenshots where applicable. For **commercial licensing or custom collaboration**, please contact the author directly via Email or WeChat.
 
 ---
 
