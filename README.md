@@ -2,7 +2,7 @@
 
 **简体中文** | [English](README_EN.md)
 
-> **AI-First 开关电源仿真与数字控制闭环验证引擎（AI-First CAE · Release `v0.3.1`）**
+> **AI-First 开关电源仿真与数字控制闭环验证引擎（AI-First CAE · Release `v0.3.2`）**
 
 不同于为人类鼠标点击设计的传统商业 GUI 仿真器（PLECS / SIMPLIS / LTspice / Simulink），**PWR_SIM_YS** 天生为 **AI Agent 自主闭环研发**而构建：**文本契约驱动 + 纯 C99 毫秒级无头求解 + 因果结构化诊断 JSON + 8 原语本地 MCP 服务 + 硬件高保真 DSP 外设与 F28004x SIL 适配器**——工程师定好拓扑、锁定硬件约束与验收红线，即可交由 AI 自主修改控制律、并发跑回归矩阵与 Virtual FRA、依据诊断根因自动迭代并交付波形证据，最终由工程师用统一桌面示波器（Scope）与离线 HTML 报告签核。
 
@@ -56,7 +56,7 @@ flowchart TD
 
 ---
 
-## 2. 核心能力矩阵（`v0.3.1`）
+## 2. 核心能力矩阵（`v0.3.2`）
 
 | 模块 | 关键能力 | 对应目录 / 入口 |
 | :--- | :--- | :--- |
@@ -65,7 +65,7 @@ flowchart TD
 | **去 IDE 化 AI 验收伴侣与增强 Scope** | 零配置轻量级人类签核端（自动识别网表/工程、拓扑预览 + 一键调起 Scope）；Scope 支持双光标（`Δt, 1/Δt, Δy`）、RMS/AVG/P2P/THD/FFT、实测 CSV 叠加及异常时间窗跳转 | [`tools/open_companion.py`](tools/open_companion.py)、[`tools/compare_bench.py`](tools/compare_bench.py)、`scope/`、[`tools/open_scope.py`](tools/open_scope.py) |
 | **C2000 F28004x SIL 与故障注入** | 主机侧无修改回放 F28004x ePWM/ADC/CMPSS/XBAR DriverLib 与位域影子寄存器（与原生 DSP 零误差）；支持注入 ISR 抖动、ADC 卡死与 PWM 丢脉冲 | [`mcu_adapters/c2000_f28004x/`](mcu_adapters/c2000_f28004x/README.md)、[`examples/f28004x_buck_sil/`](examples/f28004x_buck_sil/)、[`peripherals/dsp_fault_inject.h`](peripherals/dsp_fault_inject.h) |
 | **声明式多拓扑 MNA 与 SVG** | 无需手写 ODE：通过 `bin/mna_netlist_runner` 直接运行声明式 Buck / Boost / LLC / DAB 网表并生成可读拓扑 SVG（同时兼容 `--netlist` 与位置参数） | [`peripherals/dsp_circuit_bridge.h`](peripherals/dsp_circuit_bridge.h)、[`tools/render_mna_svg.py`](tools/render_mna_svg.py)、[`configs/`](configs/)、[`topologies/`](topologies/) |
-| **Open-Core 数值求解内核** | `102` 个公开 `sim_ys_*`/`wfs_writer_*` ABI（`sim_ys_version_string() == "0.3.1"`）：刚性变步长 `TR-BDF2`、稀疏 LU `MNA-DAE`、**POP** 周期稳态、`.ckpt` 快照、能量/Zeno V&V 及 Windows UTF-8 `.wfs` 原子覆盖写入（`MoveFileExW`） | `lib/`、`include/sim_ys/`、`python/sim_ys/` |
+| **Open-Core 数值求解内核** | `102` 个公开 `sim_ys_*`/`wfs_writer_*` ABI（`sim_ys_version_string() == "0.3.2"`）：刚性变步长 `TR-BDF2`、稀疏 LU `MNA-DAE`、**POP** 周期稳态、`.ckpt` 快照、能量/Zeno V&V 及 Windows UTF-8 `.wfs` 原子覆盖写入（`MoveFileExW`） | `lib/`、`include/sim_ys/`、`python/sim_ys/` |
 | **芯片无关 DSP 外设层** | 兼容 TI C2000 / STM32G474 语义：`PWM` / `PFM` / `Phase-Shift`、`ZERO` 装载、`RED/FED` 死区、`16` 通道 ADC SOC/EOC、`DAC+斜坡`、`COMP+LEB`、`XBAR CBC/OST` 与 `DspWarmCheckpoint` | [`peripherals/`](peripherals/dsp_subsystem.h)、[`DC/AGENT_WORKFLOW_GUIDE.md`](DC/AGENT_WORKFLOW_GUIDE.md) |
 | **240 点 Virtual FRA 与精确 $H(z)$** | C99 `3x3` 正交解调探头、饱和缩幅、相位解缠绕、`Fc/PM/GM/Ms/Mt`、控制器反嵌与 `3P3Z` 等单文件 `float32_t` C99 生成；精确 `SimDiscreteTf` | [`tools/fra_sweep.py`](tools/fra_sweep.py)、`control/`、`power_control_tools/` |
 | **台架 CSV 对标与升级版 Scope** | `compare_bench.py` 时/频域台架实测对比与偏差统计；Scope 支持双光标（`Δt, 1/Δt, Δy`）、RMS/AVG/P2P/THD/FFT、实测 CSV 叠加及异常时间窗跳转 | [`tools/compare_bench.py`](tools/compare_bench.py)、`scope/`、[`tools/open_scope.py`](tools/open_scope.py) |
@@ -240,6 +240,7 @@ PWR_SIM_YS/
 
 ## 8. 验证范围与工程边界
 
+- [x] `v0.3.2` 热修复更新：修复 Windows 11 + Python 3.12 下 Scope GUI 打开 `.wfs` 时因 `os.stat` 与 `os.fstat` 文件身份字段差异误报 `无法读取归档数组 arrays/time-0.npy: 结果文件已更新，请重新打开` 的问题（`scope/waveform_scope/archive.py`），并强化 Gate 4D/4F 实测 `load_capture` 数组加载验证。
 - [x] `v0.3.1` 维护更新：修复 Windows MSVC `.wfs` 二次覆盖失败（内核改用 UTF-8 转宽字符 + `MoveFileExW` 原子替换）、对齐 `sim_ys_version_string() == "0.3.1"`、补齐 `buck_pcmc_demo --help`、修复 `render_mna_svg.py` CLI 与 SVG 文本渲染，并引入 `Physics Eye`、MCP `physical_preflight`/`Doom-Loop Guard` 与去 IDE `open_companion.py`。
 
 - **当前已验证项**：

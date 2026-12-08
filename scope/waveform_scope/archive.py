@@ -117,7 +117,9 @@ def archive_case(path):
 
 
 def file_identity(stat):
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+    if os_name == "posix":
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+    return stat.st_size, stat.st_mtime_ns
 
 
 def stored_array(file, stream, info, count):
@@ -202,7 +204,10 @@ class ArrayCache:
                     return self.arrays[key]
                 self.check_identity(self.path.stat())
                 with self.path.open("rb") as file:
-                    self.check_identity(fstat(file.fileno()))
+                    if os_name == "posix":
+                        self.check_identity(fstat(file.fileno()))
+                    else:
+                        self.check_identity(self.path.stat())
                     with ZipFile(file) as archive:
                         info = archive.getinfo(member)
                         with archive.open(info) as stream:
@@ -210,7 +215,10 @@ class ArrayCache:
                                 array = stored_array(file, stream, info, axis["count"])
                             else:
                                 array = np.load(stream, allow_pickle=False)
-                    self.check_identity(fstat(file.fileno()))
+                    if os_name == "posix":
+                        self.check_identity(fstat(file.fileno()))
+                    else:
+                        self.check_identity(self.path.stat())
                 if (not isinstance(array, np.ndarray) or array.shape != (axis["count"],)
                         or array.dtype.kind not in "buif" or (is_time and not valid_time_axis(array, axis))):
                     raise ValueError(f"归档数组 {member} 与索引不一致")

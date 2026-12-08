@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | **English**
 
-> **AI-First Switching Power Supply & Digital Control Verification Engine (AI-First CAE · Release `v0.3.1`)**
+> **AI-First Switching Power Supply & Digital Control Verification Engine (AI-First CAE · Release `v0.3.2`)**
 
 Unlike commercial GUI simulators built for human mouse clicks (PLECS / SIMPLIS / LTspice / Simulink), **PWR_SIM_YS** is engineered from the ground up as an **AI-Agent-native CAE kernel**: **text-contract driven (`sim_spec.v1`) + pure-C99 millisecond headless execution + causal structured `diagnosis.v1` JSON (`< 4 KB`) + 8-tool local `sim-ys-mcp` server + hardware-faithful DSP & F28004x SIL adapters**. Engineers lock the topology, hardware bounds, and acceptance redlines; AI iterates on C99 control laws, runs concurrent scenario matrices and 240-pt Virtual FRA, diagnoses root causes, and delivers signed HTML + `.wfs` evidence for human Scope review.
 
@@ -56,7 +56,7 @@ Verified end-to-end with [`user_config/projects/demo_buck_48v12v/`](user_config/
 
 ---
 
-## 2. Capability Matrix (`v0.3.1`)
+## 2. Capability Matrix (`v0.3.2`)
 
 | Module | Capabilities | Location / Entry Point |
 | :--- | :--- | :--- |
@@ -65,7 +65,7 @@ Verified end-to-end with [`user_config/projects/demo_buck_48v12v/`](user_config/
 | **De-IDE AI Companion & Enhanced Scope UI** | Zero-config human sign-off companion (auto-discovers netlists/projects, topology SVG preview + Scope launcher); Scope adds A/B cursors (`Δt, 1/Δt, Δy`), RMS/AVG/P2P/THD/FFT, bench overlay & jump-to-anomaly window | [`tools/open_companion.py`](tools/open_companion.py), [`tools/compare_bench.py`](tools/compare_bench.py), `scope/`, [`tools/open_scope.py`](tools/open_scope.py) |
 | **C2000 F28004x SIL & Fault Injection** | Host-side replay of unmodified F28004x ePWM/ADC/CMPSS/XBAR DriverLib & bit-field shadows (zero delta vs native DSP); injectable ISR jitter, stuck ADC, and dropped PWM pulses | [`mcu_adapters/c2000_f28004x/`](mcu_adapters/c2000_f28004x/README.md), [`examples/f28004x_buck_sil/`](examples/f28004x_buck_sil/), [`peripherals/dsp_fault_inject.h`](peripherals/dsp_fault_inject.h) |
 | **Declarative MNA Topologies & SVG** | Zero-custom-ODE execution for Buck / Boost / LLC / DAB netlists via `bin/mna_netlist_runner` plus declarative SVG schematic rendering (accepting both `--netlist` and positional args) | [`peripherals/dsp_circuit_bridge.h`](peripherals/dsp_circuit_bridge.h), [`tools/render_mna_svg.py`](tools/render_mna_svg.py), [`configs/`](configs/), [`topologies/`](topologies/) |
-| **Open-Core Numerical Kernel** | `102` exported `sim_ys_*`/`wfs_writer_*` symbols (`sim_ys_version_string() == "0.3.1"`): stiff `TR-BDF2`, sparse-LU `MNA-DAE`, **POP** periodic steady-state, `.ckpt` snapshots, energy/Zeno V&V & Windows UTF-8 `.wfs` atomic overwrite (`MoveFileExW`) | `lib/`, `include/sim_ys/`, `python/sim_ys/` |
+| **Open-Core Numerical Kernel** | `102` exported `sim_ys_*`/`wfs_writer_*` symbols (`sim_ys_version_string() == "0.3.2"`): stiff `TR-BDF2`, sparse-LU `MNA-DAE`, **POP** periodic steady-state, `.ckpt` snapshots, energy/Zeno V&V & Windows UTF-8 `.wfs` atomic overwrite (`MoveFileExW`) | `lib/`, `include/sim_ys/`, `python/sim_ys/` |
 | **Chip-Agnostic DSP Peripherals** | TI C2000 / STM32G474 compatible `PWM` / `PFM` / `Phase-Shift`, `ZERO` shadow loads, `RED/FED` deadband, `16`-channel ADC SOC/EOC, `DAC + slope`, `COMP + LEB`, `XBAR CBC/OST`, `DspWarmCheckpoint` | [`peripherals/`](peripherals/dsp_subsystem.h), [`DC/AGENT_WORKFLOW_GUIDE.md`](DC/AGENT_WORKFLOW_GUIDE.md) |
 | **240-pt Virtual FRA & Exact $H(z)$** | Zero-`malloc` C99 `3x3` quadrature demodulator, auto back-off, phase unwrap, `Fc/PM/GM/Ms/Mt`, controller de-embedding & `3P3Z` C99 codegen; exact `SimDiscreteTf` | [`tools/fra_sweep.py`](tools/fra_sweep.py), `control/`, `power_control_tools/` |
 | **Bench CSV Comparison & Scope UI** | `compare_bench.py` time/Bode CSV alignment against lab data; Scope adds A/B cursors (`Δt, 1/Δt, Δy`), RMS/AVG/P2P/THD/FFT, bench overlay & jump-to-anomaly window | [`tools/compare_bench.py`](tools/compare_bench.py), `scope/`, [`tools/open_scope.py`](tools/open_scope.py) |
@@ -240,6 +240,7 @@ PWR_SIM_YS/
 
 ## 8. Verification Scope & Engineering Boundaries
 
+- **`v0.3.2` Hotfix Release**: Fixes Windows 11 + Python 3.12 Scope `.wfs` array read failure caused by `os.stat`/`os.fstat` identity mismatches in `scope/waveform_scope/archive.py`, and strengthens Gate 4D/4F with full `load_capture` verification.
 - **`v0.3.1` Maintenance & AI-Harness Release**: Fixes Windows MSVC `.wfs` overwrite failures via UTF-8 to UTF-16 `MoveFileExW` atomic replacement, aligns `sim_ys_version_string() == "0.3.1"`, adds `buck_pcmc_demo --help`, fixes `render_mna_svg.py` CLI/CSS rendering, and ships `Physics Eye`, MCP `physical_preflight`/`Doom-Loop Guard`, and De-IDE `open_companion.py`.
 
 - **Verified**:
