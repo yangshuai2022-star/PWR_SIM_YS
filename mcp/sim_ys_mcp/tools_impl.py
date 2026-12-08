@@ -98,44 +98,136 @@ def _run_matrix(spec, output, ledger, run_id, *, scenarios=None, workers=None):
                                      out_dir=output, ledger=ledger, run_id=run_id)
 
 
-def sim_validate(project_dir, spec_path=None):
+def _physical_preflight(config):
+    plant = config.get("plant", {})
+    dsp = config.get("dsp_peripherals", {})
+    vin = plant.get("vin_v")
+    vref = plant.get("vref_target_v")
+    l_h = plant.get("l_h")
+    f_sw = dsp.get("f_sw_hz")
+    r_vals = [r for r in (plant.get("r_load_init_ohm"), plant.get("r_load_step_ohm"))
+              if isinstance(r, (int, float)) and r > 0]
+    if not all(isinstance(v, (int, float)) and v > 0 for v in (vin, vref, l_h, f_sw)) or not r_vals:
+        return None
+    duty_est = min(max(vref / vin, 0.0), 1.0)
+    il_ripple_a = vref * (1.0 - duty_est) / (l_h * f_sw)
+    il_peak_est_a = (vref / min(r_vals)) + 0.5 * il_ripple_a
+    ocp = dsp.get("ocp_limit_a")
+    adc_il = dsp.get("adc_il_span_a")
+    isr_delay = dsp.get("isr_exec_delay_s")
+    d_min, d_max = dsp.get("duty_min"), dsp.get("duty_max")
+
+    warnings = []
+    ocp_headroom = (ocp - il_peak_est_a) if isinstance(ocp, (int, float)) else None
+    adc_headroom = (adc_il - il_peak_est_a) if isinstance(adc_il, (int, float)) else None
+    isr_util_pct = (isr_delay * f_sw * 100.0) if isinstance(isr_delay, (int, float)) else None
+    if ocp_headroom is not None and ocp_headroom < 1.0:
+        warnings.append(f"Estimated peak IL {il_peak_est_a:.2f} A is near/above ocp_limit_a {ocp:.2f} A.")
+    if adc_headroom is not None and adc_headroom < 0.5:
+        warnings.append(f"Estimated peak IL {il_peak_est_a:.2f} A leaves low margin under adc_il_span_a {adc_il:.2f} A.")
+    if isr_util_pct is not None and isr_util_pct > 75.0:
+        warnings.append(f"ISR execution delay consumes {isr_util_pct:.1f}% of switching period (>75%).")
+    if isinstance(d_min, (int, float)) and isinstance(d_max, (int, float)) and not (d_min <= duty_est <= d_max):
+        warnings.append(f"Estimated steady duty {duty_est:.3f} is outside [{d_min}, {d_max}].")
+    return {
+        "duty_est": round(duty_est, 4),
+        "il_ripple_a": round(il_ripple_a, 4),
+        "il_peak_est_a": round(il_peak_est_a, 4),
+        "ocp_headroom_a": round(ocp_headroom, 4) if ocp_headroom is not None else None,
+        "adc_il_headroom_a": round(adc_headroom, 4) if adc_headroom is not None else None,
+        "isr_utilization_pct": round(isr_util_pct, 2) if isr_util_pct is not None else None,
+        "warnings": warnings,
+    }
+
+
+def _allowed_tunables(spec):
+    allowed = []
+    for item in spec.get("tunable_surface", []):
+        if item.get("kind") != "config_param":
+            continue
+        entry = {"path": item["path"]}
+        if "min" in item:
+            entry["min"] = item["min"]
+        if "max" in item:
+            entry["max"] = item["max"]
+        allowed.append(entry)
+    return allowed
+
+
+def sim_validate(project_dir, spec_path=None, dry_run=True):
     """Validate the simulation specification and, where applicable, the user project."""
     project = _path(project_dir)
     path = _path(spec_path or SPEC, project)
     spec_errors, spec_warnings = validate_sim_spec_file(path)
     runner_kind = None if spec_errors else _read_json(path)["runner"]["kind"]
     checks = {"sim_spec": {"errors": spec_errors, "warnings": spec_warnings}}
+    preflight = None
     if runner_kind == "user_config" or (project / CONFIG).is_file():
         errors, warnings = validate_project_config(project / CONFIG)
         if not (project / CONTROLLER).is_file():
             errors.append(f"Missing controller header: {project / CONTROLLER}")
         checks["user_config"] = {"errors": errors, "warnings": warnings}
-    return {"status": "INVALID" if any(c["errors"] for c in checks.values()) else PASS,
-            "project_dir": str(project), "spec_path": str(path), "checks": checks}
+        if dry_run and (project / CONFIG).is_file():
+            try:
+                preflight = _physical_preflight(_read_json(project / CONFIG))
+            except ValueError:
+                preflight = None
+    result = {"status": "INVALID" if any(c["errors"] for c in checks.values()) else PASS,
+              "project_dir": str(project), "spec_path": str(path), "checks": checks}
+    if preflight is not None:
+        result["physical_preflight"] = preflight
+    return result
 
 
 def _override_assignments(spec, overrides):
     locked = {name: _path_parts(name) for name in spec["locked_hardware"]}
     tunables = {_path_parts(t["path"]): t for t in spec["tunable_surface"] if t["kind"] == "config_param"}
+    allowed = _allowed_tunables(spec)
+    allowed_paths = [item["path"] for item in allowed]
     assignments = {}
     for path, value in _override_leaves(overrides):
         name = ".".join(path)
         for key, locked_path in locked.items():
             if _touches_locked(path, locked_path):
-                return {}, {"status": "REJECTED_LOCKED_HARDWARE", "path": name, "locked_path": key,
-                            "message": f"{name} overlaps locked_hardware key {key}"}
+                return {}, {
+                    "status": "REJECTED_LOCKED_HARDWARE",
+                    "code": "REJECTED_LOCKED_HARDWARE",
+                    "path": name,
+                    "locked_path": key,
+                    "received": {name: value},
+                    "allowed": allowed,
+                    "message": f"{name} overlaps locked_hardware key {key}",
+                    "fix_hint": (f"Remove {name!r} from overrides; hardware keys cannot change. "
+                                 f"Use one of tunable_surface={allowed_paths} or update controller code."),
+                }
         if name in assignments:
             raise ValueError(f"Duplicate override path {name!r}")
         tunable = tunables.get(path)
         if tunable is None:
-            return {}, {"status": "REJECTED_TUNABLE_SURFACE", "path": name,
-                        "message": "Override must name a config_param in tunable_surface"}
+            return {}, {
+                "status": "REJECTED_TUNABLE_SURFACE",
+                "code": "REJECTED_TUNABLE_SURFACE",
+                "path": name,
+                "received": value,
+                "allowed": allowed,
+                "message": "Override must name a config_param in tunable_surface",
+                "fix_hint": f"Choose an allowed tunable_surface path: {allowed_paths}.",
+            }
         lo, hi = tunable.get("min"), tunable.get("max")
         if lo is not None or hi is not None:
             if (type(value) not in (float, int) or (type(value) is float and not math.isfinite(value))
                     or (lo is not None and value < lo) or (hi is not None and value > hi)):
-                return {}, {"status": "REJECTED_TUNABLE_BOUNDS", "path": name, "min": lo, "max": hi,
-                            "message": "Override must be a finite number within tunable_surface bounds"}
+                return {}, {
+                    "status": "REJECTED_TUNABLE_BOUNDS",
+                    "code": "REJECTED_TUNABLE_BOUNDS",
+                    "path": name,
+                    "min": lo,
+                    "max": hi,
+                    "received": value,
+                    "allowed": {"min": lo, "max": hi},
+                    "message": "Override must be a finite number within tunable_surface bounds",
+                    "fix_hint": f"Set {name} to a finite number inside [{lo}, {hi}].",
+                }
         assignments[name] = value
     return assignments, None
 
@@ -152,7 +244,8 @@ def sim_run(project_dir, scenario_id, overrides=None, spec_path=None, out_dir=No
 
     scenario = next((case for case in spec["scenarios"] if case["id"] == scenario_id), None)
     if scenario is None:
-        raise ValueError(f"Unknown scenario {scenario_id!r}")
+        allowed_ids = [case["id"] for case in spec["scenarios"]]
+        raise ValueError(f"Unknown scenario {scenario_id!r}; allowed={allowed_ids}")
     if assignments:
         baseline = {".".join(path): value for path, value in _override_leaves(scenario["overrides"])}
         scenario["overrides"] = baseline | assignments
@@ -226,14 +319,49 @@ class BudgetGuard:
         state.pop("last_files")
         self._save(state)
 
+    def _failed_signature(self, failures):
+        ids = []
+        for item in failures:
+            diag_raw = item.get("diagnosis_path")
+            if diag_raw and Path(diag_raw).is_file():
+                try:
+                    diag = _read_json(Path(diag_raw))
+                    bad = [a["id"] for a in diag.get("assertions", []) if not a.get("passed", True)]
+                    if bad:
+                        ids.extend(bad)
+                        continue
+                except ValueError:
+                    pass
+            ids.append(str(item.get("scenario_id", "")))
+        return sorted(set(ids))
+
+    def _strategy_hint(self, state):
+        streak = int(state.get("stagnant_streak", 0))
+        if streak < 2:
+            return None
+        sig = set(state.get("last_failed_signature", []))
+        if sig & {"pm_deg", "gm_db", "fc_hz", "ms", "mt"}:
+            return ("Doom-loop warning: manual coefficient edits failed to improve frequency margins "
+                    f"for {streak} consecutive runs. Switch strategy: call sim_fra(auto_design=True) to "
+                    "de-embed the plant and synthesize a fresh compensator.")
+        if sig & {"il_peak", "shoot_through", "shoot_through_samples", "isr_overruns", "ost_trips"}:
+            return ("Doom-loop warning: current/protection failure repeated without improvement. "
+                    "Call sim_inspect_window on suggested_zoom_windows and inspect physics_eye tags before editing.")
+        return (f"Doom-loop warning: verdict/margin stagnated for {streak} runs ({sorted(sig)}). "
+                "Inspect physics_eye tags and sim_compare regression deltas before continuing.")
+
     def report(self, state):
         rolled_back = state.get("rolled_back", False)
         last_failures = state.get("last_failures", [])
+        streak = int(state.get("stagnant_streak", 0))
         return {"session_id": self.session_id, "iterations": state["iterations"],
                 "max_iterations": self.max_iterations, "best_run": state.get("best_run"),
                 "exhausted": state["iterations"] >= self.max_iterations,
                 "rolled_back": rolled_back, "last_failures": last_failures,
-                "remaining_failures": state["best_failures"] if rolled_back else last_failures}
+                "remaining_failures": state["best_failures"] if rolled_back else last_failures,
+                "stagnant_streak": streak,
+                "doom_loop_detected": streak >= 2,
+                "strategy_hint": self._strategy_hint(state)}
 
     def exhausted(self, state):
         if state["iterations"] < self.max_iterations:
@@ -246,6 +374,20 @@ class BudgetGuard:
         margin = summary["worst_hard_margin"]
         score = [VERDICTS.index(summary["verdict"]), summary["passed_count"], margin is not None, margin]
         failures = [item for item in summary["scenarios"] if item["verdict"] != PASS]
+        signature = self._failed_signature(failures)
+        prev_score = state.get("prev_score")
+        prev_sig = state.get("last_failed_signature", [])
+        if summary["verdict"] == PASS:
+            state["stagnant_streak"] = 0
+        elif state["iterations"] == 0:
+            state["stagnant_streak"] = 0
+        elif (prev_score is not None and score <= prev_score) or (signature and signature == prev_sig and score <= (prev_score or score)):
+            state["stagnant_streak"] = int(state.get("stagnant_streak", 0)) + 1
+        else:
+            state["stagnant_streak"] = 0
+        state["prev_score"] = score
+        state["last_failed_signature"] = signature
+
         if state["iterations"] == 0 or score > state["best_score"]:
             state.update(best_run=summary["run_id"], best_score=score, best_files=files,
                          best_failures=failures)
@@ -634,8 +776,8 @@ def _tool(handler, description, required, properties):
 
 
 TOOL_SCHEMAS = [
-    _tool(sim_validate, "Validate simulation specs, user config and controller sample rate.",
-          ["project_dir"], _PROJECT),
+    _tool(sim_validate, "Validate simulation specs, user config, controller sample rate, and run fast physical dry-run preflight.",
+          ["project_dir"], {**_PROJECT, "dry_run": {"type": "boolean"}}),
     _tool(sim_run, "Run a single guarded scenario and return a compact diagnosis.v1.",
           ["project_dir", "scenario_id"], {**_PROJECT, "scenario_id": _STRING, "out_dir": _STRING,
           "overrides": {"type": "object", "description": "Nested or dotted config assignments within tunable_surface."}}),

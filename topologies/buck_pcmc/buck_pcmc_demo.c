@@ -301,7 +301,10 @@ int main(int argc, char **argv)
     const char *wfs_out = "build/buck_pcmc_demo.wfs";
     double t_stop = 0.010;
     for (int i = 1; i < argc; ++i) {
-        if (strcmp(argv[i], "--wfs-out") == 0 && i + 1 < argc) {
+        if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+            printf("Usage: buck_pcmc_demo [--wfs-out <path>] [--t-stop <sec>]\n");
+            return 0;
+        } else if (strcmp(argv[i], "--wfs-out") == 0 && i + 1 < argc) {
             wfs_out = argv[++i];
         } else if (strcmp(argv[i], "--t-stop") == 0 && i + 1 < argc) {
             t_stop = atof(argv[++i]);

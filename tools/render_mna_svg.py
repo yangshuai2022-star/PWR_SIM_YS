@@ -33,12 +33,12 @@ TERMINALS = {
     "vcvs": ("out_p", "out_n", "ctrl_p", "ctrl_n"),
 }
 STYLES = """
-text { fill: #132238; font: 13px ui-sans-serif, system-ui, sans-serif }
+text { fill: #132238; font-size: 13px; font-family: ui-sans-serif, system-ui, sans-serif }
 .title { font-size: 25px; font-weight: 700 }
 .heading { font-size: 16px; font-weight: 700 }
 .part { font-size: 15px; font-weight: 700 }
 .note, .value { fill: #385067; font-size: 12px }
-.net { fill: #145d60; font: 12px ui-monospace, monospace; font-weight: 600 }
+.net { fill: #145d60; font-size: 12px; font-family: ui-monospace, monospace; font-weight: 600 }
 .gate { fill: #754296; font-size: 12px; font-weight: 600 }
 .card { fill: white; stroke: #c5d0dc }
 .wire { fill: none; stroke: #22374d; stroke-width: 1.8; stroke-linecap: round;
@@ -252,11 +252,17 @@ def render(netlist: dict) -> ET.Element:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("netlist", type=Path)
+    parser.add_argument("netlist", nargs="?", type=Path, help="Input MNA netlist JSON file.")
+    parser.add_argument("--netlist", dest="netlist_flag", type=Path, help="Input MNA netlist JSON file (optional flag form).")
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
+    if args.netlist and args.netlist_flag and args.netlist != args.netlist_flag:
+        parser.error("Provide either positional netlist or --netlist, not two different paths.")
+    netlist_path = args.netlist_flag or args.netlist
+    if netlist_path is None:
+        parser.error("the following arguments are required: netlist (or --netlist)")
     try:
-        root = render(json.loads(args.netlist.read_text(encoding="utf-8")))
+        root = render(json.loads(netlist_path.read_text(encoding="utf-8")))
         ET.indent(root)
         ET.ElementTree(root).write(args.out, encoding="utf-8", xml_declaration=True)
     except (OSError, KeyError, TypeError, ValueError, AttributeError) as exc:

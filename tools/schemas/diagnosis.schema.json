@@ -31,6 +31,7 @@
       }
     },
     "suggested_zoom_windows": {"type": "array", "items": {"$ref": "#/definitions/zoom_window"}},
+    "physics_eye": {"$ref": "#/definitions/physics_eye"},
     "artifacts": {
       "type": "object",
       "required": ["wfs_path"],
@@ -96,6 +97,21 @@
         "t_stop_s": {"$ref": "#/definitions/time_s"},
         "reason": {"type": "string", "minLength": 1},
         "signals": {"type": "array", "items": {"type": "string", "minLength": 1}}
+      }
+    },
+    "physics_eye": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "conduction_mode": {"enum": ["CCM", "DCM", "BCM", "UNKNOWN"]},
+        "dcm_pct": {"$ref": "#/definitions/percentage"},
+        "subharmonic_detected": {"type": "boolean"},
+        "subharmonic_ratio": {"type": "number", "minimum": 0},
+        "ringing_hz": {"type": "number", "minimum": 0},
+        "ringing_damping_ratio": {"type": "number", "minimum": 0},
+        "zvs_loss_count": {"$ref": "#/definitions/count"},
+        "zvs_turnon_vds_max_v": {"type": "number", "minimum": 0},
+        "findings": {"type": "array", "maxItems": 5, "items": {"type": "string", "minLength": 1}}
       }
     }
   }

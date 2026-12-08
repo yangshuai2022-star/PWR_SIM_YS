@@ -19,6 +19,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools.analyze_wfs import _analyze_gate_pair, _channel_stats, _load_wfs
+from tools.physics_eye import analyze_physics_eye
 from tools.validate_sim_spec import validate_diagnosis_dict, validate_sim_spec_dict, validate_sim_spec_file
 
 MAX_BYTES = 4096
@@ -379,6 +380,12 @@ def _compact_diagnosis(diag: dict) -> dict:
         while len(assertions) > 1 and not fits():
             assertions.pop()
         omitted = total - len(assertions)
+    if not fits() and "physics_eye" in diag:
+        eye = diag["physics_eye"]
+        for k in ("zvs_turnon_vds_max_v", "ringing_hz", "ringing_damping_ratio", "subharmonic_ratio", "dcm_pct"):
+            eye.pop(k, None)
+        if not fits():
+            diag.pop("physics_eye", None)
     if not fits():
         diag["solver_trust"]["notes"] = "Report fields shortened to fit 4096 bytes."
         for obj, keys in (
@@ -514,12 +521,22 @@ def diagnose_run(
         artifacts["bode_csv_path"] = str(fra_csv)
     plant = (config or {}).get("plant", {})
     load_step = plant.get("load_step_t_s") if plant.get("r_load_init_ohm") != plant.get("r_load_step_ohm") else None
+    entries = {entry["id"]: entry for entry in manifest["signals"]}
+    physics_eye = analyze_physics_eye(
+        axes,
+        signals,
+        entries,
+        analysis_window,
+        load_step_t_s=load_step,
+        vin_v=plant.get("vin_v"),
+    )
     return _compact_diagnosis({
         "schema": "sim_ys.diagnosis.v1", "run_id": run_id or uuid4().hex,
         "project_name": spec["project_name"], "scenario_id": scenario_id, "verdict": verdict,
         "solver_trust": trust, "assertions": results, "first_failure_timeline": timeline,
         "saturation_profile": _saturation(stats),
         "suggested_zoom_windows": _windows(start, stop, signals, timeline, failure_time, load_step),
+        "physics_eye": physics_eye,
         "artifacts": artifacts,
     })
 
