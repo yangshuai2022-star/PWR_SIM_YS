@@ -53,6 +53,7 @@ class ScopeIpcServer(QtCore.QObject):
             sock = self.server.nextPendingConnection()
             if sock is None:
                 continue
+            sock.disconnected.connect(sock.deleteLater)
             if not sock.waitForReadyRead(250) and not sock.bytesAvailable():
                 sock.abort()
                 sock.deleteLater()
@@ -73,8 +74,11 @@ class ScopeIpcServer(QtCore.QObject):
             sock.flush()
             if sock.bytesToWrite() > 0 and sock.state() == QtNetwork.QLocalSocket.LocalSocketState.ConnectedState:
                 sock.waitForBytesWritten(200)
-            sock.disconnectFromServer()
-            sock.deleteLater()
+            # Closing the server end can discard an unread reply on a Windows named pipe.
+            timer = QtCore.QTimer(sock)
+            timer.setSingleShot(True)
+            timer.timeout.connect(sock.deleteLater)
+            timer.start(2000)
             if paths:
                 QtCore.QTimer.singleShot(0, lambda queued=tuple(paths): self._emit_open_requests(queued))
 
@@ -109,11 +113,13 @@ def notify_running_scope(
     if sock.bytesToWrite() > 0 and not sock.waitForBytesWritten(timeout_ms):
         sock.abort()
         return False
-    if sock.bytesAvailable() == 0:
-        sock.waitForReadyRead(timeout_ms)
-    reply = bytes(sock.readAll()).decode("utf-8", errors="replace")
+    deadline = QtCore.QDeadlineTimer(timeout_ms)
+    while not sock.canReadLine() and not deadline.hasExpired():
+        if not sock.waitForReadyRead(deadline.remainingTime()):
+            break
+    acknowledged = sock.canReadLine() and bytes(sock.readLine()) == b"OK\n"
     sock.disconnectFromServer()
-    return "OK" in reply
+    return acknowledged
 
 
 def open_or_reload_scope(
