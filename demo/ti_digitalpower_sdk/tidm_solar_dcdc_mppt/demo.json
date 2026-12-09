@@ -1,0 +1,16 @@
+{
+  "schema": "sim_ys.ti_reference_demo.v1",
+  "id": "tidm_solar_dcdc_mppt",
+  "design_id": "TIDM-SOLAR-DCDC",
+  "title": "TI 参考设计 · 光伏 Boost 增量电导 MPPT",
+  "topology": "等效单支路平均 Boost",
+  "control_mode": "增量电导 MPPT + 电压外环 + 电感电流内环",
+  "target_device": "F280049C",
+  "reference_url": "https://www.ti.com/lit/ug/tidu404/tidu404.pdf#page=24",
+  "fidelity": "独立 CCM 平均升压级、采样 ADC 与 100 kHz PWM。双相交错用等效总电感电流表示。",
+  "runner": "run.py",
+  "scenarios": [
+    {"id": "fixed_irradiance", "title": "从 292 V 跟踪到最大功率点"},
+    {"id": "irradiance_step", "title": "光照从 1000 降到 550 W/m² 后重新跟踪"}
+  ]
+}

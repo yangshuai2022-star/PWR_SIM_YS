@@ -1,0 +1,16 @@
+{
+  "schema": "sim_ys.ti_reference_demo.v1",
+  "id": "tida_010086_battery",
+  "design_id": "TIDA-010086",
+  "title": "TI 参考设计 · 单通道电池化成 CC/CV",
+  "topology": "双向同步 Buck · 电池等效电路",
+  "control_mode": "恒流充电转恒压、双向电流环",
+  "target_device": "F280039C",
+  "reference_url": "https://www.ti.com/tool/TIDA-010086",
+  "fidelity": "独立平均功率级、双极性电流 ADC、187.5 kHz PWM、带极化的 Thevenin 电池",
+  "runner": "run.py",
+  "scenarios": [
+    {"id": "charge_cc_cv", "title": "+5 A 恒流充电转 4.2 V 恒压"},
+    {"id": "discharge_current_step", "title": "−1 A → −3 A 放电电流阶跃"}
+  ]
+}

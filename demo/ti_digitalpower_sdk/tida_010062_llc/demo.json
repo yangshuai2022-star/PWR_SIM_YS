@@ -1,0 +1,15 @@
+{
+  "schema": "sim_ys.ti_reference_demo.v1",
+  "id": "tida_010062_llc",
+  "design_id": "TIDA-010062",
+  "title": "TIDA-010062 independent half-bridge LLC switching model",
+  "topology": "half-bridge LLC with full-wave synchronous-rectifier equivalent",
+  "control_mode": "sampled output-voltage PFM PI",
+  "target_device": "TMS320F280039C",
+  "reference_url": "https://www.ti.com/lit/ug/tiduet7g/tiduet7g.pdf",
+  "fidelity": "independent switching MNA; resonant tank, transformer magnetizing branch, sampled ADC and variable-frequency complementary PWM",
+  "runner": "run.py",
+  "scenarios": [
+    {"id": "nominal_voltage_pfm", "title": "385 V to 12 V sampled PFM voltage loop"}
+  ]
+}

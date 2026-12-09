@@ -1,0 +1,16 @@
+{
+  "schema": "sim_ys.ti_reference_demo.v1",
+  "id": "tidm_02022_multiphase_buck",
+  "design_id": "TIDM-02022",
+  "title": "48 V → 12 V 四相耦合电感 Buck",
+  "topology": "四相同步 Buck，两组负耦合电感",
+  "control_mode": "采样电压环与相电流均流修正，90° 交错 PWM",
+  "target_device": "TMS320F28P550SJ",
+  "reference_url": "https://www.ti.com/tool/TIDM-02022",
+  "fidelity": "独立 C99 开关模型，含耦合电感状态、PWM 死区和 ADC 时序",
+  "runner": "run.py",
+  "scenarios": [
+    {"id": "nominal", "title": "48 V → 12 V，约 1.5 kW 稳态均流"},
+    {"id": "load_step", "title": "约 1.0 → 1.67 kW 负载阶跃"}
+  ]
+}

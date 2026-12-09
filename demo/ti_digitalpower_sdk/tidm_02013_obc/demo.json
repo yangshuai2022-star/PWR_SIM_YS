@@ -1,0 +1,16 @@
+{
+  "schema": "sim_ys.ti_reference_demo.v1",
+  "id": "tidm_02013_obc",
+  "design_id": "TIDM-02013",
+  "title": "TI 参考设计 · OBC 两级充电",
+  "topology": "图腾柱 PFC、共用直流母线、全桥 CLLLC",
+  "control_mode": "PFC 电流整形和母线调节，CLLLC 相移充电电流控制",
+  "target_device": "F280039C",
+  "reference_url": "https://www.ti.com/tool/TIDM-02013",
+  "fidelity": "两级耦合平均模型 · CLLLC 定频 FHA 包络 · 原生 ADC 与 PWM 时序",
+  "runner": "run.py",
+  "scenarios": [
+    {"id": "normal_charge", "title": "230 Vac 正常 4.8 kW 充电"},
+    {"id": "charge_power_step", "title": "230 Vac 充电功率从 3.3 kW 升到 6.0 kW"}
+  ]
+}

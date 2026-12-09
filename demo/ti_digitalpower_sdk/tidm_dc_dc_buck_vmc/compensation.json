@@ -1,0 +1,6 @@
+{
+  "fs_hz": 200000.0,
+  "source": "TIDU986A Table 12, duty per per-unit error before Vout span conversion",
+  "b_pu": [1.8741544, -3.0928031, 1.2759663],
+  "a": [1.0, -1.7053386, 0.7053386]
+}

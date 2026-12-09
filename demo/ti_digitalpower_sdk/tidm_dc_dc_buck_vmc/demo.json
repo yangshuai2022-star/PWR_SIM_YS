@@ -1,0 +1,13 @@
+{
+  "schema": "sim_ys.ti_reference_demo.v1",
+  "id": "tidm_dc_dc_buck_vmc",
+  "design_id": "TIDM-DC-DC-BUCK",
+  "title": "TI 参考设计 · 同步 Buck 电压环",
+  "topology": "同步 Buck",
+  "control_mode": "VMC",
+  "target_device": "F280049C",
+  "reference_url": "https://www.ti.com/lit/ug/tidu986a/tidu986a.pdf#page=31",
+  "fidelity": "独立开关模型 · 200 kHz PWM、12 位 ADC、2P2Z 电压环",
+  "runner": "run.py",
+  "scenarios": [{"id": "startup_load_step", "title": "9 V → 2 V 启动及负载阶跃"}]
+}

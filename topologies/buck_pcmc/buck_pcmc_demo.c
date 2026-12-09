@@ -1,6 +1,7 @@
 #include "dsp_subsystem.h"
 #include "mosfet_switch.h"
 #include "pi_pif_pid.h"
+#include "sim_json.h"
 #include "sim_ys/sim_ys_wfs.h"
 
 #include <math.h>
@@ -42,6 +43,12 @@ typedef struct {
 } BuckCtrl;
 
 typedef struct {
+    double clk_hz, f_sw_hz, deadband_s, adc_vout_span_v;
+    double adc_acquisition_s, adc_conversion_s, isr_exec_delay_s;
+    double ramp_slope_a_per_s, ocp_limit_a, sample_period_s, t_stop_s;
+} BuckTiming;
+
+typedef struct {
     WfsWriter *wfs;
     int ax_wave;
     int ch_vout, ch_il, ch_vsw;
@@ -50,6 +57,7 @@ typedef struct {
     int ch_diag_h, ch_diag_newton, ch_diag_rej, ch_diag_lu;
 
     const BuckCtrl *ctrl;
+    double i_full_scale_a;
     uint64_t samples;
     uint64_t shoot_through;
     double vout_steady_sum;
@@ -191,7 +199,7 @@ static void buck_on_sample(const DspSubsystem *dsp, double t, const double *x,
     }
 
     if (log->wfs != NULL) {
-        double dac_ramp_a = dsp_dac_get_effective_v(dsp, 0u, t) * (30.0 / 3.3);
+        double dac_ramp_a = dsp_dac_get_effective_v(dsp, 0u, t) * (log->i_full_scale_a / 3.3);
         wfs_writer_append_time(log->wfs, log->ax_wave, t);
         wfs_writer_append_f64(log->wfs, log->ch_vout, x[2]);
         wfs_writer_append_f64(log->wfs, log->ch_il, x[1]);
@@ -220,9 +228,9 @@ static void buck_on_diag(void *ctx, const SimStepDiag *d)
     }
 }
 
-static int init_wfs(BuckLog *log, double t_stop)
+static int init_wfs(BuckLog *log, double t_stop, const char *label)
 {
-    log->wfs = wfs_writer_create("Sync Buck PCMC (400V->200V, 100kHz)", 1);
+    log->wfs = wfs_writer_create(label, 1);
     if (log->wfs == NULL) return 0;
 
     log->ax_wave = wfs_writer_add_axis(log->wfs, 16384);
@@ -296,23 +304,91 @@ static int init_wfs(BuckLog *log, double t_stop)
     return 1;
 }
 
+static int load_config(const char *path, BuckPlant *plant, BuckCtrl *ctrl, BuckTiming *timing)
+{
+    SimJsonValue *root = NULL;
+    char message[256] = {0};
+    if (!sim_json_load_file(path, &root, message, sizeof(message))) {
+        fprintf(stderr, "Cannot load PCMC config %s: %s\n", path, message);
+        return 0;
+    }
+    double mosfet_g_on_s, coss_f;
+    const struct { const char *name; double *value; } fields[] = {
+        {"vin_v", &plant->vin_v}, {"vref_target_v", &ctrl->vref_target_v},
+        {"l_h", &plant->l_h}, {"r_l_ohm", &plant->r_l_ohm},
+        {"c_out_f", &plant->c_out_f}, {"r_load_init_ohm", &plant->r_load_init_ohm},
+        {"r_load_step_ohm", &plant->r_load_step_ohm}, {"load_step_t_s", &plant->load_step_t_s},
+        {"coss_f", &coss_f}, {"mosfet_g_on_s", &mosfet_g_on_s},
+        {"clk_hz", &timing->clk_hz}, {"f_sw_hz", &timing->f_sw_hz},
+        {"deadband_s", &timing->deadband_s}, {"adc_vout_span_v", &timing->adc_vout_span_v},
+        {"adc_il_span_a", &plant->i_full_scale_a}, {"adc_acquisition_s", &timing->adc_acquisition_s},
+        {"adc_conversion_s", &timing->adc_conversion_s}, {"isr_exec_delay_s", &timing->isr_exec_delay_s},
+        {"softstart_s", &ctrl->softstart_time_s},
+        {"current_command_min_a", &ctrl->min_ipeak_a}, {"current_command_max_a", &ctrl->max_ipeak_a},
+        {"voltage_kp_a_per_v", &ctrl->pi_p.kp}, {"voltage_ki_a_per_vs", &ctrl->pi_p.ki},
+        {"ramp_slope_a_per_s", &timing->ramp_slope_a_per_s},
+        {"ocp_limit_a", &timing->ocp_limit_a}, {"sample_period_s", &timing->sample_period_s},
+        {"t_stop_s", &timing->t_stop_s}
+    };
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
+        if (sim_json_get_double(root, fields[i].name, fields[i].value) <= 0 ||
+            !isfinite(*fields[i].value) || *fields[i].value <= 0.0) {
+            fprintf(stderr, "Invalid PCMC config field: %s\n", fields[i].name);
+            sim_json_free(root);
+            return 0;
+        }
+    }
+    sim_json_free(root);
+    if (ctrl->vref_target_v >= fmin(plant->vin_v, timing->adc_vout_span_v) ||
+        ctrl->min_ipeak_a >= ctrl->max_ipeak_a || ctrl->max_ipeak_a >= timing->ocp_limit_a ||
+        timing->ocp_limit_a >= plant->i_full_scale_a || plant->load_step_t_s >= timing->t_stop_s ||
+        timing->sample_period_s >= 1.0 / timing->f_sw_hz ||
+        timing->adc_acquisition_s + timing->adc_conversion_s + timing->isr_exec_delay_s >=
+            1.0 / timing->f_sw_hz ||
+        timing->clk_hz / timing->f_sw_hz < 2.0 || timing->clk_hz / timing->f_sw_hz > 65536.0 ||
+        timing->deadband_s * timing->clk_hz >= 16384.0 ||
+        timing->deadband_s * timing->f_sw_hz >= 0.5) {
+        fputs("Inconsistent PCMC model timing or limits\n", stderr);
+        return 0;
+    }
+    plant->hs.coss_f = plant->ls.coss_f = coss_f;
+    plant->hs.g_on_s = plant->ls.g_on_s = mosfet_g_on_s;
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     const char *wfs_out = "build/buck_pcmc_demo.wfs";
-    double t_stop = 0.010;
+    const char *config_path = NULL;
+    double stop_override = 0.0;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
-            printf("Usage: buck_pcmc_demo [--wfs-out <path>] [--t-stop <sec>]\n");
+            printf("Usage: buck_pcmc_demo [--config <path>] [--wfs-out <path>] [--t-stop <sec>]\n");
             return 0;
         } else if (strcmp(argv[i], "--wfs-out") == 0 && i + 1 < argc) {
             wfs_out = argv[++i];
         } else if (strcmp(argv[i], "--t-stop") == 0 && i + 1 < argc) {
-            t_stop = atof(argv[++i]);
+            char *end = NULL;
+            const char *value = argv[++i];
+            stop_override = strtod(value, &end);
+            if (end == value || *end != '\0' || !isfinite(stop_override) || stop_override <= 0.0) {
+                fputs("Invalid --t-stop\n", stderr);
+                return 2;
+            }
+        } else if (strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
+            config_path = argv[++i];
+        } else {
+            fprintf(stderr, "Invalid argument: %s\n", argv[i]);
+            return 2;
         }
     }
 
     DspSubsystem dsp;
-    dsp_subsystem_init(&dsp, 200e6); /* 200 MHz -> 5 ns/count */
+    BuckTiming timing = {
+        .clk_hz = 200e6, .f_sw_hz = 100e3, .deadband_s = 100e-9, .adc_vout_span_v = 500.0,
+        .adc_conversion_s = 0.5e-6, .isr_exec_delay_s = 5e-6, .ramp_slope_a_per_s = 0.6e6,
+        .ocp_limit_a = 25.0, .sample_period_s = 500e-9, .t_stop_s = 0.010
+    };
 
     BuckPlant plant_ctx;
     memset(&plant_ctx, 0, sizeof(plant_ctx));
@@ -338,60 +414,59 @@ int main(int argc, char **argv)
     ctrl.pi_p.kp = 0.8;
     ctrl.pi_p.ki = 1800.0;
     ctrl.pi_p.kb_aw = 1.0;
-    ctrl.pi_p.u_min = 0.5;
-    ctrl.pi_p.u_max = 22.0;
-    ctrl.pi_p.ts_s = 10e-6;
     ctrl.pi_p.int_method = SIM_INT_BACKWARD_EULER;
-    sim_pi_init(&ctrl.pi_st, 0.5);
     ctrl.vref_target_v = 200.0;
     ctrl.vref_now_v = 0.0;
     ctrl.softstart_time_s = 3e-3;
     ctrl.min_ipeak_a = 0.5;
     ctrl.max_ipeak_a = 22.0;
-    ctrl.last_dac_cmd_a = 0.5;
+    if (config_path != NULL && !load_config(config_path, &plant_ctx, &ctrl, &timing)) {
+        return 2;
+    }
+    const double t_stop = stop_override > 0.0 ? stop_override : timing.t_stop_s;
+    dsp_subsystem_init(&dsp, timing.clk_hz);
+    ctrl.pi_p.u_min = ctrl.min_ipeak_a;
+    ctrl.pi_p.u_max = ctrl.max_ipeak_a;
+    ctrl.pi_p.ts_s = 1.0 / timing.f_sw_hz;
+    sim_pi_init(&ctrl.pi_st, ctrl.min_ipeak_a);
+    ctrl.last_dac_cmd_a = ctrl.min_ipeak_a;
 
-    /* PWM1: 100 kHz UP_DOWN (max_pwm_count=1000), AHC 100 ns RED/FED, SOCA @ ZERO */
     DspPwmConfig pwm = dsp_pwm_default_config();
-    pwm.count_mode = DSP_COUNT_UP_DOWN;
-    pwm.max_pwm_count = 1000u;
-    pwm.red_counts = 20u;
-    pwm.fed_counts = 20u;
+    pwm.count_mode = config_path == NULL ? DSP_COUNT_UP_DOWN : DSP_COUNT_UP;
+    const double count_factor = pwm.count_mode == DSP_COUNT_UP_DOWN ? 2.0 : 1.0;
+    pwm.max_pwm_count = (uint32_t)llround(timing.clk_hz / (timing.f_sw_hz * count_factor));
+    pwm.red_counts = (uint32_t)llround(timing.deadband_s * timing.clk_hz);
+    pwm.fed_counts = pwm.red_counts;
     pwm.min_duty = 0.0;
     pwm.max_duty = 0.85;
     pwm.init_pcmd = 0.85;
     pwm.soca.src = DSP_SOC_SRC_ZRO;
     pwm.soca.prescale = 1u;
-    dsp_pwm_config(&dsp, 0u, &pwm);
 
-    /* ADC: SOC0 samples Vout (physical 500 V FS), SOC1 samples iL sense, ADCINT0 with 5 us delay */
     DspAdcSocConfig soc0 = dsp_adc_soc_default_config();
     soc0.trig_type = DSP_ADC_TRIG_MOD_SOCA;
     soc0.trig_id = 0u;
     soc0.sig_id = SIG_VOUT;
-    soc0.phys_span = 500.0;
+    soc0.phys_span = timing.adc_vout_span_v;
     soc0.input_is_phys = 1;
-    soc0.conv_delay_s = 0.5e-6;
-    dsp_adc_config_soc(&dsp, 0u, &soc0);
+    soc0.acq_time_s = timing.adc_acquisition_s;
+    soc0.conv_delay_s = timing.adc_conversion_s;
 
     DspAdcSocConfig soc1 = dsp_adc_soc_default_config();
     soc1.trig_type = DSP_ADC_TRIG_MOD_SOCA;
     soc1.trig_id = 0u;
     soc1.sig_id = SIG_IL_SENSE;
-    soc1.phys_span = 30.0;
-    soc1.conv_delay_s = 0.5e-6;
-    dsp_adc_config_soc(&dsp, 1u, &soc1);
+    soc1.phys_span = plant_ctx.i_full_scale_a;
+    soc1.acq_time_s = timing.adc_acquisition_s;
+    soc1.conv_delay_s = timing.adc_conversion_s;
 
-    dsp_adc_bind_int(&dsp, 0u, 1u, 5e-6, buck_adc_fast_isr, &ctrl);
-    dsp_timer_config(&dsp, 0u, 10e-6, 0.0, buck_slow_timer_isr, &ctrl);
-
-    /* DAC0: 12-bit, 30 A FS, 0.6 A/us (66e3 V/s) slope synced to ZERO */
+    const double volts_per_amp = plant_ctx.v_adc_ref_v / plant_ctx.i_full_scale_a;
     DspDacConfig dac = dsp_dac_default_config();
-    dac.phys_full_scale = 30.0;
-    dac.init_v = 0.5 * (3.3 / 30.0);
+    dac.phys_full_scale = plant_ctx.i_full_scale_a;
+    dac.init_v = ctrl.min_ipeak_a * volts_per_amp;
     dac.ramp_sync = DSP_DAC_SYNC_MOD_ZRO;
     dac.sync_mod_id = 0u;
-    dac.slope_v_per_s = 0.6e6 * (3.3 / 30.0);
-    dsp_dac_config(&dsp, 0u, &dac);
+    dac.slope_v_per_s = timing.ramp_slope_a_per_s * volts_per_amp;
 
     /* CMP0: Peak current CBC with 80 ns LEB + 35 ns prop delay -> Pre-DB CBC Reset */
     DspCompConfig cmp_cbc = dsp_comp_default_config();
@@ -402,31 +477,42 @@ int main(int argc, char **argv)
     cmp_cbc.leb_s = 80e-9;
     cmp_cbc.bind_leb_mod_id = 0;
     cmp_cbc.prop_delay_s = 35e-9;
-    dsp_comp_config(&dsp, 0u, &cmp_cbc);
 
-    /* CMP1: 25 A hardware OCP -> Post-DB OST latch off */
+    /* Model OCP observes the unfiltered current path. */
     DspCompConfig cmp_ocp = dsp_comp_default_config();
     cmp_ocp.pos_sig_id = SIG_IL_SENSE;
     cmp_ocp.neg_src = DSP_COMP_NEG_FIXED;
-    cmp_ocp.fixed_v = 25.0 * (3.3 / 30.0);
+    cmp_ocp.fixed_v = timing.ocp_limit_a * volts_per_amp;
     cmp_ocp.v_hyst_v = 0.02;
     cmp_ocp.prop_delay_s = 35e-9;
-    dsp_comp_config(&dsp, 1u, &cmp_ocp);
 
     DspXbarRule r_cbc = {.comp_id = 0u, .mod_id = 0u,
                          .polarity = DSP_XBAR_EDGE_RISING, .action = DSP_ACT_PRE_DB_CBC_RESET};
     DspXbarRule r_ocp = {.comp_id = 1u, .mod_id = 0u,
                          .polarity = DSP_XBAR_EDGE_RISING, .action = DSP_ACT_POST_DB_OST_OFF};
-    dsp_xbar_bind(&dsp, &r_cbc);
-    dsp_xbar_bind(&dsp, &r_ocp);
+    const unsigned irq_soc = config_path == NULL ? 1u : 0u;
+    if (!dsp_pwm_config(&dsp, 0u, &pwm) ||
+        !dsp_adc_config_soc(&dsp, 0u, &soc0) || !dsp_adc_config_soc(&dsp, 1u, &soc1) ||
+        !dsp_adc_bind_int(&dsp, 0u, irq_soc, timing.isr_exec_delay_s, buck_adc_fast_isr, &ctrl) ||
+        !dsp_timer_config(&dsp, 0u, ctrl.pi_p.ts_s, 0.0, buck_slow_timer_isr, &ctrl) ||
+        !dsp_dac_config(&dsp, 0u, &dac) ||
+        !dsp_comp_config(&dsp, 0u, &cmp_cbc) || !dsp_comp_config(&dsp, 1u, &cmp_ocp) ||
+        !dsp_xbar_bind(&dsp, &r_cbc) || !dsp_xbar_bind(&dsp, &r_ocp)) {
+        fputs("Invalid PCMC peripheral configuration\n", stderr);
+        return 2;
+    }
 
     BuckLog log;
     memset(&log, 0, sizeof(log));
     log.ctrl = &ctrl;
+    log.i_full_scale_a = plant_ctx.i_full_scale_a;
     log.diag_start_s = (t_stop >= 0.008) ? (t_stop - 0.0015) : (0.8 * t_stop);
     log.vout_steady_min = 1e9;
     log.vout_steady_max = -1e9;
-    if (!init_wfs(&log, t_stop)) {
+    char label[96];
+    snprintf(label, sizeof(label), "Sync Buck PCMC (%.6gV->%.6gV, %.6gkHz)",
+             plant_ctx.vin_v, ctrl.vref_target_v, timing.f_sw_hz * 1e-3);
+    if (!init_wfs(&log, t_stop, label)) {
         fprintf(stderr, "Failed to initialize WFS writer\n");
         return 1;
     }
@@ -445,7 +531,7 @@ int main(int argc, char **argv)
         .eval_signals = buck_signals
     };
     DspSimLogHooks hooks = {
-        .sample_period_s = 500e-9,
+        .sample_period_s = timing.sample_period_s,
         .log_on_edges = 1,
         .ctx = &log,
         .on_sample = buck_on_sample,
@@ -476,12 +562,13 @@ int main(int argc, char **argv)
     double vout_pp = (log.vout_steady_cnt > 0)
         ? (log.vout_steady_max - log.vout_steady_min) : 0.0;
     printf("Buck PCMC PASS: vout_steady=%.3f V (pp=%.3f V), il_peak=%.3f A, "
-           "shoot_through=%llu, overruns=%llu, ost=%u, diag_steps=%llu, wfs=%s\n",
+           "shoot_through=%llu, overruns=%llu, ost=%u, diag_steps=%llu, cbc_trips=%llu, wfs=%s\n",
            vout_mean, vout_pp, log.il_peak,
            (unsigned long long)log.shoot_through,
            (unsigned long long)dsp_adc_get_int_overruns(&dsp, 0u),
            (dsp_tz_get_flags(&dsp, 0u) & DSP_TZ_OST) ? 1u : 0u,
-           (unsigned long long)log.diag_steps, wfs_out);
+           (unsigned long long)log.diag_steps,
+           (unsigned long long)dsp.event_trace.stats.cbc_trips, wfs_out);
     return (log.shoot_through == 0 && dsp_adc_get_int_overruns(&dsp, 0u) == 0 &&
             !(dsp_tz_get_flags(&dsp, 0u) & DSP_TZ_OST)) ? 0 : 1;
 }

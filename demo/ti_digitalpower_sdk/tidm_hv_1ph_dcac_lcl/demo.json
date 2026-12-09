@@ -1,0 +1,16 @@
+{
+  "schema": "sim_ys.ti_reference_demo.v1",
+  "id": "tidm_hv_1ph_dcac_lcl",
+  "design_id": "TIDM-HV-1PH-DCAC",
+  "title": "TI 参考设计 · 单相 LCL 并网逆变器",
+  "topology": "单相单极性 PWM 全桥、LCL 滤波器、理想电网",
+  "control_mode": "电网电压 SOGI-PLL、并网 PR 电流环和采样电压前馈",
+  "target_device": "F280049C",
+  "reference_url": "https://www.ti.com/tool/TIDM-HV-1PH-DCAC",
+  "fidelity": "理想开关桥、三状态 LCL 微分方程、ADC/PWM 离散事件；独立无源阻尼",
+  "runner": "run.py",
+  "scenarios": [
+    {"id": "normal_power", "title": "110 Vac／60 Hz 并网送电 300 W"},
+    {"id": "power_step", "title": "并网功率由 160 W 升到 350 W"}
+  ]
+}

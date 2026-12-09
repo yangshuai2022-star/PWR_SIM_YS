@@ -226,6 +226,7 @@ PWR_SIM_YS/
 
 ## 7. 文档索引
 
+- [TI 公开设计参考仿真与运行命令](DC/TI_REFERENCE_DEMOS.md)
 - [MCP 客户端配置与 8 工具参考 (`mcp/sim_ys_mcp/README.md`)](mcp/sim_ys_mcp/README.md)
 - [C2000 F28004x SIL 适配器手册 (`mcu_adapters/c2000_f28004x/README.md`)](mcu_adapters/c2000_f28004x/README.md)
 - [`sim_spec.v1` JSON Schema](user_config/sim_spec.schema.json) · [`diagnosis.v1` JSON Schema](tools/schemas/diagnosis.schema.json)

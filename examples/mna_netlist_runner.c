@@ -21,6 +21,9 @@ typedef struct {
     double ref_v;
     double start_ref_v;
     double softstart_s;
+    double previous_sample_s;
+    size_t updates;
+    int pfm;
     uint32_t soc;
     uint32_t mod;
 } VoltagePi;
@@ -84,8 +87,17 @@ static void voltage_pi_isr(DspSubsystem *dsp, uint32_t int_id, double t_s, void 
     VoltagePi *pi = ctx;
     double ramp = pi->softstart_s > 0.0 ? fmin(1.0, t_s / pi->softstart_s) : 1.0;
     double ref = pi->start_ref_v + ramp * (pi->ref_v - pi->start_ref_v);
-    double duty = sim_pi_step(&pi->state, &pi->params, ref, dsp_adc_read_phys(dsp, pi->soc));
-    dsp_pwm_set_pcmd(dsp, pi->mod, duty);
+    if (pi->pfm && pi->updates > 0u) {
+        pi->params.ts_s = t_s - pi->previous_sample_s;
+    }
+    double command = sim_pi_step(&pi->state, &pi->params, ref, dsp_adc_read_phys(dsp, pi->soc));
+    if (pi->pfm) {
+        dsp_pfm_set_pcmd(dsp, pi->mod, command);
+    } else {
+        dsp_pwm_set_pcmd(dsp, pi->mod, command);
+    }
+    pi->previous_sample_s = t_s;
+    ++pi->updates;
 }
 
 static int bind_controller(DspSubsystem *dsp, const SimJsonValue *root, VoltagePi *pi)
@@ -95,23 +107,29 @@ static int bind_controller(DspSubsystem *dsp, const SimJsonValue *root, VoltageP
 
     const char *kind;
     int soc, mod;
-    if (sim_json_get_string(control, "kind", &kind) != 1 || strcmp(kind, "voltage_pi") != 0 ||
+    if (sim_json_get_string(control, "kind", &kind) != 1 ||
         sim_json_get_int(control, "soc_id", &soc) != 1 || soc < 0 || soc >= DSP_MAX_ADC_SOC ||
         sim_json_get_int(control, "mod_ch", &mod) != 1 || mod < 0 || mod >= DSP_MAX_MODULATORS ||
-        !dsp->adc_socs[soc].configured || !dsp->mods[mod].configured ||
-        dsp->mods[mod].type != DSP_MOD_PWM) return 0;
+        !dsp->adc_socs[soc].configured || !dsp->mods[mod].configured) return 0;
+    const DspModulator *output = &dsp->mods[mod];
+    if (strcmp(kind, "voltage_pfm_pi") == 0) {
+        if (output->type != DSP_MOD_PFM || output->pfm_dir != DSP_PFM_PERIOD_INC) return 0;
+        pi->pfm = 1;
+    } else if (strcmp(kind, "voltage_pi") != 0 || output->type != DSP_MOD_PWM) {
+        return 0;
+    }
 
     const DspAdcSocConfig *adc = &dsp->adc_socs[soc].cfg;
     const DspModulator *trigger = &dsp->mods[adc->trig_id];
-    if (trigger->type == DSP_MOD_PFM) return 0;
+    if (!pi->pfm && trigger->type == DSP_MOD_PFM) return 0;
     const DspSocGenConfig *soc_gen = adc->trig_type == DSP_ADC_TRIG_MOD_SOCA ?
                                     &trigger->soca : &trigger->socb;
     double period_s = (double)trigger->active_cycle_counts * dsp->count_s;
     pi->soc = (uint32_t)soc;
     pi->mod = (uint32_t)mod;
     pi->params.ts_s = period_s * (double)soc_gen->prescale;
-    pi->params.u_min = dsp->mods[mod].min_duty;
-    pi->params.u_max = dsp->mods[mod].max_duty;
+    pi->params.u_min = pi->pfm ? 0.0 : output->min_duty;
+    pi->params.u_max = pi->pfm ? 1.0 : output->max_duty;
     pi->params.int_method = SIM_INT_TUSTIN;
     double exec_delay_s = 0.0;
     if (sim_json_get_double(control, "ref_v", &pi->ref_v) != 1 ||
@@ -122,7 +140,7 @@ static int bind_controller(DspSubsystem *dsp, const SimJsonValue *root, VoltageP
         sim_json_get_double(control, "exec_delay_s", &exec_delay_s) < 0 ||
         pi->softstart_s < 0.0 || sim_pi_validate(&pi->params) != 0) return 0;
 
-    sim_pi_init(&pi->state, dsp->mods[mod].shadow_duty_a);
+    sim_pi_init(&pi->state, pi->pfm ? output->shadow_pcmd : output->shadow_duty_a);
     return dsp_adc_bind_int(dsp, 0u, pi->soc, exec_delay_s, voltage_pi_isr, pi);
 }
 
@@ -222,6 +240,9 @@ int main(int argc, char **argv)
            s.finite, s.shoot_through, (unsigned long long)dsp_adc_get_int_overruns(&dsp, 0u));
     if (s.duration > 0.0) {
         printf(" vout_mean=%.9g vout_p2p=%.9g", s.area / s.duration, s.max_v - s.min_v);
+    }
+    if (pi.pfm) {
+        printf(" controller_updates=%zu", pi.updates);
     }
     printf("\n");
     rc = (s.finite && s.shoot_through == 0u) ? 0 : 1;

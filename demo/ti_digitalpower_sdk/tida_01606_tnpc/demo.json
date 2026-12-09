@@ -1,0 +1,16 @@
+{
+  "schema": "sim_ys.ti_reference_demo.v1",
+  "id": "tida_01606_tnpc",
+  "design_id": "TIDA-01606",
+  "title": "Independent three-phase T-type NPC active-front-end onboarding demo",
+  "topology": "bidirectional three-phase three-level T-type NPC active front end",
+  "control_mode": "sampled phase-current PI, DC-bus PI, and common-mode midpoint balance",
+  "target_device": "TMS320F280039C",
+  "reference_url": "https://www.ti.com/tool/TIDA-01606",
+  "fidelity": "Independent host cycle-averaged model with duty-bound +/0/- T-type commanded levels, split-bus currents, and logical level reconstruction; no TI firmware or device switching implementation is used.",
+  "runner": "run.py",
+  "scenarios": [
+    {"id": "nominal", "title": "400 V line-line grid, 5 kW AC-to-DC operation"},
+    {"id": "midpoint_rebalance", "title": "60 V split-bus offset with midpoint rebalance"}
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "schema": "sim_ys.ti_reference_demo.v1",
+  "id": "tida_010210_anpc",
+  "design_id": "TIDA-010210",
+  "title": "Independent three-phase ANPC active-front-end starter demo",
+  "topology": "bidirectional three-phase three-level active-neutral-point-clamped front end",
+  "control_mode": "sampled phase-current PI, DC-bus PI, common-mode midpoint balance, logical zero-path alternation",
+  "target_device": "TMS320F280049C",
+  "reference_url": "https://www.ti.com/tool/TIDA-010210",
+  "fidelity": "Independent 100 kHz cycle-averaged +/0/- vector model with split bus and logical ANPC zero-path selection. It does not copy TI firmware, CLB timing, or GaN commutation logic.",
+  "runner": "run.py",
+  "scenarios": [
+    {"id": "nominal", "title": "400 V line-line grid and 5 kW AC-to-DC operation"},
+    {"id": "midpoint_rebalance", "title": "60 V split-bus offset with common-mode rebalance"}
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "schema": "sim_ys.ti_reference_demo.v1",
+  "id": "tidm_02000_psfb",
+  "design_id": "TIDM-02000",
+  "title": "TIDM-02000 independent PSFB switching model",
+  "topology": "phase-shifted full bridge with transformer, rectifier and LC output",
+  "control_mode": "sampled output-voltage to phase-shift PI",
+  "target_device": "TMS320F280049C",
+  "reference_url": "https://www.ti.com/lit/ug/tidueo1b/tidueo1b.pdf",
+  "fidelity": "independent switching MNA with explicit four-switch primary and sampled ADC; PCMC and synchronous-rectifier timing are not modeled",
+  "runner": "run.py",
+  "scenarios": [
+    {"id": "regulated_300w", "title": "400 V to 12 V, 300 W phase-shift voltage loop"}
+  ]
+}

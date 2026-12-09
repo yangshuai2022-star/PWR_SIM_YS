@@ -226,6 +226,7 @@ PWR_SIM_YS/
 
 ## 7. Documentation
 
+- [Runnable TI reference simulations](DC/TI_REFERENCE_DEMOS.md)
 - [MCP Server Setup & 8-Tool Reference (`mcp/sim_ys_mcp/README.md`)](mcp/sim_ys_mcp/README.md)
 - [C2000 F28004x SIL Adapter Guide (`mcu_adapters/c2000_f28004x/README.md`)](mcu_adapters/c2000_f28004x/README.md)
 - [`sim_spec.v1` JSON Schema](user_config/sim_spec.schema.json) · [`diagnosis.v1` JSON Schema](tools/schemas/diagnosis.schema.json)

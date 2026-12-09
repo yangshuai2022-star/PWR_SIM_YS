@@ -1,0 +1,18 @@
+{
+  "schema": "sim_ys.ti_reference_demo.v1",
+  "id": "tida_010054_dab",
+  "design_id": "TIDA-010054",
+  "title": "TIDA-010054 independent DAB switching model",
+  "topology": "bidirectional dual active bridge",
+  "control_mode": "SPS voltage-to-phase control and low-voltage EPS",
+  "target_device": "TMS320F280039C",
+  "reference_url": "https://www.ti.com/tool/TIDA-010054",
+  "fidelity": "independent switching MNA; ideal gate commands with finite Rds(on), dead time, leakage and magnetizing inductance",
+  "runner": "run.py",
+  "scenarios": [
+    {"id": "nominal_forward_sps", "title": "800 V to 500 V, 10 kW nominal SPS"},
+    {"id": "reverse_phase_sps", "title": "Negative SPS phase reverses transfer power"},
+    {"id": "sampled_voltage_loop", "title": "100 kHz ADC-sampled voltage-to-phase loop"},
+    {"id": "low_voltage_eps", "title": "800 V → 300 V，EPS 与近等功率 SPS 对比"}
+  ]
+}

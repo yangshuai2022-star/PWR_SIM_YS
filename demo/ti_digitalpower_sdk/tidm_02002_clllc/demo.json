@@ -1,0 +1,16 @@
+{
+  "schema": "sim_ys.ti_reference_demo.v1",
+  "id": "tidm_02002_clllc",
+  "design_id": "TIDM-02002",
+  "title": "TIDM-02002 independent bidirectional CLLLC switching model",
+  "topology": "bidirectional full-bridge CLLLC resonant DC-DC",
+  "control_mode": "forward sampled voltage PFM PI and reverse fixed-frequency PFM",
+  "target_device": "TMS320F280049C",
+  "reference_url": "https://www.ti.com/tool/TIDM-02002",
+  "fidelity": "independent switching MNA with both resonant L/C branches and magnetizing inductance; receiving active bridge is represented by a low-drop rectifier",
+  "runner": "run.py",
+  "scenarios": [
+    {"id": "forward_400_to_300", "title": "Battery charging direction: 400 V primary to 300 V secondary"},
+    {"id": "reverse_300_to_400", "title": "Bounded reverse transfer: 300 V secondary to 400 V primary"}
+  ]
+}

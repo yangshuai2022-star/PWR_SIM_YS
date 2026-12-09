@@ -1,0 +1,16 @@
+{
+  "schema": "sim_ys.ti_reference_demo.v1",
+  "id": "tida_010257_vienna",
+  "design_id": "TIDA-010257",
+  "title": "Independent averaged three-phase Vienna PFC onboarding demo",
+  "topology": "three-phase Vienna rectifier PFC with split DC bus",
+  "control_mode": "sampled three-current PI, DC-bus PI, and midpoint rebalance",
+  "target_device": "TMS320F2800137",
+  "reference_url": "https://www.ti.com/tool/TIDA-010257",
+  "fidelity": "Independent host model: 40 kHz sampled modulation/ADC/control and a cycle-averaged three-phase/split-bus plant. It does not reuse TI firmware or switching-device logic.",
+  "runner": "run.py",
+  "scenarios": [
+    {"id": "nominal", "title": "380 V line-line nominal, 5 kW load"},
+    {"id": "midpoint_rebalance", "title": "40 V initial split-bus offset, 5 kW load"}
+  ]
+}

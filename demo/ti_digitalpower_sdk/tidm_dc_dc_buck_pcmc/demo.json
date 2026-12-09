@@ -1,0 +1,13 @@
+{
+  "schema": "sim_ys.ti_reference_demo.v1",
+  "id": "tidm_dc_dc_buck_pcmc",
+  "design_id": "TIDM-DC-DC-BUCK",
+  "title": "TI 参考设计 · 同步 Buck 峰值电流模式",
+  "topology": "同步 Buck",
+  "control_mode": "PCMC",
+  "target_device": "F280049C",
+  "reference_url": "https://www.ti.com/lit/ug/tidu986a/tidu986a.pdf",
+  "fidelity": "独立开关模型 · 平均电压外环、逐周期峰值比较、下降斜坡补偿",
+  "runner": "run.py",
+  "scenarios": [{"id": "startup_load_step", "title": "9 V → 2 V 启动及负载阶跃"}]
+}

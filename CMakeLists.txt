@@ -26,6 +26,15 @@ if(WIN32)
         IMPORTED_IMPLIB "${PROJECT_SOURCE_DIR}/lib/sim_ys_core.lib"
         IMPORTED_LOCATION "${PROJECT_SOURCE_DIR}/lib/sim_ys_core.dll"
     )
+    # The public root and nested demos both put executables in the top-level build's bin directory.
+    add_custom_target(sim_ys_core_runtime
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/bin"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${PROJECT_SOURCE_DIR}/lib/sim_ys_core.dll"
+            "${CMAKE_BINARY_DIR}/bin/sim_ys_core.dll"
+        VERBATIM
+    )
+    add_dependencies(sim_ys_core sim_ys_core_runtime)
 elseif(APPLE)
     set_target_properties(sim_ys_core PROPERTIES
         IMPORTED_LOCATION "${PROJECT_SOURCE_DIR}/lib/libsim_ys_core.dylib"
@@ -91,6 +100,43 @@ add_shell_target(buck_vmc_sim
 )
 target_include_directories(buck_vmc_sim PRIVATE ${PROJECT_SOURCE_DIR}/topologies/buck_vmc)
 
+add_shell_target(ti_buck_vmc_model
+    user_config/projects/demo_buck_48v12v/03_user_plant.c
+    core/config/sim_json.c
+    devices/power/diode_pwl.c
+    devices/power/mosfet_switch.c
+    control/filters/iir_biquad.c
+    control/compensators/discrete_tf.c
+    ${PERIPH_ALL_SRCS}
+)
+
+add_shell_target(ti_dab_model
+    demo/ti_digitalpower_sdk/tida_010054_dab/dab_runner.c
+    core/config/sim_json.c
+    ${PERIPH_ALL_SRCS}
+)
+add_shell_target(ti_psfb_model
+    demo/ti_digitalpower_sdk/tidm_02000_psfb/psfb_runner.c
+    core/config/sim_json.c
+    ${PERIPH_ALL_SRCS}
+)
+add_shell_target(ti_srdab_model
+    demo/ti_digitalpower_sdk/tida_010966_srdab/srdab_runner.c
+    core/config/sim_json.c
+    ${PERIPH_ALL_SRCS}
+)
+add_shell_target(ti_coupled_buck_model
+    demo/ti_digitalpower_sdk/tidm_02022_multiphase_buck/model.c
+    control/compensators/pi_pif_pid.c
+    core/config/sim_json.c
+    ${PERIPH_ALL_SRCS}
+)
+if(NOT MSVC)
+    foreach(tgt ti_dab_model ti_psfb_model ti_srdab_model ti_coupled_buck_model)
+        target_compile_options(${tgt} PRIVATE -Wvla)
+    endforeach()
+endif()
+
 add_shell_target(buck_pcmc_demo
     topologies/buck_pcmc/buck_pcmc_demo.c
     core/config/sim_json.c
@@ -150,11 +196,3 @@ if(UNIX AND NOT APPLE)
 endif()
 
 add_shell_target(current_mirror_ramp examples/current_mirror_ramp.c)
-
-if(WIN32)
-    add_custom_command(TARGET buck_vmc_sim POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${PROJECT_SOURCE_DIR}/lib/sim_ys_core.dll"
-            "$<TARGET_FILE_DIR:buck_vmc_sim>/sim_ys_core.dll"
-    )
-endif()
