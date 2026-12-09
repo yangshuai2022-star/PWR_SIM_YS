@@ -16,6 +16,22 @@ TR-BDF2 Stiff ODE · POP Steady-State · Sparse LU · MNA-DAE Netlists · Energy
 
 **PWR_SIM_YS** is the Open-Core switching-level digital-control co-simulation workspace developed by **Yang Shuai (杨帅)**, author of [**power-design-toolkit**](https://github.com/yangshuai2022-star/power-design-toolkit).
 
+## Runnable reference simulations in this update
+
+The public repository includes **15 demos and 28 preset scenarios** covering synchronous and coupled multiphase Buck, LLC and CLLLC, DAB with SPS and EPS, series-resonant DAB, phase-shift full bridge, two-stage OBC, Vienna, T-type and ANPC converters, an LCL grid inverter, solar MPPT and bidirectional battery formation. Switching demos build a local runner against the public `sim_ys_core` ABI. Each run saves a fresh WFS and a `report.json` with measured metrics and acceptance checks. [Demo catalog and requirements](DC/TI_REFERENCE_DEMOS.md)
+
+The SIM_YS C99 shell provides PI/PIF, PR, discrete compensators, digital filters and PLLs. Models connect PWM/PFM/phase shift, ADC sampling, controller updates and PWM loading to the power stage. Each demo links to its TI design and documents which specifications and control ideas it uses, alongside the assumptions made in its independent implementation. [SIM_YS control library](control/) · [DSP peripherals](peripherals/) · [TI DigitalPower SDK](https://www.ti.com/tool/C2000WARE-DIGITALPOWER-SDK) · [TI C2000 Digital Control Library](https://www.ti.com/tool/C2000-DIGITAL-CONTROL-LIBRARY)
+
+```sh
+python -m tools.ti_reference_demo list
+python -m tools.ti_reference_demo run tidm_02022_multiphase_buck --scenario load_step
+python -m tools.ti_reference_demo verify
+```
+
+The plot shows the four-phase Buck load-step run and the interleaved inductor currents. The final voltage averaged 12.024 V, and the phase-current averages differed by at most 0.56 A. [Four-phase Buck model and checks](DC/ti_digitalpower_sdk/tidm_02022_multiphase_buck_demo.md)
+
+![Simulated four-phase Buck load step and inductor currents](DC/assets/ti_four_phase_buck_load_step.png)
+
 ### Four Engineering Rules
 
 1. **AI-First contracts, causal feedback & guardrails.** Declare operating scenarios, `locked_hardware` parameters, and hard/soft acceptance bounds in [`sim_spec.schema.json`](user_config/sim_spec.schema.json) (`sim_spec.v1`). Every run emits `.wfs` waveforms plus a compact `diagnosis.v1` report (`< 4 KB`, surfacing ordered trip/clamp events, assertion margins, and solver trust). [`sim-ys-mcp`](mcp/sim_ys_mcp/README.md) exposes 8 guarded tools with `BudgetGuard` rollback on budget exhaustion.

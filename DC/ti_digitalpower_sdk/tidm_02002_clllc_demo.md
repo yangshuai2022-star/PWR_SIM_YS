@@ -28,7 +28,7 @@ Crs = Crp * 1.33^2 = 93.2 nF
 
 发送侧由四只开关组成全桥。一个原生 PFM 通道的互补信号分别驱动两个对角开关，形成双极性方波。200 MHz 模拟 ePWM 使用中心对齐计数，`TBPRD=143...333` 对应约 700...300 kHz，初始命令约为 500 kHz；死区为 50 ns。
 
-接收侧原设计是有源同步整流全桥。本示例用 50 mV、10 mOhm 的低压降全波整流等效，集中验证 CLLLC 网络、频率和功率方向。这个等效不包含原固件的接收桥门极时序。
+接收侧原设计是有源同步整流全桥。本示例使用导通压降 50 mV 的全波整流等效，正向与反向场景的导通电阻分别为 2 mΩ 和 10 mΩ。验收覆盖 CLLLC 网络、频率和功率方向，接收桥门极时序留待建立独立的同步整流模型。
 
 正向场景每个 PWM ZERO 触发一次 12 位 ADC。量程为 0...500 V，采用 `raw/4096 pu`；采样 80 ns、转换 220 ns，EOC 后模拟 300 ns ISR。独立 PI 调节归一化周期命令：
 
@@ -50,18 +50,15 @@ Pcap = 0.5*C*(Vend^2 - Vstart^2) / window_time
 Preceived = Pload + Pcap
 ```
 
-反向场景最近一次窗口中，发送端输出约 349 W，负载约 988 W，输出电容释放约 795 W，因此来自谐振网络的净接收功率约 194 W。验收要求发送端功率和 `Preceived` 都为正且达到固定下限；所以 PASS 不依赖“输出仍接近预充值”这一现象。该窗口仍不是反向稳态或满功率证明。
+反向场景最近一次窗口中，发送端输出约 371 W，负载约 989 W，输出电容释放约 790 W，因此来自谐振网络的净接收功率约 198 W。验收要求发送端功率和 `Preceived` 都为正且达到固定下限。该窗口用于反向短时传能检查。
 
-其他仿真假设包括有限开关导通电阻、谐振支路 ESR 和接收桥低压降等效。它们提供数值阻尼，不可用于推算参考板效率、温升或器件应力。
+其他仿真假设包括有限开关导通电阻、谐振支路 ESR 和接收桥低压降等效。反向场景在接收整流桥交流输入 `recv_a` 与直流负端之间加入 4.7 kΩ 的模型共模参考，在整流桥四管都关断时为浮置谐振网络提供回路。该电阻会消耗发送端功率。效率、温升和器件应力需用实板数据验证。
 
 ## 运行
 
 ```sh
-python3 demo/ti_digitalpower_sdk/tidm_02002_clllc/run.py \
-  --scenario forward_400_to_300 --out-dir /tmp/clllc-forward
-
-python3 demo/ti_digitalpower_sdk/tidm_02002_clllc/run.py \
-  --scenario reverse_300_to_400 --out-dir /tmp/clllc-reverse
+python -m tools.ti_reference_demo run tidm_02002_clllc --scenario forward_400_to_300
+python -m tools.ti_reference_demo run tidm_02002_clllc --scenario reverse_300_to_400
 ```
 
 输出为单个 JSON，包含 `status`、绝对 `wfs_path`、`metrics` 和带 `passed` 布尔值的 `checks`。建议先看 `bridge_h/bridge_l` 和 `vdrive_v`，再比较 `irp_a`、`irs_a` 与 `vout_v`；正向还可比较 `adc_vout_v` 和后续门极周期，确认采样与 ISR 延迟。

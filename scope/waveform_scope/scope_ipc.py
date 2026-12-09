@@ -58,7 +58,7 @@ class ScopeIpcServer(QtCore.QObject):
                 sock.deleteLater()
                 continue
             raw = bytes(sock.readAll()).decode("utf-8", errors="replace")
-            ok = False
+            paths = []
             for line in raw.splitlines():
                 line = line.strip()
                 if not line:
@@ -68,14 +68,19 @@ class ScopeIpcServer(QtCore.QObject):
                 except ValueError:
                     continue
                 if isinstance(msg, dict) and msg.get("action") == "open" and isinstance(msg.get("path"), str):
-                    self.open_requested.emit(msg["path"])
-                    ok = True
-            sock.write(b"OK\n" if ok else b"ERR\n")
+                    paths.append(msg["path"])
+            sock.write(b"OK\n" if paths else b"ERR\n")
             sock.flush()
             if sock.bytesToWrite() > 0 and sock.state() == QtNetwork.QLocalSocket.LocalSocketState.ConnectedState:
                 sock.waitForBytesWritten(200)
             sock.disconnectFromServer()
             sock.deleteLater()
+            if paths:
+                QtCore.QTimer.singleShot(0, lambda queued=tuple(paths): self._emit_open_requests(queued))
+
+    def _emit_open_requests(self, paths: tuple[str, ...]) -> None:
+        for path in paths:
+            self.open_requested.emit(path)
 
 
 def notify_running_scope(

@@ -16,6 +16,31 @@ TR-BDF2 Stiff ODE · POP Steady-State · Sparse LU · MNA-DAE Netlists · Energy
 
 **PWR_SIM_YS** 是开源电力电子工具库 [**power-design-toolkit**](https://github.com/yangshuai2022-star/power-design-toolkit) 作者（**杨帅 / Yang Shuai**）开发的 Open-Core 开关级数字控制联合仿真工作区。
 
+## 本轮新增可运行的参考仿真
+
+公开仓包含 **15 个 Demo、28 个预设工况**。模型和控制源码随仓库提供，开关案例通过公开 C ABI 链接现有的 `sim_ys_core`，在本机重新编译仿真运行器。每次运行生成新的 WFS 和 `report.json`，可在 Scope 查看波形，也可直接读取量化指标与验收项。 [案例目录与运行要求](DC/TI_REFERENCE_DEMOS.md)
+
+| 方向 | 公开案例 | 可核对的行为 |
+| --- | --- | --- |
+| DC/DC 控制 | Buck VMC / PCMC、四相耦合 Buck、移相全桥 | ADC 量化、比较器关断、死区、交错 PWM 和均流 |
+| 隔离与双向 | LLC、DAB SPS / EPS、串联谐振 DAB、CLLLC、两级 OBC | PFM、移相、谐振电流、功率方向和母线阶跃 |
+| PFC 和并网 | Vienna、T 型三电平、ANPC、单相 LCL 并网 | 中点恢复、电网电流、SOGI 锁相和 PR 跟踪 |
+| 光伏与储能 | 增量电导 MPPT、双向电池化成 | 光照阶跃、恒流转恒压和反向功率 |
+
+**SIM_YS 自研控制。** 开源外壳提供 C99 的 PI/PIF、PR、离散补偿器、数字滤波和锁相环。仿真用 DSP 外设模型把 `PWM/PFM/移相 → ADC → 控制更新 → PWM 装载 → 功率级` 连起来。案例说明给出控制周期和仿真参数，方便从控制函数跟到 WFS 信号。 [C99 控制库](control/) · [DSP 外设](peripherals/) · [整定与 FRA](power_control_tools/)
+
+**TI 公开技术资源。** 案例清单列出官方设计链接。模型参考公开拓扑、控制框图与规格，采用 SIM_YS 接口独立实现。各案例说明标出取自资料的参数和本例选取的仿真假设。TI DigitalPower SDK 提供数字电源设计与应用资料，DCL 提供 PI/PID 和直接型补偿器等参考。 [TI DigitalPower SDK](https://www.ti.com/tool/C2000WARE-DIGITALPOWER-SDK) · [TI C2000 Digital Control Library](https://www.ti.com/tool/C2000-DIGITAL-CONTROL-LIBRARY)
+
+```sh
+python -m tools.ti_reference_demo list
+python -m tools.ti_reference_demo run tidm_02022_multiphase_buck --scenario load_step
+python -m tools.ti_reference_demo verify
+```
+
+下图为四相 Buck 本次跑出的负载阶跃和稳态电感电流。约 1.0 kW 到 1.67 kW 的负载变化后，末段输出均值为 12.024 V，各相平均电流最大相差 0.56 A。 [四相 Buck 参数与验收](DC/ti_digitalpower_sdk/tidm_02022_multiphase_buck_demo.md)
+
+![四相耦合 Buck 仿真，负载阶跃与电感电流](DC/assets/ti_four_phase_buck_load_step.png)
+
 ### 四条核心工程准则
 
 1. **AI-First 文本契约、因果诊断与防篡改护栏**：用 [`sim_spec.schema.json`](user_config/sim_spec.schema.json)（`sim_spec.v1`）声明多工况、硬件锁定参数（`locked_hardware`）和硬/软验收红线；每次仿真同时输出 `.wfs` 波形与紧凑的 `diagnosis.v1`（`< 4 KB`，直接定位过流/跳闸/饱和事件链、断言裕度和求解器信任度）；[`sim-ys-mcp`](mcp/sim_ys_mcp/README.md) 通过 8 个工具与 `BudgetGuard` 强制拦截非法改参并在预算耗尽时自动回滚至最佳快照。

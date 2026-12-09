@@ -74,6 +74,8 @@ def _netlist(scenario: str) -> dict:
              "l": 25e-6 / 13.0, "r_ser": 0.015},
             {"type": "capacitor", "name": "Crp", "p": "rp_l", "n": "recv_a",
              "c": 52.7e-9, "r_esr": 0.015, "v_init": 0.0},
+            # Reference the receiving tank when the four rectifier diodes are off.
+            {"type": "resistor", "name": "RpriCommonMode", "p": "recv_a", "n": "0", "r": 4700.0},
             {"type": "resistor", "name": "RpriReturn", "p": "pri_return",
              "n": "recv_b", "r": 0.01},
         ]
