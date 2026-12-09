@@ -72,3 +72,7 @@ python -m tools.ti_reference_demo run tidm_02002_clllc --scenario reverse_300_to
 - 正反向是独立方向模型，不包含运行中无缝换向、桥接管权切换或电池/PFC 协调。
 - 没有完整非线性 `Coss`、磁件损耗和寄生网络，不能宣称验证 ZVS、ZCS、98% 效率或热性能。
 - 没有 CMPSS/XBAR/TZ、CAN、启动/停机或故障恢复链，也没有目标或硬件验证。
+
+## 仿真波形
+
+![TIDM-02002 CLLLC 的预设工况仿真波形](../assets/ti_reference_waveforms/tidm_02002_clllc.png)

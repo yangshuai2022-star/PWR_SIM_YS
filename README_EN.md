@@ -32,6 +32,116 @@ The plot shows the four-phase Buck load-step run and the interleaved inductor cu
 
 ![Simulated four-phase Buck load step and inductor currents](DC/assets/ti_four_phase_buck_load_step.png)
 
+<details>
+<summary>Browse waveforms for all 15 demos</summary>
+
+<details>
+<summary>TIDM-DC-DC-BUCK · VMC</summary>
+
+![TIDM-DC-DC-BUCK · VMC simulation waveforms](DC/assets/ti_reference_waveforms/tidm_dc_dc_buck_vmc.png)
+
+</details>
+
+<details>
+<summary>TIDM-DC-DC-BUCK · PCMC</summary>
+
+![TIDM-DC-DC-BUCK · PCMC simulation waveforms](DC/assets/ti_reference_waveforms/tidm_dc_dc_buck_pcmc.png)
+
+</details>
+
+<details>
+<summary>TIDA-010054 · DAB</summary>
+
+![TIDA-010054 · DAB simulation waveforms](DC/assets/ti_reference_waveforms/tida_010054_dab.png)
+
+</details>
+
+<details>
+<summary>TIDA-010062 · LLC</summary>
+
+![TIDA-010062 · LLC simulation waveforms](DC/assets/ti_reference_waveforms/tida_010062_llc.png)
+
+</details>
+
+<details>
+<summary>TIDM-SOLAR-DCDC · MPPT</summary>
+
+![TIDM-SOLAR-DCDC · MPPT simulation waveforms](DC/assets/ti_reference_waveforms/tidm_solar_dcdc_mppt.png)
+
+</details>
+
+<details>
+<summary>TIDA-010257 · VIENNA</summary>
+
+![TIDA-010257 · VIENNA simulation waveforms](DC/assets/ti_reference_waveforms/tida_010257_vienna.png)
+
+</details>
+
+<details>
+<summary>TIDM-02000 · PSFB</summary>
+
+![TIDM-02000 · PSFB simulation waveforms](DC/assets/ti_reference_waveforms/tidm_02000_psfb.png)
+
+</details>
+
+<details>
+<summary>TIDA-010086 · BATTERY</summary>
+
+![TIDA-010086 · BATTERY simulation waveforms](DC/assets/ti_reference_waveforms/tida_010086_battery.png)
+
+</details>
+
+<details>
+<summary>TIDM-02002 · CLLLC</summary>
+
+![TIDM-02002 · CLLLC simulation waveforms](DC/assets/ti_reference_waveforms/tidm_02002_clllc.png)
+
+</details>
+
+<details>
+<summary>TIDM-02013 · OBC</summary>
+
+![TIDM-02013 · OBC simulation waveforms](DC/assets/ti_reference_waveforms/tidm_02013_obc.png)
+
+</details>
+
+<details>
+<summary>TIDA-01606 · TNPC</summary>
+
+![TIDA-01606 · TNPC simulation waveforms](DC/assets/ti_reference_waveforms/tida_01606_tnpc.png)
+
+</details>
+
+<details>
+<summary>TIDA-010210 · ANPC</summary>
+
+![TIDA-010210 · ANPC simulation waveforms](DC/assets/ti_reference_waveforms/tida_010210_anpc.png)
+
+</details>
+
+<details>
+<summary>TIDA-010966 · SRDAB</summary>
+
+![TIDA-010966 · SRDAB simulation waveforms](DC/assets/ti_reference_waveforms/tida_010966_srdab.png)
+
+</details>
+
+<details>
+<summary>TIDM-02022 · MULTIPHASE BUCK</summary>
+
+![TIDM-02022 · MULTIPHASE BUCK simulation waveforms](DC/assets/ti_reference_waveforms/tidm_02022_multiphase_buck.png)
+
+</details>
+
+<details>
+<summary>TIDM-HV-1PH-DCAC · LCL</summary>
+
+![TIDM-HV-1PH-DCAC · LCL simulation waveforms](DC/assets/ti_reference_waveforms/tidm_hv_1ph_dcac_lcl.png)
+
+</details>
+
+</details>
+
 ### Four Engineering Rules
 
 1. **AI-First contracts, causal feedback & guardrails.** Declare operating scenarios, `locked_hardware` parameters, and hard/soft acceptance bounds in [`sim_spec.schema.json`](user_config/sim_spec.schema.json) (`sim_spec.v1`). Every run emits `.wfs` waveforms plus a compact `diagnosis.v1` report (`< 4 KB`, surfacing ordered trip/clamp events, assertion margins, and solver trust). [`sim-ys-mcp`](mcp/sim_ys_mcp/README.md) exposes 8 guarded tools with `BudgetGuard` rollback on budget exhaustion.

@@ -25,4 +25,6 @@ SIM_YS 以 200 kHz 触发五路 12 位 ADC。电压通道满量程 20 V，电流
 
 统计窗口为 7–8 ms。阶跃在 4 ms 施加，负载电流增加 56.32 A，输出最低 11.427 V。记录的四相 PWM 均约为 200 kHz，各桥臂两种换相方向的最小死区均为 40 ns，未观察到上下管门极重叠。
 
-![负载阶跃输出电压及 7.5 ms 附近的四相电感电流](../assets/ti_four_phase_buck_load_step.png)
+## 仿真波形
+
+![TIDM-02022 MULTIPHASE BUCK 的预设工况仿真波形](../assets/ti_reference_waveforms/tidm_02022_multiphase_buck.png)

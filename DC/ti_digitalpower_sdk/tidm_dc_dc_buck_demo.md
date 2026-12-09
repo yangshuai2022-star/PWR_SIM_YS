@@ -32,3 +32,9 @@ ADC 输出电压误差进入 SIM_YS PI 外环，得到峰值电流指令。DAC �
 两套模型采用 TI 公开原理、公开系数或独立设计参数，并直接调用 SIM_YS 的求解器、外设行为和控制器。控制链的证据来自每次执行的 ADC 台阶、电流、门极和 WFS 记录。VMC 的反证是 ADC 仍更新而占空比或开关失去响应。PCMC 的反证是稳态比较器上升沿出现而最终高侧 PWM 在该事件没有下降。验收同时要求负载阶跃前后平均电流接近 0.267 A 和 1.267 A，稳态输出在 1.88–2.12 V，输出纹波不超过 120 mV，门极无重叠，ADC 中断无超时。
 
 TI 固件的上数 CMPB 触发、早 ADCINT、PRD 装载、HRPWM、板级 CMPSS/XBAR 过滤与保护、背景 Vref 调度和实物损耗属于独立验证范围。当前过流模型使用两路门极关断，TI 板卡低侧行为需按其原配置验证。 [TI 用户指南](https://www.ti.com/lit/ug/tidu986a/tidu986a.pdf)
+
+## 仿真波形
+
+![TIDM-DC-DC-BUCK VMC 的预设工况仿真波形](../assets/ti_reference_waveforms/tidm_dc_dc_buck_vmc.png)
+
+![TIDM-DC-DC-BUCK PCMC 的预设工况仿真波形](../assets/ti_reference_waveforms/tidm_dc_dc_buck_pcmc.png)

@@ -23,3 +23,7 @@ python tools/ti_reference_demo.py run tida_010086_battery --scenario discharge_c
 macOS arm64 验收中，充电从 5.000 A 在 25.34 ms 切入 CV，稳态为 4.1997 V 和 2.598 A，切换瞬态峰值为 4.2668 V。放电从 −0.9998 A 跟踪至 −2.9998 A，母线吸收 10.46 W。两场景的 ADC 中断均为 4687 次、超时为零，观测死区约 150 ns。
 
 模拟范围为单通道平均电气行为和采样闭环。外部 ADC 的调制/数字滤波/SPI 延迟、继电器和保护链、四通道调度与校准、板卡控制精度均需单独验证。本例用 SIM_YS PI 组织 CC/CV 与电流跟踪，并采用独立电池参数。
+
+## 仿真波形
+
+![TIDA-010086 BATTERY 的预设工况仿真波形](../assets/ti_reference_waveforms/tida_010086_battery.png)

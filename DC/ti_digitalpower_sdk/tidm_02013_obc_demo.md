@@ -31,3 +31,7 @@ python tools/ti_reference_demo.py run tidm_02013_obc --scenario charge_power_ste
 | ADC ISR 次数 / 超时 | 48,000 / 0 | 48,000 / 0 |
 
 本例验证充电方向的两级平均能量传递和采样闭环。相间分流、硬开关与软开关判定、宽频 PFM、同步整流、反向电网模式、硬件保护和实机效率属于独立验证范围。
+
+## 仿真波形
+
+![TIDM-02013 OBC 的预设工况仿真波形](../assets/ti_reference_waveforms/tidm_02013_obc.png)

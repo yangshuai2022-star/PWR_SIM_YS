@@ -87,3 +87,7 @@ runner 在标准输出只返回一个 JSON 对象。`status` 是总结果，`met
 - 死区和导通电阻已建模，但寄生电容、体二极管反向恢复、磁性件饱和、温升和开关损耗未建模，不能据此验证效率或 ZVS。
 - CMPSS/XBAR/TZ、外部 DESAT/READY、继电器和故障恢复没有连接到本示例，不能据此验证保护安全。
 - 没有进行目标编译、烧写、上电或功率台架测试。
+
+## 仿真波形
+
+![TIDA-010054 DAB 的预设工况仿真波形](../assets/ti_reference_waveforms/tida_010054_dab.png)

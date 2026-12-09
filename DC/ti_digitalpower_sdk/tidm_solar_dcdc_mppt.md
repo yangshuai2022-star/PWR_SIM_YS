@@ -23,3 +23,7 @@ python tools/ti_reference_demo.py run tidm_solar_dcdc_mppt --scenario irradiance
 在同一场景下额外运行占空比冻结的反例，使 ADC 仍读取功率级，但 PWM 保持初始值。通过条件要求闭环获得至少 98.5% 的解析可用功率，而固定占空比获得低于 95%。同时检查有效 PWM、量化码、ADC 次数及中断超时。切换光照后，闭环还须观察到工作电压降低及占空比升高。
 
 这套模型验证了采样、控制和平均功率级的闭环响应。交错相电流纹波、LLC 增益与动态、实机 OVP 及光伏组件参数需独立验证。原用户指南使用 F28035，DigitalPower SDK 26.01.00.00 中对应的 CCS 工程指定 F280049C。样例用 SIM_YS 原生 ADC/PWM 和独立 C99 控制，无目标芯片或 TI 固件执行前提。 [TI 用户指南](https://www.ti.com/lit/ug/tidu404/tidu404.pdf#page=24)
+
+## 仿真波形
+
+![TIDM-SOLAR-DCDC MPPT 的预设工况仿真波形](../assets/ti_reference_waveforms/tidm_solar_dcdc_mppt.png)

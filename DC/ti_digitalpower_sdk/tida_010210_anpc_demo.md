@@ -14,3 +14,7 @@ python -m tools.ti_reference_demo run tida_010210_anpc --scenario midpoint_rebal
 ANPC 的公开网页确认拓扑、DQ 控制、LCL、100 kHz 与 CLB 保护，但没有提供可复用的器件级冗余零矢量或 CLB 时序表。因此 WFS `*_zero_path` 仅是零电平期间 A/B 逻辑交替的调度语义：它不改变电平、轨道电流或中点充电，也不代表实际晶体管门极、死区或换流路径。CLB 保护时序、故障行为与 LCL 动态不在模型内。
 
 WFS 包含最后完整 50 Hz 线周期的 `-1/0/+1` 相电平、A/B 零路径语义、A 相三电平占空比、线侧功率、铜耗与储能。验收同时检查三电平覆盖、进入/离开零电平转换、零路径逻辑交替、中点、输入功率以及电感和两个直流电容的能量闭合（归一化残差不超过 1%）。这些是周期平均模型证据，不是硬件验证。
+
+## 仿真波形
+
+![TIDA-010210 ANPC 的预设工况仿真波形](../assets/ti_reference_waveforms/tida_010210_anpc.png)

@@ -41,6 +41,116 @@ python -m tools.ti_reference_demo verify
 
 ![四相耦合 Buck 仿真，负载阶跃与电感电流](DC/assets/ti_four_phase_buck_load_step.png)
 
+<details>
+<summary>展开全部 15 个 Demo 的波形</summary>
+
+<details>
+<summary>TIDM-DC-DC-BUCK · VMC</summary>
+
+![TIDM-DC-DC-BUCK · VMC 仿真波形](DC/assets/ti_reference_waveforms/tidm_dc_dc_buck_vmc.png)
+
+</details>
+
+<details>
+<summary>TIDM-DC-DC-BUCK · PCMC</summary>
+
+![TIDM-DC-DC-BUCK · PCMC 仿真波形](DC/assets/ti_reference_waveforms/tidm_dc_dc_buck_pcmc.png)
+
+</details>
+
+<details>
+<summary>TIDA-010054 · DAB</summary>
+
+![TIDA-010054 · DAB 仿真波形](DC/assets/ti_reference_waveforms/tida_010054_dab.png)
+
+</details>
+
+<details>
+<summary>TIDA-010062 · LLC</summary>
+
+![TIDA-010062 · LLC 仿真波形](DC/assets/ti_reference_waveforms/tida_010062_llc.png)
+
+</details>
+
+<details>
+<summary>TIDM-SOLAR-DCDC · MPPT</summary>
+
+![TIDM-SOLAR-DCDC · MPPT 仿真波形](DC/assets/ti_reference_waveforms/tidm_solar_dcdc_mppt.png)
+
+</details>
+
+<details>
+<summary>TIDA-010257 · VIENNA</summary>
+
+![TIDA-010257 · VIENNA 仿真波形](DC/assets/ti_reference_waveforms/tida_010257_vienna.png)
+
+</details>
+
+<details>
+<summary>TIDM-02000 · PSFB</summary>
+
+![TIDM-02000 · PSFB 仿真波形](DC/assets/ti_reference_waveforms/tidm_02000_psfb.png)
+
+</details>
+
+<details>
+<summary>TIDA-010086 · BATTERY</summary>
+
+![TIDA-010086 · BATTERY 仿真波形](DC/assets/ti_reference_waveforms/tida_010086_battery.png)
+
+</details>
+
+<details>
+<summary>TIDM-02002 · CLLLC</summary>
+
+![TIDM-02002 · CLLLC 仿真波形](DC/assets/ti_reference_waveforms/tidm_02002_clllc.png)
+
+</details>
+
+<details>
+<summary>TIDM-02013 · OBC</summary>
+
+![TIDM-02013 · OBC 仿真波形](DC/assets/ti_reference_waveforms/tidm_02013_obc.png)
+
+</details>
+
+<details>
+<summary>TIDA-01606 · TNPC</summary>
+
+![TIDA-01606 · TNPC 仿真波形](DC/assets/ti_reference_waveforms/tida_01606_tnpc.png)
+
+</details>
+
+<details>
+<summary>TIDA-010210 · ANPC</summary>
+
+![TIDA-010210 · ANPC 仿真波形](DC/assets/ti_reference_waveforms/tida_010210_anpc.png)
+
+</details>
+
+<details>
+<summary>TIDA-010966 · SRDAB</summary>
+
+![TIDA-010966 · SRDAB 仿真波形](DC/assets/ti_reference_waveforms/tida_010966_srdab.png)
+
+</details>
+
+<details>
+<summary>TIDM-02022 · MULTIPHASE BUCK</summary>
+
+![TIDM-02022 · MULTIPHASE BUCK 仿真波形](DC/assets/ti_reference_waveforms/tidm_02022_multiphase_buck.png)
+
+</details>
+
+<details>
+<summary>TIDM-HV-1PH-DCAC · LCL</summary>
+
+![TIDM-HV-1PH-DCAC · LCL 仿真波形](DC/assets/ti_reference_waveforms/tidm_hv_1ph_dcac_lcl.png)
+
+</details>
+
+</details>
+
 ### 四条核心工程准则
 
 1. **AI-First 文本契约、因果诊断与防篡改护栏**：用 [`sim_spec.schema.json`](user_config/sim_spec.schema.json)（`sim_spec.v1`）声明多工况、硬件锁定参数（`locked_hardware`）和硬/软验收红线；每次仿真同时输出 `.wfs` 波形与紧凑的 `diagnosis.v1`（`< 4 KB`，直接定位过流/跳闸/饱和事件链、断言裕度和求解器信任度）；[`sim-ys-mcp`](mcp/sim_ys_mcp/README.md) 通过 8 个工具与 `BudgetGuard` 强制拦截非法改参并在预算耗尽时自动回滚至最佳快照。
