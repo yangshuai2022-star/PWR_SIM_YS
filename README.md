@@ -219,10 +219,21 @@ flowchart TD
 | **macOS Apple Silicon (`arm64`)** | **克隆即可直接运行** | 仓库已内置脱敏 `lib/libsim_ys_core.dylib`、`lib/libsim_ys_abm.a` 与 `bin/*`（含 `mna_netlist_runner`） |
 | **Windows 11 x64 (`x86_64`)** | **克隆即可直接运行（同步提供 Release 包）** | 仓库已随仓内置 MSVC 编译的 `lib/sim_ys_core.dll`、`lib/sim_ys_core.lib`、`lib/sim_ys_abm.lib` 与 `bin/*.exe`（亦可在 [Releases](https://github.com/yangshuai2022-star/PWR_SIM_YS/releases) 下载对应压缩包） |
 
-> **授权边界（[LICENSE](LICENSE) / [CORE_BINARY_LICENSE.md](CORE_BINARY_LICENSE.md)）**：
-> - 个人学习、高校科研及非商业技术评估可免费使用；
-> - **任何商业使用或二次商业分发前，必须事先通知作者（见文末联系方式）并获得书面授权**；
-> - 严禁对 `sim_ys_core` 动态库进行逆向工程、反编译或绕过 ABI 边界。
+> **授权边界与企业内部评估说明（[LICENSE](LICENSE) / [CORE_BINARY_LICENSE.md](CORE_BINARY_LICENSE.md)）**：
+> - **免费使用（无需事先申请）**：个人学习、高校科研、开源教学，以及**企业工程师用于内部技术评估、可行性原型验证（PoC）与仿真精度基准测试（Benchmark）**（不纳入商业产品研发/交付流程或量产工具链）；
+> - **商业授权**：用于商业产品研发与交付、企业生产级工具链、付费服务/SaaS、对外咨询交付或商业二次分发前，须事先联系作者并获得书面授权；
+> - **严禁逆向**：严禁对 `sim_ys_core` 预编译库进行逆向工程、反编译或绕过 ABI 边界。
+>
+> <details>
+> <summary>商业授权与企业评估联系模板（点击展开）</summary>
+>
+> 发送至 Email `maileyang@qq.com` 或微信 `maileyang`：
+> - 公司 / 团队名称：
+> - 目标拓扑与应用场景（如 Buck/LLC/DAB/PFC 仿真、C2000 SIL、定制集成）：
+> - 使用人数与部署方式（单机 / 内网 CI）：
+> - 预期时间节点与需求简述：
+>
+> </details>
 
 ---
 

@@ -1,17 +1,28 @@
-PWR_SIM_YS Source-Available Non-Commercial License (Open Shell)
+PWR_SIM_YS Source-Available Non-Commercial & Internal Evaluation License (Open Shell)
 Copyright (c) 2026 yangshuai2022-star. All rights reserved.
 
 [中文概要]
-本仓库（PWR_SIM_YS）除闭源二进制内核 sim_ys_core（另见 CORE_BINARY_LICENSE.md）外的所有源码、脚本、外设层、控制库、示例、user_config 模板与示波器界面，均按“非商业免费使用、商业使用需事先通知作者并取得书面授权”原则对外发布：
-1. 允许免费使用、学习、研究、修改与非商业分发：个人学习、高校科研、开源教学与非商业技术评估可免费使用与修改上述公开源码；非商业转发需保留本版权声明。
-2. 禁止未经授权的商业用途：不得直接或间接将本软件（含公开源码及其衍生作品）用于商业产品交付、付费云服务/SaaS、企业内部生产级商业工具链或以盈利为目的的商业项目；任何商业使用前，必须提前联系作者（GitHub: https://github.com/yangshuai2022-star）通知使用场景并取得书面商业授权。
-3. 免责声明：本软件按“现状（AS IS）”提供，不提供任何明示或暗示的适用性或无缺陷保证；用于真实电力电子硬件与电源功率级前，必须由使用者独立完成仿真校核与板级台架验证。
+本仓库（PWR_SIM_YS）除闭源二进制内核 sim_ys_core（另见 CORE_BINARY_LICENSE.md）外的所有源码、脚本、外设层、控制库、示例、user_config 模板与示波器界面，按“个人学习、科研及企业内部技术评估免费；正式商业使用与量产集成需提前书面授权”原则对外发布：
+
+1. 明确允许的免费使用范围（无需事先申请）：
+   - 个人学习、高校科研、开源教学与非商业技术研究；
+   - **企业/商业机构工程师用于内部技术评估、可行性原型验证（PoC）与仿真精度基准测试（Benchmark）**——前提是该使用仅限内部评估，不纳入商业产品开发/交付流程、不进入量产或商业 CI 工具链，也不用于对外收费服务或咨询交付；
+   - 非商业研究/学习场景下的源码修改与转发（须保留本版权与许可声明）。
+2. 需要事先书面授权的商业用途：
+   - 将本软件（含公开源码或其衍生作品）直接或间接用于商业产品研发与交付、企业生产级/量产工具链、付费云服务/SaaS、对外商业咨询交付，或商业二次分发前，须提前联系作者通知使用场景并取得书面商业授权。
+3. 商业评估与授权联系：
+   - Email：`maileyang@qq.com` ｜ WeChat：`maileyang` ｜ GitHub：`https://github.com/yangshuai2022-star`
+4. 免责声明：
+   - 本软件按“现状（AS IS）”提供，不提供任何明示或暗示的适用性或无缺陷保证；用于真实电力电子硬件与电源功率级前，必须由使用者独立完成仿真校核与板级台架验证。
 
 [English Terms]
-Permission is hereby granted, free of charge, to any individual or non-profit academic institution to use, study, modify, and share the open-shell source files in this repository solely for non-commercial research, education, and personal evaluation purposes, provided that this copyright and permission notice is preserved in all copies and substantial portions.
+Permission is hereby granted, free of charge, to any individual, academic institution, or enterprise engineer to download, use, study, and modify the open-shell source files in this repository strictly for:
+  (a) personal study, non-commercial research, and academic teaching; and
+  (b) **internal technical evaluation, proof-of-concept (PoC) prototyping, and accuracy benchmarking within a company or organization**, provided such evaluation is NOT incorporated into any commercial product design/delivery workflow, production CI/toolchain, paid service, or client/consulting deliverable.
+Non-commercial redistribution must preserve this copyright and permission notice in all copies and substantial portions.
 
 Commercial Use Restriction:
-No portion of this software may be used for any commercial purpose, commercial product, paid service, consulting deliverable, or commercial internal enterprise workflow without first notifying the copyright holder (GitHub: https://github.com/yangshuai2022-star) and obtaining explicit prior written commercial authorization.
+No portion of this software may be used in commercial product development or delivery, production enterprise toolchains, paid SaaS/cloud services, commercial consulting deliverables, or commercial redistribution without first notifying the copyright holder (Email: maileyang@qq.com | GitHub: https://github.com/yangshuai2022-star) and obtaining explicit prior written commercial authorization.
 
 Disclaimer of Warranty:
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM THE USE OF THIS SOFTWARE.

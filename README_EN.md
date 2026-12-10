@@ -210,10 +210,21 @@ Verified end-to-end with [`user_config/projects/demo_buck_48v12v/`](user_config/
 | **macOS Apple Silicon (`arm64`)** | **Clone & run out of the box** | Pre-built sanitized `lib/libsim_ys_core.dylib`, `lib/libsim_ys_abm.a`, and `bin/*` (including `mna_netlist_runner`) are bundled in the repo |
 | **Windows 11 x64 (`x86_64`)** | **Clone & run out of the box (and Release zip)** | Pre-built MSVC `lib/sim_ys_core.dll`, `lib/sim_ys_core.lib`, `lib/sim_ys_abm.lib`, and `bin/*.exe` are bundled in the repo (also in [Releases](https://github.com/yangshuai2022-star/PWR_SIM_YS/releases)) |
 
-> **Licensing ([LICENSE](LICENSE) / [CORE_BINARY_LICENSE.md](CORE_BINARY_LICENSE.md))**:
-> - Free for personal learning, academic research, and non-commercial technical evaluation;
-> - **Any commercial use or commercial redistribution requires prior written notification and authorization from the author** (see Contact below);
-> - Reverse engineering, decompilation, or ABI bypassing of the `sim_ys_core` binary kernel is strictly prohibited.
+> **Licensing & Enterprise Evaluation ([LICENSE](LICENSE) / [CORE_BINARY_LICENSE.md](CORE_BINARY_LICENSE.md))**:
+> - **Free (no prior approval required)**: personal study, academic research, university teaching, and **internal technical evaluation, feasibility prototyping (PoC), and accuracy benchmarking by enterprise engineers** (outside commercial product delivery or production toolchains);
+> - **Commercial authorization**: commercial product development/delivery, production enterprise toolchains/CI, paid SaaS/consulting deliverables, or commercial redistribution require prior written authorization from the author;
+> - **No reverse engineering**: reverse engineering, decompilation, or ABI bypassing of `sim_ys_core` is strictly prohibited.
+>
+> <details>
+> <summary>Commercial Authorization & Enterprise Support Contact Template</summary>
+>
+> Send to `maileyang@qq.com` (or WeChat `maileyang`):
+> - Organization / Team:
+> - Target topologies & use case (e.g. Buck/LLC/DAB/PFC simulation, C2000 SIL, custom integration):
+> - Seat count & deployment mode (workstation / internal CI):
+> - Target timeline & summary:
+>
+> </details>
 
 ---
 
