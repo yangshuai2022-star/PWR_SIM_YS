@@ -1,0 +1,41 @@
+{
+  "$schema": "../sim_spec.schema.json",
+  "schema": "sim_ys.sim_spec.v1",
+  "project_name": "starter_mna_buck",
+  "topology": "synchronous_buck_mna",
+  "runner": {
+    "kind": "mna_demo",
+    "entrypoint": "examples/mna_netlist_runner.c",
+    "config_path": "user_config/template_mna/netlist.json"
+  },
+  "locked_hardware": {
+    "elements.0.v": { "value": 48.0, "unit": "V", "description": "Nominal DC bus" },
+    "elements.2.l": { "value": 2.2e-05, "unit": "H", "description": "Main inductor" },
+    "elements.3.c": { "value": 0.00022, "unit": "F", "description": "Output capacitor" },
+    "dsp_bindings.clock_hz": { "value": 200000000, "unit": "Hz" },
+    "dsp_bindings.modulators.0.max_pwm_count": { "value": 1000, "unit": "count" },
+    "dsp_bindings.modulators.0.red_counts": { "value": 10, "unit": "count" },
+    "dsp_bindings.modulators.0.fed_counts": { "value": 10, "unit": "count" }
+  },
+  "tunable_surface": [
+    { "path": "control.kp", "kind": "config_param", "min": 0.0005, "max": 0.02 },
+    { "path": "control.ki", "kind": "config_param", "min": 10.0, "max": 120.0 }
+  ],
+  "scenarios": [
+    {
+      "id": "nominal_load_step",
+      "mode": "closed-loop",
+      "overrides": {},
+      "t_stop_s": 0.010,
+      "steady_window_s": [0.0085, 0.010],
+      "description": "48V -> 12V synchronous Buck with 4 ohm to 2 ohm load step at 5.5 ms"
+    }
+  ],
+  "assertions": [
+    { "id": "shoot_through", "metric": "shoot_through", "op": "==", "limit": 0, "severity": "hard", "unit": "samples" },
+    { "id": "isr_overruns", "metric": "isr_overruns", "op": "==", "limit": 0, "severity": "hard", "unit": "count" },
+    { "id": "vout_steady_mean", "metric": "vout_steady_mean", "op": "between", "min": 11.7, "max": 12.3, "severity": "hard", "unit": "V" },
+    { "id": "vout_p2p", "metric": "vout_p2p", "op": "<=", "limit": 0.3, "severity": "hard", "unit": "V" }
+  ],
+  "notes": "Starter declarative MNA template. Replace control.kind='voltage_pi' with --ctrl-plugin or control.kind='sil_plugin' to attach custom C99 control code."
+}

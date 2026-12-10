@@ -1,0 +1,22 @@
+{
+  "schema": "sim_ys.public_reference.v1",
+  "checked_on": "2026-12-08",
+  "policy": "Public documentation links only; no downloads, execution, private data, or source redistribution. Review each version and license before reuse.",
+  "topics": {
+    "control": ["control/compensators/", "power_control_tools/"],
+    "filter": ["control/filters/"],
+    "numerics": ["control/", "power_control_tools/"],
+    "sil": ["include/sim_ys/sim_controller_abi.h", "sil_abi/sim_controller_abi.h"],
+    "frequency-response": ["power_control_tools/fra/", "tools/fra_sweep.py"],
+    "model-review": ["DC/skills/sim-ys-model-review/SKILL.md", "user_config/sim_spec.schema.json"]
+  },
+  "sources": [
+    {"id": "ti-dcl", "vendor": "Texas Instruments", "title": "C2000 Digital Control Library", "url": "https://www.ti.com/tool/C2000-DIGITAL-CONTROL-LIBRARY", "topics": ["control", "numerics"], "reuse": "license_review_required"},
+    {"id": "ti-digitalpower-sdk", "vendor": "Texas Instruments", "title": "DigitalPower SDK", "url": "https://www.ti.com/tool/C2000WARE-DIGITALPOWER-SDK", "topics": ["control", "filter", "sil", "frequency-response", "model-review"], "reuse": "license_review_required"},
+    {"id": "ti-software-guide", "vendor": "Texas Instruments", "title": "C2000Ware libraries", "url": "https://software-dl.ti.com/C2000/docs/software_guide/c2000ware/libraries.html", "topics": ["control", "filter", "numerics"], "reuse": "license_review_required"},
+    {"id": "microchip-dcld", "vendor": "Microchip", "title": "PowerSmart Digital Control Library Designer", "url": "https://www.microchip.com/en-us/solutions/technologies/power-conversion/mplab-powersmart-development-suite/digital-control-library-designer", "topics": ["control", "numerics", "frequency-response"], "reuse": "license_review_required"},
+    {"id": "st-dpower", "vendor": "STMicroelectronics", "title": "X-CUBE-DPOWER", "url": "https://www.st.com/en/embedded-software/x-cube-dpower.html", "topics": ["control", "sil", "model-review"], "reuse": "license_review_required"},
+    {"id": "infineon-power-suite", "vendor": "Infineon", "title": "ModusToolbox for Power Conversion", "url": "https://www.infineon.com/design-resources/development-tools/sdk/modustoolbox-software/modustoolbox-power-conversion", "topics": ["control", "filter", "sil", "model-review"], "reuse": "license_review_required"},
+    {"id": "arm-cmsis-dsp", "vendor": "Arm", "title": "CMSIS-DSP documentation", "url": "https://arm-software.github.io/CMSIS_6/latest/DSP/index.html", "topics": ["filter", "numerics"], "reuse": "license_review_required"}
+  ]
+}

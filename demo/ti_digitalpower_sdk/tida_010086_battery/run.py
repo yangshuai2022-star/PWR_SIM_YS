@@ -124,9 +124,11 @@ def main() -> int:
         out.mkdir(parents=True, exist_ok=True)
         if any(out.iterdir()):
             raise ValueError("out-dir must be unique or empty")
-        build = out / "build"
-        invoke(["cmake", "-S", HERE, "-B", build, "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=OFF"],
-               out / "build.log", 80)
+        cache_root = os.environ.get("SIM_YS_DEMO_BUILD_CACHE")
+        build = Path(cache_root).resolve() / "tida_010086_battery" if cache_root else out / "build"
+        if not (build / "CMakeCache.txt").is_file():
+            invoke(["cmake", "-S", HERE, "-B", build, "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=OFF"],
+                   out / "build.log", 80)
         invoke(["cmake", "--build", build, "--config", "Release", "--target", "battery_formation_model",
                 "--parallel", "4"], out / "build.log", 100)
         exe = build / "bin" / ("battery_formation_model.exe" if os.name == "nt" else "battery_formation_model")

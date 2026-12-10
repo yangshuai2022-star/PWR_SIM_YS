@@ -2,7 +2,7 @@
 
 `user_config/` 是面向用户与外部 AI Code Agent 的统一入口目录：修改模板参数与控制代码即可完成闭环仿真、无头指标验收、多核虚拟扫频（Virtual FRA）与示波器波形/Bode 图查看，**无需修改任何底层求解器代码**。
 
-实际客户工程宜存放在客户 DSP 仓库的 `sim/<工况>/`。Agent 通过外部 SIM_YS 的 `tools/customer_sim.py` 生成审阅页并运行已确认的工况。以下 `projects/` 路径用于仓库内示例。[客户工程交付流程](../DC/CUSTOMER_SIL_EVIDENCE.md)
+已有固件时，先把本机固件目录、目标工程、实际构建配置和验证问题交给 Agent，并指明本机的 SIM_YS 或 PWR_SIM_YS 根目录。Agent 按 Step 0 核对 ADC、PWM、ISR 和影子装载，再准备工况。完整 SIM_YS 的客户运行器可读取固件仓库中的 `sim/<工况>/`。用 Step 1–4 的模板时，在本机仿真工具根目录的 `user_config/projects/` 下建立仿真工况。[Step 0 接入说明](../DC/USER_CONFIG_MANUAL.md#step-0-从现有固件接入) · [Agent 提示词](AGENT_PROMPT_TEMPLATE.md)
 
 ## 目录结构
 

@@ -2,6 +2,62 @@
 
 本手册面向**不熟悉底层仿真器源码的新用户**，系统说明 `user_config/template_step_by_step/` 中 4 个文件（Step 1 → Step 4）每一步做什么、每个参数的物理单位与合法取值范围、触发报错前的自动校验方法，以及更换电路拓扑时需要调用的公开 SDK 接口。
 
+## Step 0 从现有固件接入
+
+把**你自己电脑上要分析的固件目录、目标工程、实际构建配置和想验证的问题**交给 Agent。可以粘贴本机完整路径，也可以在 IDE 打开固件工程后明确指出要分析的工作区和子项目。仓库里有多个控制板或功率级时，请指定本次要跑的那个。已有原理图、网表或台架波形时一并给出路径。[可复制的 Agent 提示词](../user_config/AGENT_PROMPT_TEMPLATE.md)
+
+| 目录 | 用户和 Agent 怎样定位 |
+| --- | --- |
+| 用户固件目录 | 用户指定的源码或项目目录。Agent 核对项目文件、构建目标和源码入口。有多个候选时，先请用户指明本次工程。 |
+| SIM_YS 根目录 | 用户本机安装或克隆的 `SIM_YS` 或 `PWR_SIM_YS`，里面有 `tools/` 和 `user_config/`。Agent 可从明确打开的仿真工具工作区取得，或由用户给出路径。 |
+| 仿真工况目录 | Agent 为本次仿真准备的独立目录，保存配置、控制适配和模型。目录位置由选用的运行入口决定。 |
+
+Windows 用户可以填自己的路径，例如 `D:\Work\Power Projects\Buck Firmware`。macOS 或 Linux 用户填本机路径，例如 `/Volumes/Projects/Buck Firmware` 或 `/home/dev/projects/buck firmware`。这些是路径示例，命令中用双引号包住实际路径。
+
+### 1. 读取工程，整理实际控制链
+
+Agent 在用户指定的工程目录确认目标芯片、提交版本、实际 CCS 构建配置、参与编译的文件和宏。结合初始化源码、SysConfig 生成文件或构建记录，从 ISR 注册处追到控制函数和 PWM 写入。以实际编入并生效的分支为准。
+
+| 需要核对 | 优先查找的证据 |
+| --- | --- |
+| PWM 时基与触发 | 从有效初始化提取 TBCLK 及分频、计数模式、`TBPRD`、SOCA/SOCB 的触发点和预分频。分别记录开关频率与控制更新频率。 |
+| ADC 通道与数值 | 核对 ADC 模块、输入通道、SOC、采样窗、结果寄存器及 ISR 读的是哪个结果。用图纸、网表或标定确认物理测点、方向、量程和零点。12 位码使用 `raw/4096` 表示满量程比例。 |
+| EOC 与 ISR | 核对哪路转换结束触发 ADCINT、ISR 的清标志方式、所读各路结果何时有效、控制函数和实际状态输入。ISR 延时与执行预算按已知配置或实测记录。 |
+| 调制写入与生效 | 找到 ISR 写入的 CMPA/CMPB、周期或相位寄存器，核对影子装载条件，如 `ZERO` 或 `PRD`。记录实际门极通道、极性、死区及保护通路。 |
+
+让接入记录列出数值、单位和出处。源码或材料明示填 `observed`，换算填 `derived`，独立演示的仿真假设填 `default`，待补证据填 `unknown`。会改变接线、时序或验收的 `unknown` 进入待确认项。对源码已给出的信息，Agent 直接提取。用户只补板级接线、校准、实际时序等无法从材料确定的关键项。
+
+### 2. 选用接入方式，建立独立仿真工况
+
+| 要验证的内容 | 使用方式 |
+| --- | --- |
+| 用户控制算法的闭环响应 | 用下文 Step 1–4 的模板。将实际控制函数接到 `USER_CTRL_Reset` / `USER_CTRL_Run`，在 `03_user_plant.c` 把已核对的电路、ADC 输入和 PWM 事件连起来。保留原算法的状态、单位和限幅。 |
+| 原 ISR 及其外设调用的时序 | 按芯片和调用逐项核对主机适配范围，在独立主机运行器绑定 ADC 结果和 ISR，并验证 PWM 命令提交与装载。F28004x 有受限 DriverLib 和寄存器影子路径。完整 SIM_YS 中的 F280039C 路径显式绑定一条 ePWM 与 ADCINT1 链。 [F28004x 适配接口](../mcu_adapters/c2000_f28004x/README.md) |
+
+带 `tools/mcu_adapter_preflight.py` 的版本可以查询已声明的外设覆盖。例如 `python tools/mcu_adapter_preflight.py --device f280049c --require adc_basic --require pwm_basic --require driverlib_include`。结果 `HOST_PROBE_ELIGIBLE` 表示可以做主机编译探测。若返回 `BLOCKED`，在审阅记录指出缺失的接口或事件，先收窄工况或补足适配，再验证该路径。Agent 负责从实际工程整理绑定；预检的输入是设备和所需能力。
+
+完整 SIM_YS 的客户运行器接收独立工况目录，可放在用户固件工程的 `sim/<工况>/`。Step 4 脚本从工况目录向上定位仿真工具，采用它时把工况放在本机 SIM_YS 或 PWR_SIM_YS 根目录的 `user_config/projects/<工况>/`。两条路径都由 Agent 从用户指定的固件目录取本次需要的源码和配置。[模板文件](../user_config/template_step_by_step/)
+
+### 3. 审阅、运行、看证据
+
+先给用户看本次工况和接线表，并串起 **ePWM 触发 → ADC 采样及 EOC → ISR 与控制函数 → PWM 写入 → 装载 → 门极 → 功率级**。在同一份记录中分别写清控制函数输出、寄存器写入值和实际生效值。完整 SIM_YS 的 `customer_sim.py review` 会生成对应快照的 HTML、版本号和待补项；用户确认该版本后，Agent 用 `run --accept-revision` 执行。如果是新建工况且已有 `01_sim_config.json`，可先用 `init` 生成 `customer-intake.json`。
+
+从任意工作目录调用时，请把以下尖括号内的内容换成实际的绝对路径或已确认的版本号。
+
+```sh
+python "<本机 SIM_YS 根目录>/tools/customer_sim.py" review "<本机仿真工况目录>"
+python "<本机 SIM_YS 根目录>/tools/customer_sim.py" run "<本机仿真工况目录>" --accept-revision "<用户确认的完整审阅版本号>"
+```
+
+也可以先在安装好的 SIM_YS 或 PWR_SIM_YS 根目录跑仓库示例，学会怎么看配置、构建日志和波形。用户工程接好后，把路径换成对应的 Step 4 脚本。
+
+```sh
+python user_config/projects/demo_buck_48v12v/04_run_sim.py --validate-only
+python user_config/projects/demo_buck_48v12v/04_run_sim.py --mode closed-loop
+```
+
+验收时核对实际编译的文件、控制函数的运行证据、ADC 码值和 ISR 次数，再检查 PWM 装载与最终门极。用 WFS 的具体信号和时间窗解释负载阶跃、纹波或保护动作。若当前模型缺少装载事件或调用计数等观测量，先补充主机侧的记录点，再给出相应的时序结论。 [48 V → 12 V 示例配置](../user_config/projects/demo_buck_48v12v/01_sim_config.json)
+
 ---
 
 ## 1. 我应该改哪几步？（决策树）
@@ -53,7 +109,7 @@ python3 user_config/projects/<工程名>/04_run_sim.py --validate-only --fra
 
 | 字段名 | 物理含义与单位 | 允许范围 / 耦合约束 | 推荐初值与注意事项 |
 | :--- | :--- | :--- | :--- |
-| `clk_hz` | PWM / 外设计数器时钟 `[Hz]` | `[1e6, 2e9]` | TI C2000 常用 `200e6`（`5 ns/count`） |
+| `clk_hz` | PWM / 外设计数器时钟 `[Hz]` | `[1e6, 2e9]` | Buck 模板示例为 `200e6`（`5 ns/count`）。接入时从实际时钟源和分频推导。 |
 | `f_sw_hz` | 开关频率 `[Hz]` | `[1e3, 5e6]`，且 `clk_hz/(2*f_sw_hz) >= 20` | **必须等于** Step 2 中 `USER_CTRL_FS_HZ`（误差 ≤ 0.01%） |
 | `deadband_red_ns` | 上升沿死区时间 RED `[ns]` | `[0, 10000]` | 约束：`(RED + FED) * 1e-9 < 0.4 / f_sw_hz` |
 | `deadband_fed_ns` | 下降沿死区时间 FED `[ns]` | `[0, 10000]` | 同上；一般取 `30 ~ 200 ns` |
@@ -121,7 +177,7 @@ static inline double USER_CTRL_Run(      /* 4) 每开关周期 ISR 内执行一�
     int *saturated_out);                 /* 限幅触发输出（供抗饱和与 FRA 质量标志使用） */
 ```
 
-- **合规红线**：严禁 `#include` 厂商芯片寄存器头文件（如 TI DriverLib / STM32 HAL），不要使用动态内存分配或静态隐式全局不可拷贝状态，以确保 `DspWarmCheckpoint` 能完整快照控制器状态。
+- `02_user_controller.h` 使用纯值结构体承载控制状态，以便 `DspWarmCheckpoint` 完整快照。厂商外设调用由 Step 0 所选的主机适配路径承接。
 - **使用自动整定产物**：
   - 热加载验证：直接把 `tools/fra_sweep.py --auto-design` 生成的 `ctrl_tuned.json` 传给 `./out/user_sim --ctrl-json ...`。
   - 固化进固件 / 模板：在 `02_user_controller.h` 中直接 `#include "out/ctrl_tuned.h"`，并在 `USER_CTRL_Run` 内调用其生成的 `step` 函数即可（与主控制器 `float32_t` 单文件 C99 代码完全同构）。

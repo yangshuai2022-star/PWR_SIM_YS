@@ -35,21 +35,22 @@ if (-not (Test-Path ".venv")) {
     Write-Host "[2/4] Reusing existing .venv"
 }
 
-Write-Host "[3/4] Installing Python dependencies (numpy, scipy, PySide6, pyqtgraph) ..."
+Write-Host "[3/4] Installing Python dependencies & editable sim-ys package ..."
 & ".venv\Scripts\python.exe" -m pip install --upgrade pip | Out-Null
 & ".venv\Scripts\python.exe" -m pip install -r requirements.txt
+& ".venv\Scripts\python.exe" -m pip install --no-build-isolation --no-deps -e .
 
 Write-Host "[4/4] Checking Windows x64 core binary (lib\sim_ys_core.dll) ..."
 if (Test-Path "lib\sim_ys_core.dll") {
-    $env:PYTHONPATH = "$RootDir\python;$RootDir\scope"
-    & ".venv\Scripts\python.exe" -c "import sim_ys; print(f'sim_ys ctypes ABI v{sim_ys.abi_version()} (core {sim_ys.version_string()}) OK')"
+    & ".venv\Scripts\sim-ys.exe" info
     if (Test-Path "bin\buck_vmc_sim.exe") {
         & ".\bin\buck_vmc_sim.exe" --mode closed-loop
     }
     Write-Host ""
     Write-Host "Setup complete! Next steps:"
-    Write-Host "  Copy-Item -Recurse user_config\template_step_by_step user_config\projects\my_buck"
-    Write-Host "  .venv\Scripts\python.exe user_config\projects\my_buck\04_run_sim.py --mode closed-loop"
+    Write-Host "  .venv\Scripts\sim-ys.exe demo list"
+    Write-Host "  .venv\Scripts\sim-ys.exe workbench --open"
+    Write-Host "  .venv\Scripts\sim-ys.exe scope --companion"
 } else {
     Write-Warning "lib\sim_ys_core.dll is not bundled in git source checkout yet."
     Write-Host "Download the Windows x64 release zip (PWR_SIM_YS_windows_x64.zip) from:"

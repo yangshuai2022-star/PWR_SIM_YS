@@ -18,7 +18,7 @@ static const double sample_period_s = 1e-6;
 static const double isr_delay_s = 2e-6;
 
 typedef enum { NATIVE, DRIVERLIB, SHADOW } Route;
-typedef enum { REGULATION, SOFTWARE_TRIP, COMPARATOR_TRIP } Scenario;
+typedef enum { REGULATION, SOFTWARE_TRIP, COMPARATOR_TRIP, COMPARATOR_UNROUTED } Scenario;
 
 typedef struct {
     DspSubsystem *dsp;
@@ -39,6 +39,7 @@ typedef struct {
     Sample sample[TRACE_SIZE];
     size_t length;
     unsigned shoot_through;
+    unsigned drive_under_ost;
     unsigned high_turn_ons;
     unsigned low_turn_ons;
     int high;
@@ -144,6 +145,9 @@ static void log_sample(const DspSubsystem *dsp, double time, const double *x,
     if (high && low) {
         ++trace->shoot_through;
     }
+    if ((high || low) && (dsp_tz_get_flags(dsp, PWM_CHANNEL) & DSP_TZ_OST) != 0u) {
+        ++trace->drive_under_ost;
+    }
     if (trace->high && !high) {
         trace->high_off_s = time;
     }
@@ -246,7 +250,7 @@ static void configure_pwm_adc(void)
     ADC_enableInterrupt(ADCC_BASE, ADC_INT_NUMBER1);
 }
 
-static void configure_cmp_trip(SimF28004xContext *ctx)
+static void configure_cmp_trip(SimF28004xContext *ctx, bool route_enabled)
 {
     ctx->map.comp_input[0][0].pos_sig_id = SIG_IL_PIN;
     CMPSS_enableModule(CMPSS1_BASE);
@@ -254,10 +258,12 @@ static void configure_cmp_trip(SimF28004xContext *ctx)
     CMPSS_configDAC(CMPSS1_BASE, CMPSS_DACVAL_SYSCLK | CMPSS_DACREF_VDDA | CMPSS_DACSRC_SHDW);
     CMPSS_setDACValueHigh(CMPSS1_BASE, 410u);
     XBAR_setEPWMMuxConfig(XBAR_TRIP4, XBAR_EPWM_MUX00_CMPSS1_CTRIPH);
-    XBAR_enableEPWMMux(XBAR_TRIP4, XBAR_MUX00);
     EPWM_selectDigitalCompareTripInput(EPWM1_BASE, EPWM_DC_TRIP_TRIPIN4, EPWM_DC_TYPE_DCAH);
     EPWM_setTripZoneDigitalCompareEventCondition(EPWM1_BASE, EPWM_TZ_DC_OUTPUT_A1, EPWM_TZ_EVENT_DCXH_HIGH);
-    EPWM_enableTripZoneSignals(EPWM1_BASE, EPWM_TZ_SIGNAL_DCAEVT1);
+    if (route_enabled) {
+        XBAR_enableEPWMMux(XBAR_TRIP4, XBAR_MUX00);
+        EPWM_enableTripZoneSignals(EPWM1_BASE, EPWM_TZ_SIGNAL_DCAEVT1);
+    }
 }
 
 static int configure_adapter(SimF28004xContext *ctx, DspSubsystem *dsp, Route route,
@@ -272,8 +278,8 @@ static int configure_adapter(SimF28004xContext *ctx, DspSubsystem *dsp, Route ro
 
     SimF28004xContext *previous = sim_f28004x_bind(ctx);
     configure_pwm_adc();
-    if (scenario == COMPARATOR_TRIP) {
-        configure_cmp_trip(ctx);
+    if (scenario == COMPARATOR_TRIP || scenario == COMPARATOR_UNROUTED) {
+        configure_cmp_trip(ctx, scenario == COMPARATOR_TRIP);
     }
     if (route == SHADOW) {
         sim_f28004x_init_regs(&control->regs, ctx);
@@ -307,7 +313,7 @@ static int configure_adapter(SimF28004xContext *ctx, DspSubsystem *dsp, Route ro
 
 static int run_buck(Route route, Scenario scenario, Trace *trace)
 {
-    DspSubsystem dsp;
+    static DspSubsystem dsp;
     SimF28004xContext adapter;
     BuckShadowControl control;
     NativeControl native;
@@ -349,7 +355,7 @@ static int run_buck(Route route, Scenario scenario, Trace *trace)
     }
     trace->overruns = (unsigned long long)dsp_adc_get_int_overruns(
         &dsp, route == NATIVE ? 0u : SIM_F28004X_ADC_INT_COUNT);
-    CHECK(trace->overruns == 0u && trace->shoot_through == 0u);
+    CHECK(trace->overruns == 0u && trace->shoot_through == 0u && trace->drive_under_ost == 0u);
     CHECK(trace->valid_grid && trace->high_turn_ons > 0u && trace->low_turn_ons > 0u);
 
     if (scenario == REGULATION) {
@@ -357,6 +363,10 @@ static int run_buck(Route route, Scenario scenario, Trace *trace)
         CHECK(dsp_mod_get_completed_cycle(&dsp, PWM_CHANNEL).period_counts == 2u * TBPRD);
         CHECK(trace->length == TRACE_SIZE);
         CHECK(fabs(trace->red_s - 50e-9) < 1e-11 && fabs(trace->fed_s - 50e-9) < 1e-11);
+    } else if (scenario == COMPARATOR_UNROUTED) {
+        CHECK((dsp_tz_get_flags(&dsp, PWM_CHANNEL) & DSP_TZ_OST) == 0u);
+        CHECK(dsp_get_event_trace(&dsp)->stats.comp_trips > 0u);
+        CHECK(dsp_get_event_trace(&dsp)->stats.ost_trips == 0u);
     } else {
         CHECK((dsp_tz_get_flags(&dsp, PWM_CHANNEL) & DSP_TZ_OST) != 0u);
         CHECK(dsp.event_trace.stats.ost_trips == 1u);
@@ -491,7 +501,7 @@ static int constant_pin(void *user, double time, const double *x, double *sig, s
 
 static int check_shadow_registers(void)
 {
-    DspSubsystem dsp;
+    static DspSubsystem dsp;
     SimF28004xContext ctx;
     ShadowProbe probe;
     const double x0[] = {3.3 / 4.0};
@@ -556,6 +566,7 @@ int main(void)
         !run_buck(DRIVERLIB, SOFTWARE_TRIP, &fault) ||
         !run_buck(SHADOW, SOFTWARE_TRIP, &fault) ||
         !run_buck(DRIVERLIB, COMPARATOR_TRIP, &fault) ||
+        !run_buck(DRIVERLIB, COMPARATOR_UNROUTED, &fault) ||
         !check_shadow_registers()) {
         return EXIT_FAILURE;
     }
@@ -566,6 +577,7 @@ int main(void)
            "\"shadow_max_delta_il_a\":%.17g,\"before_load_step_v\":%.9g,"
            "\"after_load_step_v\":%.9g,\"red_ns\":%.9g,\"fed_ns\":%.9g,"
            "\"adc_isr_overruns\":%llu,\"software_ost\":true,\"cmpss_xbar_ost\":true,"
+           "\"cmpss_unrouted_ost_absent\":true,\"gate_drive_under_ost\":0,"
            "\"shadow_register_updates\":true}\n",
            baseline.length, baseline.shoot_through, driverlib.shoot_through, shadow.shoot_through,
            driverlib_max.vout, driverlib_max.il, shadow_max.vout, shadow_max.il,

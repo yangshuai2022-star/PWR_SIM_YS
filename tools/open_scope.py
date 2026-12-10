@@ -14,10 +14,18 @@ for _p in (ROOT, ROOT / "scope"):
 from waveform_scope.scope_ipc import open_or_reload_scope
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("wfs", type=Path, help="Waveform file (.wfs/.csv/.npz) to display or reload.")
-    args = parser.parse_args()
+    parser.add_argument("wfs", nargs="?", type=Path, help="Waveform file (.wfs/.csv/.npz) to display or reload.")
+    parser.add_argument("--companion", action="store_true", help="Launch embedded AI-First Companion live review mode.")
+    parser.add_argument("--cpu", action="store_true", help="Disable OpenGL when running in --companion mode.")
+    args = parser.parse_args(argv)
+    if args.companion:
+        from waveform_scope.companion import launch_companion
+
+        return launch_companion(project_dir=args.wfs, repo_root=ROOT, cpu=args.cpu)
+    if args.wfs is None:
+        parser.error("Provide a waveform file (.wfs/.csv/.npz) or pass --companion.")
     status = open_or_reload_scope(args.wfs, repo_root=ROOT)
     print(f"Scope {status}: {args.wfs}")
     return 0

@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 
 from tools.analyze_wfs import _load_wfs
+from tools.physics_metrics import conduction_analysis as _conduction_analysis
 
 
 def _pick_signal(signals: dict[str, np.ndarray], entries: dict[str, dict], axes: dict[str, np.ndarray],
@@ -22,21 +23,6 @@ def _pick_signal(signals: dict[str, np.ndarray], entries: dict[str, dict], axes:
             if t is not None and t.size == y.size:
                 return t, y
     return None, None
-
-
-def _conduction_analysis(t: np.ndarray, il: np.ndarray, window: tuple[float, float]) -> tuple[str, float]:
-    mask = (t >= window[0]) & (t <= window[1])
-    seg = il[mask] if np.count_nonzero(mask) >= 16 else il
-    if seg.size < 4:
-        return "UNKNOWN", 0.0
-    peak = float(np.max(np.abs(seg)))
-    thresh = max(0.02 * peak, 0.05)
-    dcm_pct = float(100.0 * np.count_nonzero(np.abs(seg) <= thresh) / seg.size)
-    if dcm_pct >= 5.0:
-        return "DCM", round(dcm_pct, 2)
-    if dcm_pct >= 0.5:
-        return "BCM", round(dcm_pct, 2)
-    return "CCM", round(dcm_pct, 2)
 
 
 def _subharmonic_analysis(

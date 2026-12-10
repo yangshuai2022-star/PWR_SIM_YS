@@ -1,0 +1,60 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sim-ys"
+version = "0.3.2"
+description = "AI-First power electronics stiff ODE (TR-BDF2) + DSP peripheral behavioral simulator and waveform scope"
+readme = "README.md"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+control = [
+    "scipy>=1.11",
+]
+scope = [
+    "scipy>=1.11",
+    "PySide6>=6.6",
+    "pyqtgraph>=0.13",
+]
+mcp = [
+    "scipy>=1.11",
+]
+all = [
+    "scipy>=1.11",
+    "PySide6>=6.6",
+    "pyqtgraph>=0.13",
+]
+dev = [
+    "scipy>=1.11",
+    "PySide6>=6.6",
+    "pyqtgraph>=0.13",
+    "pytest>=8.0",
+]
+
+[project.scripts]
+sim-ys = "sim_ys.cli:main"
+
+[tool.setuptools]
+include-package-data = false
+packages = [
+    "sim_ys",
+    "waveform_scope",
+    "scope",
+    "scope.adapters",
+    "scope.waveform_scope",
+    "power_control_tools",
+    "tools",
+    "mcp",
+    "mcp.sim_ys_mcp",
+]
+
+[tool.setuptools.package-dir]
+"" = "."
+sim_ys = "python/sim_ys"
+waveform_scope = "scope/waveform_scope"

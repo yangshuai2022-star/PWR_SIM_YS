@@ -37,7 +37,8 @@ void sim_f28004x_pull_adc_regs(SimF28004xRegBridge *bridge)
     for (size_t a = 0; a < SIM_F28004X_ADC_COUNT; ++a) {
         for (size_t s = 0; s < SIM_F28004X_SOC_COUNT; ++s) {
             bridge->adc_result[a].ADCRESULT[s] =
-                ADC_readResult(sim_f28004x_adc_result_bases[a], (ADC_SOCNumber)s);
+                bridge->ctx->ready && bridge->ctx->soc_sample_window[a][s] != 0u
+                ? ADC_readResult(sim_f28004x_adc_result_bases[a], (ADC_SOCNumber)s) : 0u;
         }
     }
     for (size_t i = 0; i < SIM_F28004X_EPWM_COUNT; ++i) {

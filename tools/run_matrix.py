@@ -42,11 +42,13 @@ def _run(cmd: list, cwd: Path, env: dict | None = None, timeout: int = 300) -> N
 
 def _build_cmake(out_dir: Path, target: str) -> None:
     configure = ["cmake", "-S", ROOT, "-B", out_dir, "-DCMAKE_BUILD_TYPE=Release"]
-    if not (out_dir / "CMakeCache.txt").is_file() and not os.environ.get("CMAKE_GENERATOR") and which("ninja"):
-        configure.extend(["-G", "Ninja"])
+    if not (out_dir / "CMakeCache.txt").is_file() and not os.environ.get("CMAKE_GENERATOR"):
+        if which("ninja"):
+            configure.extend(["-G", "Ninja"])
+        elif sys.platform == "darwin" and Path("/usr/bin/make").is_file():
+            configure.append("-DCMAKE_MAKE_PROGRAM=/usr/bin/make")
     _run(configure, ROOT)
     _run(["cmake", "--build", out_dir, "--config", "Release", "--target", target], ROOT)
-
 
 def _compile_runner(spec: dict, out_dir: Path) -> tuple[Path, dict | None]:
     runner = spec["runner"]
@@ -58,7 +60,14 @@ def _compile_runner(spec: dict, out_dir: Path) -> tuple[Path, dict | None]:
                 return exe, None
         _build_cmake(out_dir, "ucc28180_pfc")
         return out_dir / "bin" / f"ucc28180_pfc{EXE}", None
-
+    if runner["kind"] == "mna_demo":
+        for exe in (ROOT / "bin" / f"mna_netlist_runner{EXE}",
+                    ROOT / "build_cmake" / "bin" / f"mna_netlist_runner{EXE}",
+                    ROOT / "build" / f"mna_netlist_runner{EXE}", entry):
+            if exe.is_file() and os.access(exe, os.X_OK) and exe.suffix != ".c":
+                return exe, None
+        _build_cmake(out_dir, "mna_netlist_runner")
+        return out_dir / "bin" / f"mna_netlist_runner{EXE}", None
     module_spec = importlib.util.spec_from_file_location("_sim_ys_project_runner", entry)
     if module_spec is None or module_spec.loader is None:
         raise ValueError(f"Cannot import project runner {entry}")
@@ -109,6 +118,10 @@ def _scenario_config(kind: str, base: dict, scenario: dict, locked: dict) -> dic
             fields["simulation.t_stop_s"] = scenario["t_stop_s"]
         if "steady_window_s" in scenario:
             fields["simulation.steady_window_start_s"], fields["simulation.steady_window_stop_s"] = scenario["steady_window_s"]
+    elif kind == "mna_demo":
+        config.setdefault("simulation", {})
+        if "t_stop_s" in scenario:
+            fields["simulation.t_stop_s"] = scenario["t_stop_s"]
     elif "t_stop_s" in scenario:
         fields["runner.t_stop_s"] = scenario["t_stop_s"]
     for path, value in fields.items():
@@ -169,6 +182,16 @@ def _run_scenario(spec: dict, scenario: dict, config: dict, run_id: str, out_dir
                 if spec["runner"]["kind"] == "user_config":
                     config_path.write_text(compact_json(config), encoding="utf-8")
                     cmd = [executable, "--config", config_path, "--mode", config["mode"], "--wfs-out", work_wfs]
+                elif spec["runner"]["kind"] == "mna_demo":
+                    config_path.write_text(compact_json(config), encoding="utf-8")
+                    cmd = [executable, "--netlist", config_path, "--wfs-out", work_wfs]
+                    if "t_stop_s" in scenario:
+                        cmd.extend(["--t-stop", str(scenario["t_stop_s"])])
+                    if "steady_window_s" in scenario:
+                        cmd.extend([
+                            "--steady-start", str(scenario["steady_window_s"][0]),
+                            "--steady-stop", str(scenario["steady_window_s"][1]),
+                        ])
                 else:
                     runner = config["runner"]
                     cmd = [executable, work_wfs, str(runner["t_stop_s"]), str(runner["step_ns"])]
@@ -182,12 +205,16 @@ def _run_scenario(spec: dict, scenario: dict, config: dict, run_id: str, out_dir
                 convergence_check = None
                 reference_wfs = None
                 if reference_rtol is not None:
-                    reference = {**config, "simulation": {**config["simulation"], "rtol": reference_rtol}}
-                    config_path.write_text(compact_json(reference), encoding="utf-8")
+                    if spec["runner"]["kind"] == "mna_demo":
+                        ref_cmd = [*cmd, "--rtol", str(reference_rtol)]
+                    else:
+                        reference = {**config, "simulation": {**config["simulation"], "rtol": reference_rtol}}
+                        config_path.write_text(compact_json(reference), encoding="utf-8")
+                        ref_cmd = cmd
                     try:
                         # The nominal waveform has already moved out of the runner's work directory.
                         with (work / "convergence_stdout.txt").open("w", encoding="utf-8") as stream:
-                            subprocess.run(cmd, cwd=work, env=env, stdout=stream, stderr=subprocess.STDOUT,
+                            subprocess.run(ref_cmd, cwd=work, env=env, stdout=stream, stderr=subprocess.STDOUT,
                                            check=True, timeout=300)
                         if not work_wfs.is_file():
                             raise FileNotFoundError("Reference solver produced no WFS")
@@ -267,7 +294,7 @@ def run_matrix(spec_path: Path, *, scenarios: list[str] | None = None, workers: 
     if errors:
         raise ValueError("; ".join(errors))
     runner = spec["runner"]
-    if runner["kind"] not in ("user_config", "ucc28180_c"):
+    if runner["kind"] not in ("user_config", "ucc28180_c", "mna_demo"):
         raise ValueError(f"Unsupported runner.kind {runner['kind']!r}")
     known_ids = {scenario["id"] for scenario in spec["scenarios"]}
     selected = known_ids if scenarios is None else set(scenarios)
@@ -307,8 +334,8 @@ def run_matrix(spec_path: Path, *, scenarios: list[str] | None = None, workers: 
 
     reference_rtols = {}
     if verify_convergence:
-        if runner["kind"] != "user_config":
-            raise ValueError("--verify-convergence requires a user_config runner with adjustable simulation.rtol")
+        if runner["kind"] not in ("user_config", "mna_demo"):
+            raise ValueError("--verify-convergence requires a user_config or mna_demo runner with adjustable rtol")
         if any(_touches_locked(("simulation", "rtol"), _path_parts(name)) for name in spec["locked_hardware"]):
             raise ValueError("--verify-convergence cannot change locked simulation.rtol")
         transients = [(case["id"], config) for case, config in zip(cases, configs)
@@ -316,7 +343,7 @@ def run_matrix(spec_path: Path, *, scenarios: list[str] | None = None, workers: 
         if not transients:
             raise ValueError("--verify-convergence requires a selected transient scenario without FRA")
         nominal_id, nominal = next((item for item in transients if item[0] == "nominal_load_step"), transients[0])
-        rtol = nominal["simulation"].get("rtol")
+        rtol = nominal.get("simulation", {}).get("rtol", 1e-5 if runner["kind"] == "mna_demo" else None)
         if not _finite(rtol) or rtol * 0.1 <= 0:
             raise ValueError(f"{nominal_id}: --verify-convergence requires a positive simulation.rtol")
         reference_rtols[nominal_id] = rtol * 0.1

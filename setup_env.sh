@@ -44,9 +44,10 @@ else
     echo "[2/4] Reusing existing .venv"
 fi
 
-echo "[3/4] Installing Python dependencies (numpy, scipy, PySide6, pyqtgraph) ..."
+echo "[3/4] Installing Python dependencies & editable sim-ys package ..."
 .venv/bin/python -m pip install --upgrade pip >/dev/null
 .venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m pip install --no-build-isolation --no-deps -e .
 
 if [ "$(uname -s)" = "Darwin" ]; then
     echo "[4/4] Clearing macOS Gatekeeper quarantine attribute (if present) on lib/ and bin/ ..."
@@ -56,7 +57,7 @@ else
 fi
 
 echo "--- Self-check ---"
-PYTHONPATH="$ROOT_DIR/python:$ROOT_DIR/scope" .venv/bin/python -c "import sim_ys; print(f'sim_ys ctypes ABI v{sim_ys.abi_version()} (core {sim_ys.version_string()}) OK')"
+.venv/bin/sim-ys info
 
 if [ -x "$ROOT_DIR/bin/buck_vmc_sim" ]; then
     "$ROOT_DIR/bin/buck_vmc_sim" --mode closed-loop
@@ -64,6 +65,6 @@ fi
 
 echo ""
 echo "Setup complete! Next steps:"
-echo "  cp -r user_config/template_step_by_step user_config/projects/my_buck"
-echo "  .venv/bin/python user_config/projects/my_buck/04_run_sim.py --mode closed-loop"
-echo "  .venv/bin/python tools/open_scope.py user_config/projects/my_buck/out/buck_vmc_starter_closed-loop.wfs"
+echo "  .venv/bin/sim-ys demo list"
+echo "  .venv/bin/sim-ys workbench --open"
+echo "  .venv/bin/sim-ys scope --companion"

@@ -13,6 +13,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 EXPECTED_ABI_VERSION = 1
 
 
+def find_repo_root() -> Path:
+    return REPO_ROOT
+
+
 def find_core_library(repo_root: Path | None = None) -> Path | None:
     root = Path(repo_root) if repo_root else REPO_ROOT
     system = platform.system()
@@ -20,18 +24,22 @@ def find_core_library(repo_root: Path | None = None) -> Path | None:
         names = [
             root / "lib" / "sim_ys_core.dll",
             root / "bin" / "sim_ys_core.dll",
+            root / "build_cmake" / "lib" / "sim_ys_core.dll",
+            root / "build_cmake" / "bin" / "sim_ys_core.dll",
             root / "build_cmake" / "Release" / "sim_ys_core.dll",
             root / "build_cmake" / "sim_ys_core.dll",
         ]
     elif system == "Darwin":
         names = [
             root / "lib" / "libsim_ys_core.dylib",
+            root / "build_cmake" / "lib" / "libsim_ys_core.dylib",
             root / "build_cmake" / "libsim_ys_core.dylib",
             root / "build" / "libsim_ys_core.dylib",
         ]
     else:
         names = [
             root / "lib" / "libsim_ys_core.so",
+            root / "build_cmake" / "lib" / "libsim_ys_core.so",
             root / "build_cmake" / "libsim_ys_core.so",
         ]
     for path in names:

@@ -5,7 +5,7 @@ from array import array
 from collections import OrderedDict
 from collections.abc import Callable
 import csv
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import gzip
 from pathlib import Path
 import re
@@ -257,6 +257,7 @@ class Case:
     presets: tuple = ()
     archive_path: Path | None = None
     kind: str = "waveform"
+    archive_generation: str | None = None
 
 
 FILE_SUFFIXES = (".wfs", ".csv", ".csv.gz", ".npz")
@@ -297,13 +298,22 @@ class Store:
 
     def get(self, case_id):
         with self.lock:
-            signature = self.signature(case_id)
+            case = self.cases[case_id]
+            if case.archive_path:
+                from .archive import archive_case
+                current = archive_case(case.archive_path)
+                # Reopening a WFS must not reuse a capture solely on size/mtime.
+                # Preserve explicitly supplied Case metadata when not catalog-bound.
+                case = (replace(case, archive_generation=current.archive_generation)
+                        if case.archive_generation is None else replace(current, id=case.id))
+                signature = self._stat_stamp(case.archive_path), current.archive_generation
+            else:
+                signature = self.signature(case_id)
             cached = self.cache.get(case_id)
             if cached and cached[0] == signature:
                 self.cache.move_to_end(case_id)
                 return cached[1]
 
-            case = self.cases[case_id]
             capture = self.load(case)
             self.cache[case_id] = signature, capture
             self.cache.move_to_end(case_id)
@@ -318,11 +328,23 @@ class Store:
         return tuple(self.stamp(source.path) for source in case.sources)
 
     @staticmethod
-    def stamp(path):
+    def _stat_stamp(path):
         try:
             stat = path.stat()
             return stat.st_mtime_ns, stat.st_size
         except OSError:
+            return None
+
+    @staticmethod
+    def stamp(path):
+        path = Path(path)
+        stamp = Store._stat_stamp(path)
+        if stamp is None or path.suffix.lower() != ".wfs":
+            return stamp
+        from .archive import archive_case
+        try:
+            return stamp, archive_case(path).archive_generation
+        except (OSError, ValueError):
             return None
 
     @staticmethod

@@ -35,9 +35,12 @@ static inline float32_t __divf32(float32_t numerator, float32_t denominator)
     return numerator / denominator;
 }
 
-static inline float32_t __sqrt(float32_t value)
+/* glibc declares __sqrt(double). Do not define a competing host symbol.
+ * The C28x spelling is a host-only, single-evaluation call alias. */
+static inline float32_t sim_f28004x_sqrtf(float32_t value)
 {
     return sqrtf(value);
 }
+#define __sqrt(value) sim_f28004x_sqrtf((value))
 
 #endif

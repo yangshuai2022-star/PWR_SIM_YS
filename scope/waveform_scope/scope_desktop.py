@@ -543,6 +543,14 @@ class Scope(Qt.QMainWindow):
         self.watched_file = path
         if path is not None and path.is_file():
             self.loaded_stamp = Store.stamp(path)
+            # Bind the loaded stamp to the capture, not a later publication
+            # which may have arrived while the worker was loading the file.
+            if (self.loaded_stamp is not None and self.capture is not None
+                    and self.capture.case.archive_path == path
+                    and self.capture.case.archive_generation is not None
+                    and self.loaded_stamp[1] != self.capture.case.archive_generation):
+                self.loaded_stamp = (self.loaded_stamp[0], self.capture.case.archive_generation)
+                self.watch_debounce.start()
             parent = path.parent
             if parent.is_dir():
                 self.dir_watcher.addPath(str(parent))
@@ -551,11 +559,14 @@ class Scope(Qt.QMainWindow):
             self.loaded_stamp = None
 
     def _on_watched_dir_changed(self, _directory: str):
-        if self.watched_file is not None and not self.busy:
+        if self.watched_file is not None:
             self.watch_debounce.start()
 
     def _check_watched_file(self):
-        if self.watched_file is None or self.busy:
+        if self.watched_file is None:
+            return
+        if self.busy:
+            self.watch_debounce.start()
             return
         stamp = Store.stamp(self.watched_file)
         if stamp is not None and stamp != self.loaded_stamp:

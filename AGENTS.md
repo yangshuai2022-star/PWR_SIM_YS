@@ -1,116 +1,106 @@
 # SIM_YS — AI Agent Operation Guide
 
-`SIM_YS` is a license-free, pure-C99 variable-step stiff ODE (`TR-BDF2`) + Superdense-Time hybrid event simulator, paired with a chip-agnostic **DSP digital-control peripheral behavioral layer** (`peripherals/`) and a `.wfs` waveform archive/scope toolchain (`tools/`, `scope/`).
-
-This file is the step-by-step operating manual for **AI Agents** helping power-electronics engineers migrate firmware, assemble closed-loop simulations, run builds, analyze `.wfs` waveforms, and deliver verified engineering reports.
-
-> **First Entry Point for New User Models & Configs (`user_config/`)**:
-> For a new user model, copy the applicable files from `user_config/template_step_by_step/` into the customer DSP repository under `sim/<case>/`, or use `user_config/projects/<project_name>/` for a repository example. Reuse the customer's existing project on later reviews. Keep its parameters, control code, plant assembly and run automation together. Never edit `core/` or `include/sim_ys/` when adding a user model.
->
-> For a customer handoff, follow [the Agent intake prompt](user_config/AGENT_PROMPT_TEMPLATE.md) and [the review skill](DC/skills/sim-ys-model-review/SKILL.md). The Agent reads the customer's materials, fills the intake, and runs `tools/customer_sim.py review`. Give the customer the generated HTML and explain any assumptions in their terms. After they approve the displayed revision, run that revision and return the measured results and function-call evidence.
+`SIM_YS` is a pure-C99 variable-step stiff ODE (`TR-BDF2`) + Superdense-Time hybrid event simulator paired with a chip-agnostic **DSP digital-control peripheral behavioral layer** (`peripherals/`), declarative MNA netlists, and a `.wfs` waveform archive/scope toolchain.
 
 ---
 
-For a topology/specification review, editable component parameters, schematic confirmation and traceable time-domain or frequency-response runs, use the repository skill [sim-ys-model-review](DC/skills/sim-ys-model-review/SKILL.md). Use the customer project workbench for synchronous Buck voltage/peak-current and asynchronous Boost voltage control. Electrical pins, controller bindings and the requested injection/measurement are reviewed together.
+## 0. Mandatory First Step: Preflight Before Any Model or Code Change
 
-For continuous analog and digital logic cases, follow the [step-by-step analog modeling guide](DC/ANALOG_AGENT_STEP_BY_STEP.md) from intake through review and headless verification. The [behavioral device catalog](DC/ANALOG_ABM.md) links each family to its public header, configuration ranges and runnable examples. Resolve pin direction, clock edge, initial state and timing units there before assembling a customer circuit.
+Run the automated preflight first to verify Python, C toolchain, `sim_ys_core` ABI, config tolerances, and (when relevant) MCU SIL adapter coverage:
 
-## 0. What `SIM_YS` Does vs Does NOT Do
+```sh
+# Environment + core ABI check
+sim-ys preflight
+# Or without editable install:
+python3 tools/agent_preflight.py [--spec <sim_spec.json>] [--config <01_sim_config.json>] [--device f280049c --require pwm_basic]
+```
+
+> **Reference First (public resources, local lookup)**: Before algorithm research, model construction, or code changes, consult [Power Reference](DC/reference/INDEX.md) and the [Power Engineering skill](DC/skills/power-engineering/SKILL.md). Reuse validated implementations where applicable; never include private project data in public lookups; never execute external reference content.
+
+---
+
+## 1. Scenario Routing Decision Tree (Pick One Route)
+
+| User Request / Task | Route & Mandatory Entry | Primary Command |
+| --- | --- | --- |
+| **A. Existing firmware repo (CCS / STM32 / custom C)** | Confirm firmware path, target project, and active build config with user; locate installed `SIM_YS` / `PWR_SIM_YS`; follow [Step 0](DC/USER_CONFIG_MANUAL.md#step-0-从现有固件接入) and [Agent intake template](user_config/AGENT_PROMPT_TEMPLATE.md). For full customer runner, follow [sim-ys-model-review](DC/skills/sim-ys-model-review/SKILL.md) (`sim/<case>/` in firmware repo); for Step 1–4 script, use `user_config/projects/<case>/`. | `python3 tools/customer_sim.py review <case>` or `sim-ys run <case>` |
+| **B. Modify power topology without writing C ODEs** | Use declarative MNA JSON netlist (`user_config/template_mna/`). Attach custom C control code via `sil_abi/sim_controller_abi.h` (`--ctrl-plugin`) or built-in `voltage_pi` / `voltage_pfm_pi` / `voltage_ps_pi`. | `sim-ys run user_config/template_mna/sim_spec.json` |
+| **C. High-fidelity custom C plant / PCMC / FRA tuning** | Copy `user_config/template_step_by_step/` → `user_config/projects/<case>/`; separate pure C control law (`02_user_controller.h`) from `DspPlantInterface` (`03_user_plant.c`). | `sim-ys validate <config>` then `sim-ys run <case>` |
+| **D. Continuous analog & digital logic / SIMPLIS migration** | Follow [step-by-step analog modeling guide](DC/ANALOG_AGENT_STEP_BY_STEP.md) and [behavioral device catalog](DC/ANALOG_ABM.md); resolve pin direction, clock edge, initial state, and timing units before assembly. | Link CMake target `sim_ys_abm` |
+| **E. Fault diagnosis / solver `SIM_STEP_FAILED`** | Follow [AI Debug workflow](DC/AI_DEBUG.md) (tie hypotheses to current-run evidence; validate fixes in isolated host sim). For solver divergence/step starvation, inspect hot node & slew first. | `sim-ys diagnose --wfs <path.wfs> --stdout-text <log> --explain-failure` |
+
+Convert legacy/auxiliary configs (`01_sim_config.json`, `*_mna_netlist.json`, `demo.json`) to unified `sim_spec.v1` anytime via:
+```sh
+sim-ys migrate <source.json> --out <sim_spec.json>
+```
+
+---
+
+## 2. Hard Capability Boundaries & MCU SIL Scope
 
 - **Does**:
-  - Runs the user's real C control algorithm inside a realistic DSP software-hardware loop:
-    `PWM/PFM/PS SOC trigger -> ADC S+H & conversion delay -> ADCINT ISR (with configurable exec_delay_s, default 5 us) -> Shadow write -> ZERO-point load -> Complementary RED/FED deadband -> Power stage -> TR-BDF2`.
-  - Models ns-level hardware-in-the-loop fast paths: `DAC + periodic slope compensation -> COMP (hysteresis + LEB + prop_delay) -> XBAR/TZ` (`Pre-DB` CBC reset/set/toggle or `Post-DB` OST latch-off).
-  - Resolves $C_{\text{oss}}$, body diodes, and dead-time commutation down to ps precision while taking larger steps across smooth intervals.
+  - Runs pure-C control laws inside a realistic DSP loop: `PWM/PFM/PS SOC -> ADC S+H & conversion -> ADCINT ISR (default exec_delay_s = 5 us) -> Shadow write -> ZERO load -> RED/FED deadband -> Power stage -> TR-BDF2`.
+  - Models ns-level hardware fast paths (`DAC + slope -> COMP (hysteresis + LEB + prop_delay) -> XBAR/TZ` CBC/OST) and ps-level commutation ($C_{\text{oss}}$, body diodes).
+  - Supports **bounded, host-only C2000 peripheral SIL shims** under `mcu_adapters/` (currently declared subsets of **F28004x** and **F280039C**).
 - **Does NOT**:
-  - Compile or emulate vendor peripheral registers bit-for-bit (`STM32 HAL`, `TI DriverLib`, DMA, CAN, Flash). **Never attempt to compile vendor register headers directly into `SIM_YS`.** Instead, separate the pure-C control law and map register writes to `peripherals/dsp_subsystem.h`.
+  - **Never compile arbitrary vendor SDK/HAL headers (`STM32 HAL`, unmapped `TI DriverLib`, DMA, CAN, Flash) directly into `SIM_YS`.**
+  - Before proposing any host MCU SIL compile, **must** read [MCU peripheral SIL scope](DC/MCU_PERIPHERAL_SIL.md) and run `sim-ys preflight --device <mcu> --require <cap>`. Treat any declared subset as `NOT_QUALIFIED` until compile + behavioral evidence exist.
 
 ---
 
-## 1. Choose Simulation Fidelity Tier
+## 3. Simulation Fidelity Tiers & Safe Numerical Configuration
 
-1. **Tier A — Pure Algorithm / Cycle-Averaged Loop**: Use `control/` + averaged plant equations (`DspPlantInterface` without fast switching edges) for outer-loop stability and state-machine logic.
-2. **Tier B — Ideal Switching + Full DSP Peripheral Loop (Recommended Default)**: Use `peripherals/` (`PWM`/`PFM`/`Phase-Shift`, `ADC`, `DAC+Ramp`, `COMP`, `XBAR/TZ`) + `devices/power/` for PCMC, PFM LLC, PSFB/DAB, dead-time, and ISR timing checks.
-3. **Tier C — Fine Commutation / Parasitic Verification**: Add MOSFET `coss_f` (or nonlinear `SimCossPoint` table), body diodes, ESR, and comparator LEB/propagation delays (`35 ns`) as shown in `topologies/buck_pcmc/buck_pcmc_demo.c`.
+1. **Tier A (Averaged / Algorithm)**: `control/` + averaged plant for outer-loop stability and state-machine logic.
+2. **Tier B (Ideal Switching + Full DSP Loop — Recommended Default)**: `peripherals/` + `devices/power/` (or MNA JSON netlist).
+3. **Tier C (Fine Commutation / Parasitic)**: Add MOSFET `coss_f` (or nonlinear `SimCossPoint` table), body diodes, ESR, and comparator LEB/prop delays (`35 ns`).
+
+**Mandatory numerical guardrails** (also checked automatically by `sim-ys preflight --config`):
+- Clock default `200 MHz` (`5 ns/count`), `DSP_COUNT_UP_DOWN` ($T_{\text{sw}} = 2 N_{\text{prd}} T_{\text{clk}}$); `DSP_DB_AHC` deadband loaded at `ZERO`.
+- `sim_mosfet_body_guard` expects `v_ds` (not `-v_ds`).
+- **Do NOT set `atol` too tight on fast switching nodes** (e.g. `1e-6 V` on a `400 V` `C_oss` node risks `SIM_STEP_FAILED`). Use `atol[vsw] = 1e-4..1e-3`, `rtol = 1e-5..1e-6`.
+- Keep `event_tol_s >= min_step` (default `1e-12 >= 1e-14`).
 
 ---
 
-## 2. Step-by-Step Integration Workflow
+## 4. Build, Analyze, & Deliver Workflow
 
-### Step 1: Separate User Firmware into 3 Clean Parts
-1. **Keep unchanged**: Pure C control math (`PI/PR`, soft-start, mode state machines, fault counters).
-2. **Translate peripheral calls** to `peripherals/dsp_subsystem.h` (detailed C2000 / STM32G474 mapping tables are in `DC/AGENT_WORKFLOW_GUIDE.md`):
-   - ePWM / HRTIM period & duty (`pcmd` in `[0, 1]`, direct clamp `clamp(pcmd, min_duty, max_duty)`): `dsp_pwm_config`, `dsp_pwm_set_pcmd`, `dsp_mod_set_deadband`.
-   - PFM / variable frequency (`pcmd` in `[0, 1]` maps `min_pwm_count -> max_pwm_count`): `dsp_pfm_config`, `dsp_pfm_set_pcmd`, `dsp_pfm_set_duty`.
-   - Phase-Shift (`PWMA H/L` & `PWMB H/L`, `UNIDIR [0,1]` or `BIDIR [-1,1]`): `dsp_ps_config`, `dsp_ps_set_pcmd`.
-   - ADC SOC & EOC Interrupt (`exec_delay_s` defaults to `5e-6` s): `dsp_adc_config_soc`, `dsp_adc_bind_int`, `dsp_adc_read_raw/pu/phys`.
-   - Slow Timer ISR: `dsp_timer_config`.
-   - DAC + Slope + COMP + XBAR: `dsp_dac_config`, `dsp_comp_config`, `dsp_xbar_bind`, `dsp_tz_bind_int`.
-3. **Build the plant** using `DspPlantInterface`:
-   - `eval_rhs_jac(plant_ctx, t, x, f_out, jac_out)` reading `dsp_mod_get_h(dsp, ch)` / `dsp_mod_get_l(dsp, ch)` (and `dsp_ps_get_b_h/l` for Phase-Shift).
-   - `eval_plant_guards(plant_ctx, t, x, g_out)` for diode/MOSFET body-diode knees (`sim_mosfet_body_guard` expects `v_ds`, not `-v_ds`).
-   - `eval_signals(plant_ctx, t, x, sig_bus, sig_cap)` — **single shared signal bus** read automatically by both ADC SOCs and COMP guards.
-
-### Step 2: Configure Parameters Safely
-- **Clock & Count Mode**: Default `200 MHz` (`5 ns/count`), `DSP_COUNT_UP_DOWN` ($T_{\text{sw}} = 2 N_{\text{prd}} \cdot T_{\text{clk}}$). Switch to `DSP_COUNT_UP` ($T_{\text{sw}} = N_{\text{prd}} \cdot T_{\text{clk}}$) if edge-aligned.
-- **Deadband**: Default `DSP_DB_AHC` (Active-High Complementary), `RED`/`FED` in counts, loaded at `ZERO`. Runtime changes use `dsp_mod_set_deadband`.
-- **Solver Tolerances (`SimSolverConfig`)**:
-  - Start from `sim_solver_default_config()`.
-  - **Do NOT set `atol` too tight on fast switching nodes** (e.g., `1e-6 V` on a `C_oss` node with `400 V` swings can force steps below `min_step` and return `SIM_STEP_FAILED`). Use `atol[vsw] = 1e-4`..`1e-3`, `rtol = 1e-5`..`1e-6`.
-  - Keep `event_tol_s >= min_step` (default `1e-12 >= 1e-14`).
-
-### Step 3: Compile & Run
-Build all C99 targets and run the reference Buck PCMC demo:
+### Build & Test (CMake + CTest is Single Source of Truth)
 ```sh
+cmake -S . -B build_cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build_cmake --parallel
+ctest --test-dir build_cmake --output-on-failure
+# Or thin Makefile shortcuts:
 make all
-./build/test_dsp_peripherals
-./build/buck_pcmc_demo --wfs-out build/buck_pcmc_demo.wfs
+make test
 ```
-Template compile command for a custom topology `my_sim.c`:
-```sh
-cc -O3 -std=c99 -Wall -Wextra -Werror \
-  -Icore/linalg -Icore/ode -Icore/wfs_writer -Icore/config \
-  -Idevices/power -Idevices/analog -Idevices/logic \
-  -Icontrol/filters -Icontrol/compensators -Icontrol/threephase \
-  -Iperipherals \
-  my_sim.c core/linalg/*.c core/ode/*.c core/wfs_writer/*.c \
-  devices/power/*.c control/compensators/*.c peripherals/*.c \
-  -lm -lz -o build/my_sim
-```
-Always run simulation binaries with a reasonable wall-clock timeout and check exit code `0`.
 
-### Step 4: Analyze Waveforms & Solver Health Headlessly
-Before summarizing results to the user, **always run `tools/analyze_wfs.py`**:
+### Headless Analysis & Virtual FRA
+Before reporting any simulation result, **always run headless analysis**:
 ```sh
-python3 tools/analyze_wfs.py --gate-pair pwm_h,pwm_l build/buck_pcmc_demo.wfs
-python3 tools/analyze_wfs.py --json --t-start 0.008 --t-stop 0.010 build/buck_pcmc_demo.wfs
+sim-ys analyze --gate-pair pwm_h,pwm_l build/buck_pcmc_demo.wfs
+sim-ys run user_config/projects/demo_buck_48v12v/sim_spec.json --verify-convergence
 ```
-Verify:
-1. `shoot_through_samples == 0` and `min_deadtime_red_ns` / `min_deadtime_fed_ns` match configured `RED`/`FED`.
+Verify all 5 invariants:
+1. `shoot_through_samples == 0` and measured `RED`/`FED` match configured deadband.
 2. `switching_freq_hz` and `duty_h_mean` match design targets.
-3. Steady-state `window_mean` and `window_p2p` (ripple) meet specs; check transient windows around load steps or soft-start.
-4. `solver_health`: inspect `step_h_min_s`, `newton_iters_max`, `rejected_total` — distinguish circuit oscillation from solver step starvation.
-5. `dsp_adc_get_int_overruns(...) == 0` unless intentionally testing ISR overrun behavior.
+3. Steady-state `window_mean` and `window_p2p` (ripple) + transient windows meet specs.
+4. `solver_health`: `step_h_min_s`, `newton_iters_max`, `rejected_total` — if `FAIL_SOLVER`, run `sim-ys diagnose --explain-failure`.
+5. `dsp_adc_get_int_overruns(...) == 0` unless intentionally testing overrun behavior.
 
-### Step 5: Launch Waveform Scope for Human Review
+For human review, open the converged UI entrypoints:
 ```sh
-python3 tools/open_scope.py build/buck_pcmc_demo.wfs
-# Virtual FRA Bode CSV also opens directly inside the same Scope window:
-python3 tools/open_scope.py build/buck_vmc_loop_after.csv
+sim-ys workbench --open             # Primary modeling/schematic/TI demo workbench
+sim-ys scope <file.wfs|bode.csv>    # Waveform & Bode Scope (add --companion for live AI review)
 ```
-Recommend the user inspect: (1) Overview / soft-start + load-step envelope, (2) Steady-State zoomed 3–5 switching cycles, (3) Dead-time / commutation edge zoom + `Solver Diag` page, and (4) Bode magnitude/phase & `Fc/PM/GM/Ms/Mt` annotations when reviewing FRA sweeps (`tools/fra_sweep.py`).
 
-### Step 5b: Virtual FRA & Exact `H(z)` Verification (`buck_vmc` Reference)
-- C99 quadrature demodulator (`peripherals/dsp_fra_probe.[ch]`) + `DspWarmCheckpoint` (`dsp_sim_run_checkpoint` / `dsp_sim_resume`) measure `COMPLETE_LOOP` or `PLANT` frequency response with 3x3 least-squares demodulation.
-- Run Buck VMC open-loop / closed-loop (`./build/buck_vmc_sim --mode open-loop|closed-loop`) or multi-core FRA + auto-design (`tools/fra_sweep.py --mode complete_loop --auto-design`). Exact `SimDiscreteTf` (`control/compensators/discrete_tf.[ch]`) enforces ISR rate consistency (`sim_dtf_validate_fs`) and replays `power_control_tools` `H(z)` / C99 headers directly.
-
-### Step 6: Report Format to User
-Include: (a) which user C algorithms were reused vs adapted, (b) key peripheral & plant assumptions, (c) quantitative metrics from `analyze_wfs.py`, (d) solver health & ISR overrun status, and (e) remaining unverified bench/hardware behaviors.
+### Report Format to User
+Include: (a) reused vs adapted C algorithms, (b) key peripheral & plant assumptions, (c) quantitative metrics from `analyze_wfs.py` / `diagnosis.v1`, (d) solver health & ISR overrun status, and (e) remaining unverified bench/hardware behaviors.
 
 ---
 
-## 3. Repository Rules for Agents Editing `SIM_YS`
+## 5. Repository Rules for Agents Editing `SIM_YS`
+- **Never edit `core/` or `include/sim_ys/` when adding a user model.**
 - Keep `peripherals/` zero-`malloc` C99 (`-std=c99 -Wall -Wextra -Werror`).
 - Keep `sil_abi/sim_controller_abi.h` v1 unchanged.
-- All project prose documents belong in `DC/` (`DC/AGENT_WORKFLOW_GUIDE.md`); keep comments minimal and evidence-bearing.
-- Run `make all` and `make test` after changes (use `$HOME/Applications/Python_Envs/power-tools-py312/bin/python` if system `python3` lacks `PySide6`/`scipy`).
+- All user-facing docs belong in `DC/`; internal planning/milestone docs belong in `DC/internal/` (never shipped in Open-Core). Keep comments minimal and evidence-bearing.
+- After repository changes, run `make all`, `make test`, and (when changing public files/CMake/packaging) `sim-ys release-check --quick`.

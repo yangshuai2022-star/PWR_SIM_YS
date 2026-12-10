@@ -39,7 +39,6 @@ __interrupt void buck_ctrl_isr(void)
         EPWM_setCounterCompareValue(EPWM1_BASE, EPWM_COUNTER_COMPARE_A, cmpa);
     }
     ADC_clearInterruptStatus(ADCC_BASE, ADC_INT_NUMBER1);
-    EPWM_clearEventTriggerInterruptFlag(EPWM1_BASE);
 }
 
 static __interrupt void buck_ctrl_shadow_isr(BuckShadowControl *buck)

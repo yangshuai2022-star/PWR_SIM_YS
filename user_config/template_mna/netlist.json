@@ -1,0 +1,68 @@
+{
+  "schema": "sim_ys.mna_netlist.v1",
+  "name": "starter_sync_buck_48v_to_12v_mna",
+  "description": "Zero-ODE declarative MNA starter template (48V->12V synchronous Buck, 100kHz, 50ns deadband). Edit elements/nodes in JSON without writing C state-space equations.",
+  "simulation": {
+    "t_stop_s": 0.010,
+    "sample_period_s": 5e-7
+  },
+  "dsp_bindings": {
+    "clock_hz": 200000000,
+    "modulators": [
+      {
+        "kind": "pwm",
+        "mod_ch": 0,
+        "count_mode": "up_down",
+        "max_pwm_count": 1000,
+        "red_counts": 10,
+        "fed_counts": 10,
+        "min_duty": 0.02,
+        "max_duty": 0.90,
+        "init_pcmd": 0.25,
+        "soca": { "src": "zero", "prescale": 1 }
+      }
+    ],
+    "adc": [
+      {
+        "soc_id": 0,
+        "sig_id": 0,
+        "mod_ch": 0,
+        "trigger": "soca",
+        "adc_bits": 12,
+        "input_is_phys": true,
+        "phys_span": 24.0,
+        "acq_time_s": 1e-7,
+        "conv_delay_s": 3e-7
+      }
+    ]
+  },
+  "control": {
+    "kind": "voltage_pi",
+    "mod_ch": 0,
+    "soc_id": 0,
+    "ref_v": 12.0,
+    "start_ref_v": 0.0,
+    "softstart_s": 0.002,
+    "kp": 0.002,
+    "ki": 45.0,
+    "exec_delay_s": 5e-6
+  },
+  "elements": [
+    { "type": "vdc", "name": "Vin", "p": "vin", "n": "0", "v": 48.0, "r_ser": 0.005 },
+    { "type": "halfbridge", "name": "HB1", "dc_p": "vin", "sw": "sw", "dc_n": "0", "g_on": 50.0, "coss_f": 500e-12, "mod_ch": 0 },
+    { "type": "inductor", "name": "Lf", "p": "sw", "n": "vout", "l": 22e-6, "r_ser": 0.02, "i_init": 0.0 },
+    { "type": "capacitor", "name": "Cout", "p": "vout", "n": "0", "c": 220e-6, "r_esr": 0.025, "v_init": 0.0 },
+    { "type": "resistor_step", "name": "Rload", "p": "vout", "n": "0", "r_init": 4.0, "r_step": 2.0, "t_step_s": 0.0055 }
+  ],
+  "signals": [
+    { "sig_id": 0, "kind": "node_v", "p": "vout", "n": "0", "gain": 1.0, "offset": 0.0 }
+  ],
+  "probes": [
+    { "id": "vout_v", "label": "Vout", "kind": "node_v", "p": "vout", "n": "0" },
+    { "id": "vsw_v", "label": "Vsw", "kind": "node_v", "p": "sw", "n": "0" },
+    { "id": "il_a", "label": "iL", "kind": "elem_i", "elem": "Lf" },
+    { "id": "pwm_h", "label": "PWM_H", "kind": "gate", "mod_ch": 0, "pin": "A_H" },
+    { "id": "pwm_l", "label": "PWM_L", "kind": "gate", "mod_ch": 0, "pin": "A_L" },
+    { "id": "duty", "label": "Duty", "kind": "mod_duty", "mod_ch": 0 }
+  ]
+}

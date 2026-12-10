@@ -1,0 +1,63 @@
+{
+  "schema": "sim_ys.mcu_adapter_profiles.v1",
+  "scope": "Host software simulation only. Source coverage is not timing, target, or hardware qualification.",
+  "capabilities": {
+    "driverlib_include": "Host include facade for a restricted DriverLib interface",
+    "pwm_basic": "Profile-specific counter, compare, AQ and deadband subset",
+    "adc_basic": "Profile-specific mapped SOC, result and EOC interrupt subset",
+    "comparator_dac": "Profile-specific mapped comparator and DAC subset",
+    "trip_ost": "Profile-specific post-deadband latched trip subset",
+    "register_shadow_isr": "Existing caller-owned register shadow synchronization at ISR boundaries",
+    "ordered_mmio": "Individual ordered register accesses including repeated write strobes",
+    "full_init": "Unmodified complete device initialization including startup and clocks",
+    "st_hal": "STM32 HAL/HAL2 source interface",
+    "st_ll": "STM32 LL source interface",
+    "st_cmsis": "STM32 CMSIS peripheral register interface",
+    "hrtim": "STM32 HRTIM behavior subset"
+  },
+  "devices": {
+    "f280049c": {
+      "family": "F28004x",
+      "reference": "https://www.ti.com/lit/ds/symlink/tms320f280049c.pdf",
+      "sdk_reference": "C2000Ware 26.01.00.00.STS as bundled in DigitalPower SDK 26.01.00.00",
+      "adapter": "mcu_adapters/c2000_f28004x",
+      "host_include": "mcu_adapters/c2000_f28004x/host_include",
+      "interface": "Restricted DriverLib facade and caller-owned ISR register shadows",
+      "status": "existing_subset",
+      "source_present": ["driverlib_include", "pwm_basic", "adc_basic", "comparator_dac", "trip_ost", "register_shadow_isr"]
+    },
+    "f280039c": {
+      "family": "F28003x",
+      "reference": "https://www.ti.com/lit/ds/symlink/tms320f280039.pdf",
+      "sdk_reference": "C2000Ware 26.01.00.00.STS as bundled in DigitalPower SDK 26.01.00.00",
+      "adapter": "mcu_adapters/c2000_f280039c",
+      "interface": "Explicit host configuration of one ePWM/ADCINT1 route and optional CMPSS1/TRIP4 OST through f280039c_sil.h",
+      "status": "existing_subset",
+      "source_present": ["pwm_basic", "adc_basic", "comparator_dac", "trip_ost"]
+    },
+    "f28p55x": {
+      "family": "F28P55x",
+      "reference": "https://github.com/TexasInstruments/c2000ware-core-sdk",
+      "sdk_reference": "Exact part and SDK commit pending",
+      "adapter": null,
+      "status": "unimplemented",
+      "source_present": []
+    },
+    "stm32g474": {
+      "family": "STM32G4",
+      "reference": "https://github.com/STMicroelectronics/STM32CubeG4",
+      "sdk_reference": "STM32CubeG4 1.6.3 (reference candidate, not qualified)",
+      "adapter": null,
+      "status": "unimplemented",
+      "source_present": []
+    },
+    "stm32g5": {
+      "family": "STM32G5",
+      "reference": "https://dev.st.com/stm32cube-docs/stm32g5-mcu-package/2.0.0/en/release_notes.html",
+      "sdk_reference": "STM32CubeG5 2.0.0 HAL2/LL (reference candidate; exact part pending)",
+      "adapter": null,
+      "status": "unimplemented",
+      "source_present": []
+    }
+  }
+}

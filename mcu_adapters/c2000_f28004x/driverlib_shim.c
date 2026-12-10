@@ -3,9 +3,9 @@
 #include <string.h>
 
 const uint32_t sim_f28004x_pwm_bases[] = {EPWM1_BASE, EPWM2_BASE, EPWM3_BASE, EPWM4_BASE};
-const uint32_t sim_f28004x_adc_result_bases[] = {ADCARESULT_BASE, ADCCRESULT_BASE};
+const uint32_t sim_f28004x_adc_result_bases[] = {ADCARESULT_BASE, ADCCRESULT_BASE, ADCBRESULT_BASE};
 const uint32_t sim_f28004x_cmpss_bases[] = {CMPSS1_BASE, CMPSS2_BASE, CMPSS3_BASE, CMPSS4_BASE};
-static const uint32_t adc_bases[] = {ADCA_BASE, ADCC_BASE};
+static const uint32_t adc_bases[] = {ADCA_BASE, ADCC_BASE, ADCB_BASE};
 static const int dc_trip_inputs[] = {3, 4, 6, 7, 8, 9, 10, 11};
 
 static SimF28004xContext *bound;
@@ -310,8 +310,12 @@ static int route_trip(SimF28004xContext *ctx, size_t i)
 static void adc_isr(DspSubsystem *dsp, uint32_t id, double time, void *user)
 {
     SimF28004xContext *ctx = user;
-    SimF28004xAdcInt *irq = &ctx->adc_int[id / SIM_F28004X_ADC_INT_COUNT][id % SIM_F28004X_ADC_INT_COUNT];
+    SimF28004xAdcInt *irq = id < DSP_MAX_ADC_INTS ? ctx->adc_int_owner[id] : NULL;
     (void)time;
+    if (irq == NULL) {
+        fail(ctx, "native ADC interrupt has no F28004x owner");
+        return;
+    }
     if (irq->enabled == 0u || irq->flag != 0u) {
         return;
     }
@@ -370,15 +374,34 @@ int sim_f28004x_apply_config(SimF28004xContext *ctx)
         }
         for (size_t i = 0; i < SIM_F28004X_ADC_INT_COUNT; ++i) {
             SimF28004xAdcInt *irq = &ctx->adc_int[a][i];
-            uint32_t id = (uint32_t)(a * SIM_F28004X_ADC_INT_COUNT + i);
             if (irq->source == SIM_F28004X_UNMAPPED && irq->enabled == 0u && irq->isr == NULL) {
                 continue;
             }
+            uint32_t id = SIM_F28004X_UNMAPPED;
+            if (a == SIM_F28004X_ADC_A) {
+                id = (uint32_t)i;
+            } else if (a == SIM_F28004X_ADC_C) {
+                id = (uint32_t)(SIM_F28004X_ADC_INT_COUNT + i);
+            } else {
+                for (uint32_t candidate = 0u; candidate < DSP_MAX_ADC_INTS; ++candidate) {
+                    if (!ctx->dsp->adc_ints[candidate].bound) {
+                        id = candidate;
+                        break;
+                    }
+                }
+                if (id == SIM_F28004X_UNMAPPED) {
+                    return fail(ctx, "no native ADC interrupt slot available for ADCB");
+                }
+            }
             if (irq->source >= SIM_F28004X_SOC_COUNT || ctx->soc_sample_window[a][irq->source] == 0u ||
-                ctx->dsp->adc_ints[id].bound ||
-                !dsp_adc_bind_int(ctx->dsp, id, ctx->map.soc[a][irq->source], irq->delay_s, adc_isr, ctx)) {
+                id >= DSP_MAX_ADC_INTS || ctx->dsp->adc_ints[id].bound) {
                 return fail(ctx, "invalid or occupied ADC interrupt or EOC mapping");
             }
+            if (!dsp_adc_bind_int(ctx->dsp, id, ctx->map.soc[a][irq->source], irq->delay_s,
+                                  adc_isr, ctx)) {
+                return fail(ctx, "invalid or occupied ADC interrupt or EOC mapping");
+            }
+            ctx->adc_int_owner[id] = irq;
         }
     }
 
@@ -403,8 +426,15 @@ int sim_f28004x_apply_config(SimF28004xContext *ctx)
 int sim_f28004x_bind_adc_isr(SimF28004xContext *ctx, uint32_t base, ADC_IntNumber interrupt,
                             double delay_s, void (*isr)(void *user), void *user)
 {
-    unsigned a = base == ADCA_BASE ? SIM_F28004X_ADC_A : SIM_F28004X_ADC_C;
-    if (ctx == NULL || ctx->ready || (base != ADCA_BASE && base != ADCC_BASE) ||
+    int a = -1;
+    if (base == ADCA_BASE) {
+        a = SIM_F28004X_ADC_A;
+    } else if (base == ADCC_BASE) {
+        a = SIM_F28004X_ADC_C;
+    } else if (base == ADCB_BASE) {
+        a = SIM_F28004X_ADC_B;
+    }
+    if (ctx == NULL || ctx->ready || a < 0 ||
         (unsigned)interrupt >= SIM_F28004X_ADC_INT_COUNT || !isfinite(delay_s) || delay_s < 0.0 || isr == NULL) {
         return fail(ctx, "invalid ADC ISR binding");
     }
@@ -732,8 +762,9 @@ uint16_t EPWM_getTripZoneFlagStatus(uint32_t base)
 
 void EPWM_clearEventTriggerInterruptFlag(uint32_t base)
 {
-    /* The adapter dispatches ADC EOC interrupts only. */
-    (void)pwm_index(base);
+    if (pwm_index(base) >= 0) {
+        fail(bound, "ePWM event-trigger interrupts are unsupported");
+    }
 }
 
 void ADC_setupSOC(uint32_t base, ADC_SOCNumber socNumber, ADC_Trigger trigger,
@@ -743,19 +774,15 @@ void ADC_setupSOC(uint32_t base, ADC_SOCNumber socNumber, ADC_Trigger trigger,
     if (a >= 0 && setup_only()) {
         if ((unsigned)socNumber >= SIM_F28004X_SOC_COUNT || (unsigned)channel >= SIM_F28004X_SOC_COUNT ||
             sampleWindow < 1u || sampleWindow > 512u ||
-            (trigger != ADC_TRIGGER_SW_ONLY &&
-             ((unsigned)trigger < ADC_TRIGGER_EPWM1_SOCA || (unsigned)trigger > ADC_TRIGGER_EPWM4_SOCB))) {
+            (unsigned)trigger < ADC_TRIGGER_EPWM1_SOCA || (unsigned)trigger > ADC_TRIGGER_EPWM4_SOCB) {
             fail(bound, "unsupported ADC SOC, trigger, channel, or sample window");
             return;
         }
         DspAdcSocConfig cfg = bound->map.adc_pin[a][channel];
         cfg.adc_bits = 12;
-        cfg.trig_type = DSP_ADC_TRIG_NONE;
-        if (trigger != ADC_TRIGGER_SW_ONLY) {
-            unsigned src = (unsigned)trigger - ADC_TRIGGER_EPWM1_SOCA;
-            cfg.trig_type = (src & 1u) != 0u ? DSP_ADC_TRIG_MOD_SOCB : DSP_ADC_TRIG_MOD_SOCA;
-            cfg.trig_id = src / 2u;
-        }
+        unsigned src = (unsigned)trigger - ADC_TRIGGER_EPWM1_SOCA;
+        cfg.trig_type = (src & 1u) != 0u ? DSP_ADC_TRIG_MOD_SOCB : DSP_ADC_TRIG_MOD_SOCA;
+        cfg.trig_id = src / 2u;
         bound->soc[a][socNumber] = cfg;
         bound->soc_sample_window[a][socNumber] = (uint16_t)sampleWindow;
     }
@@ -768,7 +795,11 @@ uint16_t ADC_readResult(uint32_t resultBase, ADC_SOCNumber socNumber)
         fail(bound, "invalid ADC result SOC");
         return 0u;
     }
-    if (bound == NULL || a < 0 || bound->soc_sample_window[a][socNumber] == 0u || !bound->ready) {
+    if (bound == NULL || a < 0) {
+        return 0u;
+    }
+    if (!bound->ready || bound->soc_sample_window[a][socNumber] == 0u) {
+        fail(bound, "ADC result requires a configured SOC and applied setup");
         return 0u;
     }
     return dsp_adc_read_raw(bound->dsp, bound->map.soc[a][socNumber]);

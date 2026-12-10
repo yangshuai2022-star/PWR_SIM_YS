@@ -389,7 +389,7 @@ class CompanionWindow(QtWidgets.QMainWindow):
         self.repo_root = find_repo_root(repo_root or Path(__file__))
         self.cpu = cpu
         self._runs: list[RunRecord] = []
-        self._loaded_visual_stamp: tuple[str, int] | None = None
+        self._loaded_visual_stamp: tuple[str, tuple] | None = None
         self._pending_zoom: tuple[Path, float, float] | None = None
         self._watched_dirs: set[str] = set()
         self._svg_scale = 1.0
@@ -711,8 +711,9 @@ class CompanionWindow(QtWidgets.QMainWindow):
             visual = arts["bode_csv_path"]
 
         if visual is not None and visual.is_file():
-            stamp = (str(visual), visual.stat().st_mtime_ns)
-            if stamp != self._loaded_visual_stamp:
+            generation = Store.stamp(visual)
+            stamp = (str(visual), generation)
+            if generation is not None and stamp != self._loaded_visual_stamp:
                 self._loaded_visual_stamp = stamp
                 self._scope.open_document(visual)
                 self.statusBar().showMessage(f"已同步最新结果: {visual.name}", 5000)

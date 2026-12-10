@@ -120,7 +120,13 @@ def run_demo(demo_id: str, scenario_id: str, output_root: Path) -> dict:
                                for path in sorted(runner.parent.rglob("*"))
                                if path.is_file() and path.suffix in {".py", ".json", ".c", ".h"}},
     }
-    environment = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
+    cache_dir = Path(output_root).resolve() / "_build_cache"
+    environment = {
+        **os.environ,
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONUTF8": "1",
+        "SIM_YS_DEMO_BUILD_CACHE": os.environ.get("SIM_YS_DEMO_BUILD_CACHE", str(cache_dir)),
+    }
     try:
         completed = subprocess.run(command, cwd=ROOT, env=environment, capture_output=True, text=True,
                                    encoding="utf-8", errors="replace", timeout=240, check=False)

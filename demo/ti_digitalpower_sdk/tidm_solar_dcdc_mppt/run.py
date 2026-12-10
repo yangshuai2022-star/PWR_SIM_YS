@@ -20,6 +20,16 @@ from tools.analyze_wfs import _load_wfs
 
 
 def invoke(command: list[str], log: Path, timeout: int) -> str:
+    if (
+        command
+        and Path(command[0]).name == "cmake"
+        and "-S" in command
+        and sys.platform == "darwin"
+        and Path("/usr/bin/make").is_file()
+        and "-G" not in command
+        and not any(arg.startswith("-DCMAKE_MAKE_PROGRAM=") for arg in command)
+    ):
+        command = [*command, "-DCMAKE_MAKE_PROGRAM=/usr/bin/make"]
     run = subprocess.run(command, cwd=log.parent, capture_output=True, text=True,
                          encoding="utf-8", errors="replace", timeout=timeout)
     with log.open("a", encoding="utf-8") as output:
@@ -126,9 +136,11 @@ def main() -> int:
         out.mkdir(parents=True, exist_ok=True)
         if any(out.iterdir()):
             raise ValueError("out-dir must be unique or empty")
-        build = out / "build"
-        invoke(["cmake", "-S", str(HERE), "-B", str(build), "-DCMAKE_BUILD_TYPE=Release",
-                "-DBUILD_TESTING=OFF"], out / "build.log", 80)
+        cache_root = os.environ.get("SIM_YS_DEMO_BUILD_CACHE")
+        build = Path(cache_root).resolve() / "tidm_solar_dcdc_mppt" if cache_root else out / "build"
+        if not (build / "CMakeCache.txt").is_file():
+            invoke(["cmake", "-S", str(HERE), "-B", str(build), "-DCMAKE_BUILD_TYPE=Release",
+                    "-DBUILD_TESTING=OFF"], out / "build.log", 80)
         invoke(["cmake", "--build", str(build), "--config", "Release", "--target", "solar_mppt_model",
                 "--parallel", "4"], out / "build.log", 100)
         exe = build / "bin" / ("solar_mppt_model.exe" if os.name == "nt" else "solar_mppt_model")

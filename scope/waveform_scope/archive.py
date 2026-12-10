@@ -3,6 +3,7 @@
 from collections import OrderedDict
 from dataclasses import asdict
 from functools import partial
+from hashlib import sha256
 import json
 from os import fstat, name as os_name
 from pathlib import Path
@@ -71,10 +72,26 @@ def write_archive(destination, case, signals, attachments=()):
     return destination
 
 
-def catalog(path):
-    with ZipFile(path) as archive:
-        data = json.loads(archive.read("manifest.json"))
-        names = archive.namelist()
+def archive_generation(archive, manifest=None):
+    """Identify an atomic WFS publication without reading waveform payloads.
+
+    Manifest bytes and ZIP member metadata belong to this open ZipFile. CRC32
+    is not a cryptographic content proof; concurrent in-place writes are not
+    part of the atomic publication contract.
+    """
+    if manifest is None:
+        manifest = archive.read("manifest.json")
+    members = [(info.filename, info.CRC, info.file_size, info.compress_size,
+                info.compress_type, info.flag_bits, info.header_offset)
+               for info in archive.infolist()]
+    index = json.dumps(members, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+    return sha256(sha256(manifest).digest() + index).hexdigest()
+
+
+def _catalog(archive):
+    manifest = archive.read("manifest.json")
+    data = json.loads(manifest)
+    names = archive.namelist()
     if data.get("format") != FORMAT or data.get("version") != VERSION:
         raise ValueError("不支持的波形归档版本")
     members = set(names)
@@ -97,12 +114,19 @@ def catalog(path):
             raise ValueError("归档的时间轴索引无效")
     if not entries:
         raise ValueError("归档中没有波形")
+    return data, archive_generation(archive, manifest)
+
+
+def catalog(path):
+    with ZipFile(path) as archive:
+        data, _ = _catalog(archive)
     return data
 
 
 def archive_case(path):
     try:
-        data = catalog(path)
+        with ZipFile(path) as archive:
+            data, generation = _catalog(archive)
         pages = []
         for page in data.get("pages", ()):
             columns = page["columns"]
@@ -111,7 +135,8 @@ def archive_case(path):
                 raise ValueError("归档中的页面配置无效")
             pages.append(PagePreset(page["title"], tuple(tuple(keys) for keys in page["panes"]),
                                     None if bounds is None else tuple(bounds), columns))
-        return Case(str(path), data["label"], [], tuple(pages), archive_path=path)
+        return Case(str(path), data["label"], [], tuple(pages), archive_path=path,
+                    archive_generation=generation)
     except (AttributeError, BadZipFile, KeyError, OSError, TypeError, ValueError) as error:
         raise ValueError(f"{path.name}：{error}") from error
 
@@ -176,9 +201,10 @@ def valid_time_axis(array, axis):
 
 
 class ArrayCache:
-    def __init__(self, path):
+    def __init__(self, path, identity, generation):
         self.path = path
-        self.identity = file_identity(path.stat())
+        self.identity = identity
+        self.generation = generation
         self.arrays = OrderedDict()
         self.mapped = {}
         self.total = 0
@@ -209,6 +235,10 @@ class ArrayCache:
                     else:
                         self.check_identity(self.path.stat())
                     with ZipFile(file) as archive:
+                        # Bind the check to the actual reader, never to a separate
+                        # path open. Equal size/mtime does not identify a WFS.
+                        if archive_generation(archive) != self.generation:
+                            raise ValueError("结果文件已更新，请重新打开")
                         info = archive.getinfo(member)
                         with archive.open(info) as stream:
                             if os_name == "posix" and info.compress_type == ZIP_STORED:
@@ -237,10 +267,19 @@ class ArrayCache:
 
 
 def load_capture(case):
-    cache = ArrayCache(case.archive_path)
-    data = catalog(case.archive_path)
-    if file_identity(case.archive_path.stat()) != cache.identity:
+    path = case.archive_path
+    identity = file_identity(path.stat())
+    with path.open("rb") as file:
+        if os_name == "posix" and file_identity(fstat(file.fileno())) != identity:
+            raise ValueError("结果文件已更新，请重新打开")
+        with ZipFile(file) as archive:
+            data, generation = _catalog(archive)
+        if os_name == "posix" and file_identity(fstat(file.fileno())) != identity:
+            raise ValueError("结果文件已更新，请重新打开")
+    if (file_identity(path.stat()) != identity
+            or (case.archive_generation is not None and case.archive_generation != generation)):
         raise ValueError("结果文件已更新，请重新打开")
+    cache = ArrayCache(path, identity, generation)
     axes = data["time_axes"]
     signals = {}
     for entry in data["signals"]:

@@ -273,6 +273,105 @@ def _solver_trust(health: dict, overruns: int, overlap: int, notes: list[str],
     return trust
 
 
+def analyze_solver_failure(
+    axes: dict,
+    signals: dict,
+    entries: dict,
+    trace: dict,
+    health: dict,
+    stdout_raw: str = "",
+) -> dict:
+    """Locate the worst solver-stress instant, steepest-slew node, and actionable remediation."""
+    t_focus: float | None = None
+    reason = "solver_stress"
+    for key in ("diag/step_h_s", "step_h_s"):
+        if key in signals and signals[key].size:
+            y = signals[key]
+            idx = int(np.argmin(y))
+            axis = axes[entries[key]["axis"]]
+            t_focus = float(axis[idx])
+            reason = f"min_step_h={float(y[idx]):.2e}s"
+            break
+    if t_focus is None:
+        for key in ("diag/newton_iters", "newton_iters"):
+            if key in signals and signals[key].size:
+                y = signals[key]
+                idx = int(np.argmax(y))
+                t_focus = float(axes[entries[key]["axis"]][idx])
+                reason = f"max_newton_iters={int(y[idx])}"
+                break
+    if t_focus is None and stdout_raw:
+        match = re.search(r"failed at ([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*s", stdout_raw)
+        if match:
+            t_focus = float(match.group(1))
+            reason = "runner_failed"
+    if t_focus is None and axes:
+        non_empty = [float(t[-1]) for t in axes.values() if t.size]
+        if non_empty:
+            t_focus = max(non_empty)
+
+    hot_channel = None
+    max_slew = 0.0
+    hot_unit = ""
+    if t_focus is not None:
+        half_win = 20e-6
+        for sig_id, entry in entries.items():
+            if sig_id.startswith("diag/") or sig_id in ("step_h_s", "newton_iters", "rejected_before"):
+                continue
+            if entry.get("kind") == "step" or entry.get("is_step", False):
+                continue
+            t = axes[entry["axis"]]
+            y = signals[sig_id]
+            if t.size < 2:
+                continue
+            mask = (t >= t_focus - half_win) & (t <= t_focus + half_win)
+            if np.count_nonzero(mask) < 2:
+                idx = int(np.searchsorted(t, t_focus))
+                lo, hi = max(0, idx - 5), min(t.size, idx + 6)
+                tw, yw = t[lo:hi], y[lo:hi]
+            else:
+                tw, yw = t[mask], y[mask]
+            dt = np.diff(tw)
+            valid = dt > 0
+            if not np.any(valid):
+                continue
+            slew = float(np.nanmax(np.abs(np.diff(yw)[valid] / dt[valid])))
+            if math.isfinite(slew) and slew > max_slew:
+                max_slew = slew
+                hot_channel = sig_id
+                hot_unit = entry.get("unit", "")
+
+    nearby_events: list[str] = []
+    if t_focus is not None:
+        for ev in trace.get("events", []):
+            et = ev.get("t_s")
+            if _finite(et) and abs(et - t_focus) <= 5e-6:
+                nearby_events.append(str(ev.get("kind") or ev.get("event") or "event"))
+
+    hints: list[str] = []
+    step_min = health.get("step_h_min_s")
+    newton_max = health.get("newton_iters_max", 0)
+    if hot_channel:
+        unit_tag = f"{hot_unit}/s" if hot_unit else "/s"
+        hints.append(f"Hot node '{hot_channel}' (slew={max_slew:.2e}{unit_tag}) near t={t_focus:.6g}s.")
+    if step_min is not None and _finite(step_min) and step_min <= 1e-13:
+        hints.append("Relax atol on fast switching nodes (1e-4..1e-3 V) and verify event_tol_s >= min_step.")
+    if newton_max >= 64 or "SIM_STEP_FAILED" in stdout_raw or "failed at" in stdout_raw:
+        hints.append("Check stiff switch/diode transitions (add Coss >= 50pF or RC snubber; avoid parallel ideal switches).")
+    if len(nearby_events) >= 4:
+        hints.append(f"Event burst ({len(nearby_events)} events within 5us: {', '.join(sorted(set(nearby_events))[:3])}); check comparator hysteresis/LEB.")
+    if not hints:
+        hints.append("Inspect solver_diag step_h_s and newton_iters around the failure window.")
+
+    return {
+        "t_focus_s": t_focus,
+        "reason": reason,
+        "hot_channel": hot_channel,
+        "max_slew": max_slew if hot_channel else None,
+        "nearby_event_count": len(nearby_events),
+        "remediation": " ".join(hints),
+    }
+
 def _convergence_deltas(reference_wfs: Path, nominal: dict, window: tuple[float, float]) -> dict:
     reference, _, health = _waveform_metrics(*_load_wfs(reference_wfs), window)
     trust = _solver_trust(health, 0, reference.get("shoot_through", 0), [])
@@ -437,9 +536,11 @@ def diagnose_run(
     metrics, times, health = _waveform_metrics(manifest, axes, signals, analysis_window)
     trace = _trace(wfs_path, manifest)
     stats = trace.get("stats", {})
-    output = _stdout_metrics(Path(stdout_text).read_text(encoding="utf-8"), window) if stdout_text else {}
+    stdout_raw = Path(stdout_text).read_text(encoding="utf-8", errors="replace") if stdout_text else ""
+    output = _stdout_metrics(stdout_raw, window) if stdout_raw else {}
     metrics["duration_s"] = output.get("duration_s", stop - start)
-    metrics["mean_vout"] = output.get("mean_vout", metrics.get("vout_steady_mean"))
+    metrics["mean_vout"] = output.get("mean_vout", output.get("vout_mean", metrics.get("vout_steady_mean")))
+    metrics["vout_mean"] = output.get("vout_mean", metrics.get("vout_steady_mean"))
     metrics["q1_edges"] = output.get("q1_edges", metrics.get("q1_edges"))
     for name, key in (("vout_final", "end_vout"), ("il_peak", "ilpeak")):
         if name not in metrics and key in output:
@@ -487,6 +588,12 @@ def diagnose_run(
     trust_notes = []
     trust = _solver_trust(health, overruns, overlap, trust_notes, convergence)
     notes[:0] = trust_notes
+    entries = {entry["id"]: entry for entry in manifest["signals"]}
+    solver_explain = None
+    if trust["status"] in ("UNTRUSTED", "DEGRADED"):
+        solver_explain = analyze_solver_failure(axes, signals, entries, trace, health, stdout_raw=stdout_raw)
+        if trust["status"] == "UNTRUSTED" and solver_explain["remediation"]:
+            notes.append(solver_explain["remediation"])
     ost_checks = [a["passed"] for a in results if a["metric"] == "ost_trips" and a["severity"] == "hard"]
     unexpected_ost = ost and not (ost_checks and all(ost_checks))
     if unexpected_ost:
@@ -513,7 +620,9 @@ def diagnose_run(
     elif hard_missing or any(not a["passed"] and a["severity"] == "hard" for a in results):
         verdict = "FAIL_SPEC"
     failure_time = None
-    if verdict != "PASS":
+    if verdict == "FAIL_SOLVER" and solver_explain and _finite(solver_explain.get("t_focus_s")):
+        failure_time = float(solver_explain["t_focus_s"])
+    elif verdict != "PASS":
         failure_time = min(safety_times or failed_times, default=min(analysis_window[1], stop))
     timeline = _timeline(trace, min(failure_time, stop)) if failure_time is not None else []
     artifacts = {"wfs_path": str(wfs_path)}
@@ -521,7 +630,6 @@ def diagnose_run(
         artifacts["bode_csv_path"] = str(fra_csv)
     plant = (config or {}).get("plant", {})
     load_step = plant.get("load_step_t_s") if plant.get("r_load_init_ohm") != plant.get("r_load_step_ohm") else None
-    entries = {entry["id"]: entry for entry in manifest["signals"]}
     physics_eye = analyze_physics_eye(
         axes,
         signals,
@@ -543,16 +651,37 @@ def diagnose_run(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--spec", type=Path, required=True)
-    parser.add_argument("--scenario", required=True)
+    parser.add_argument("--spec", type=Path)
+    parser.add_argument("--scenario")
     parser.add_argument("--wfs", type=Path, required=True)
     parser.add_argument("--fra-csv", type=Path)
     parser.add_argument("--fra-json", type=Path)
     parser.add_argument("--stdout-text", type=Path)
     parser.add_argument("--run-id")
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--explain-failure", action="store_true",
+                        help="Inspect WFS/stdout for solver convergence stress and print actionable remediation JSON")
     args = parser.parse_args(argv)
     try:
+        if args.explain_failure:
+            manifest, axes, signals = _load_wfs(args.wfs)
+            entries = {entry["id"]: entry for entry in manifest["signals"]}
+            start = min(float(t[0]) for t in axes.values() if t.size)
+            stop = max(float(t[-1]) for t in axes.values() if t.size)
+            _, _, health = _waveform_metrics(manifest, axes, signals, (start, stop))
+            trace = _trace(args.wfs, manifest)
+            stdout_raw = args.stdout_text.read_text(encoding="utf-8", errors="replace") if args.stdout_text else ""
+            report = analyze_solver_failure(axes, signals, entries, trace, health, stdout_raw=stdout_raw)
+            report["solver_health"] = health
+            text = json.dumps(report, indent=2, ensure_ascii=False)
+            if args.out:
+                args.out.parent.mkdir(parents=True, exist_ok=True)
+                args.out.write_text(text, encoding="utf-8")
+            else:
+                print(text)
+            return 0
+        if not args.spec or not args.scenario:
+            parser.error("--spec and --scenario are required unless --explain-failure is set")
         diagnosis = diagnose_run(args.spec, args.scenario, args.wfs, args.run_id,
                                  fra_csv=args.fra_csv, fra_json=args.fra_json, stdout_text=args.stdout_text)
         payload = compact_json(diagnosis)
@@ -565,7 +694,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Diagnosis failed: {exc}", file=sys.stderr)
         return 1
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())
