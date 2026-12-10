@@ -798,8 +798,8 @@ class Scope(Qt.QMainWindow):
         """Load and expose zoom windows for the active time-domain capture."""
         self._active_pane_setup()
         diagnosis = json.loads(Path(path).read_text(encoding="utf-8-sig"))
-        if not isinstance(diagnosis, dict) or diagnosis.get("schema") != "diagnosis.v1":
-            raise ValueError("需要 diagnosis.v1 JSON")
+        if not isinstance(diagnosis, dict) or diagnosis.get("schema") not in ("sim_ys.diagnosis.v1", "diagnosis.v1"):
+            raise ValueError("需要 sim_ys.diagnosis.v1 / diagnosis.v1 JSON")
         entries = diagnosis.get("suggested_zoom_windows")
         if not isinstance(entries, list):
             raise ValueError("诊断缺少 suggested_zoom_windows 列表")
@@ -848,6 +848,35 @@ class Scope(Qt.QMainWindow):
         self.refresh_zoom()
         return True
 
+
+    def apply_focus(self, diagnosis_path=None, zoom_range=None):
+        """Load diagnosis zoom windows and/or jump directly to a [t_start_s, t_stop_s] window."""
+        if self.capture is None or not self.panes:
+            self._pending_focus = (diagnosis_path, zoom_range)
+            return False
+        self._pending_focus = None
+        if diagnosis_path:
+            try:
+                windows = self.load_diagnosis_windows(diagnosis_path)
+                self.statusBar().showMessage(f"已载入 {len(windows)} 个诊断时间窗")
+            except (OSError, ValueError) as error:
+                self.statusBar().showMessage(f"无法读取诊断 JSON：{error}")
+                windows = ()
+        else:
+            windows = ()
+        if zoom_range is not None and self.capture is not None:
+            lower, upper = float(zoom_range[0]), float(zoom_range[1])
+            lower, upper = max(self.capture.lower, lower), min(self.capture.upper, upper)
+            if lower < upper:
+                self.set_range(lower * 1000, upper * 1000)
+                self.refresh_zoom()
+                return True
+        elif windows:
+            return self.jump_to_diagnosis_window(0)
+        return False
+
+    def _on_ipc_open_options(self, _path, diagnosis_path, zoom_range):
+        self.apply_focus(diagnosis_path=diagnosis_path, zoom_range=zoom_range)
     @staticmethod
     def button(title, callback, shortcut=None):
         button = Qt.QPushButton(title)
@@ -1004,6 +1033,10 @@ class Scope(Qt.QMainWindow):
         self.layout_tools.setEnabled(True)
         self.measure_panel.setVisible(self.measure.isChecked())
         self.refresh_diagnosis_menu()
+        pending = getattr(self, "_pending_focus", None)
+        if pending is not None:
+            self._pending_focus = None
+            self.apply_focus(diagnosis_path=pending[0], zoom_range=pending[1])
         warning = f" · {len(capture.warnings)} 个来源无法读取" if capture.warnings else ""
         self.statusBar().showMessage(f"{len(capture.signals)} 个可用信号 · {capture.case.label}{warning}")
         QtCore.QTimer.singleShot(150, self.check_renderer)
@@ -1572,10 +1605,12 @@ class Scope(Qt.QMainWindow):
 
 def run_app(cases, cpu=False, title="波形示波器", detail_builder=None, detail_supported=None,
             *, settings_app="WaveformScope", directory=None, restore_previous=True,
-            enable_ipc=True, ipc_server_name=None, new_window=False):
+            enable_ipc=True, ipc_server_name=None, new_window=False,
+            diagnosis_path=None, zoom_range=None):
     if enable_ipc and not new_window and cases and os.environ.get("SIMYS_SCOPE_NO_IPC") != "1":
         from .scope_ipc import notify_running_scope
-        if notify_running_scope(list(cases.keys()), server_name=ipc_server_name):
+        if notify_running_scope(list(cases.keys()), server_name=ipc_server_name,
+                                diagnosis=diagnosis_path, zoom=zoom_range):
             return 0
     app = ScopeApplication(sys.argv[:1])
     app.setApplicationName(title)
@@ -1592,7 +1627,10 @@ def run_app(cases, cpu=False, title="波形示波器", detail_builder=None, deta
         server = ScopeIpcServer(server_name=ipc_server_name, parent=window)
         if server.start():
             server.open_requested.connect(window.reload_document)
+            server.open_with_options.connect(window._on_ipc_open_options)
             window.ipc_server = server
+    if diagnosis_path is not None or zoom_range is not None:
+        QtCore.QTimer.singleShot(0, lambda: window.apply_focus(diagnosis_path=diagnosis_path, zoom_range=zoom_range))
     app.attach_scope(window)
     window.show()
     return app.exec()

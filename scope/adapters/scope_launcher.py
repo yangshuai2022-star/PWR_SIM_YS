@@ -17,6 +17,18 @@ from waveform_scope.scope_data import file_case
 from waveform_scope.scope_desktop import run_app
 
 
+def _parse_zoom(raw: str | None) -> tuple[float, float] | None:
+    if not raw:
+        return None
+    parts = [p.strip() for p in raw.split(",")]
+    if len(parts) != 2:
+        raise ValueError("--zoom requires 't_start_s,t_stop_s'")
+    lo, hi = float(parts[0]), float(parts[1])
+    if lo >= hi:
+        raise ValueError("--zoom requires t_start_s < t_stop_s")
+    return (lo, hi)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
@@ -24,11 +36,14 @@ def main():
     parser.add_argument("files", nargs="*", metavar="FILE", help="Waveform files to open")
     parser.add_argument("--cpu", action="store_true", help="Use Qt's CPU drawing path.")
     parser.add_argument("--new-window", action="store_true", help="Always open a new Scope window instead of reloading the active one.")
+    parser.add_argument("--diagnosis", type=Path, help="Optional diagnosis.json to load suggested_zoom_windows")
+    parser.add_argument("--zoom", help="Optional initial zoom window 't_start_s,t_stop_s'")
     args = parser.parse_args()
     root = args.root.resolve()
     try:
         requested = {case.id: case for case in map(file_case, args.files)}
         cases = {**requested, **discover(root, args.case)}
+        zoom_range = _parse_zoom(args.zoom)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     default_dir = root / "build" if (root / "build").is_dir() else root
@@ -36,8 +51,9 @@ def main():
         cases, args.cpu, "SIM_YS 波形示波器", refine_current, supports, settings_app="SimYsWaveformScope",
         directory=default_dir, restore_previous=not (args.case or args.files),
         new_window=args.new_window,
+        diagnosis_path=args.diagnosis,
+        zoom_range=zoom_range,
     )
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -424,7 +424,8 @@ def _timeline(trace: dict, failure_time: float) -> list[dict]:
 
 
 def _windows(start: float, stop: float, channels: dict, timeline: list[dict],
-             failure_time: float | None, load_step: float | None) -> list[dict]:
+             failure_time: float | None, load_step: float | None,
+             analysis_window: tuple[float, float] | None = None) -> list[dict]:
     anchors = []
     if failure_time is not None:
         anchors.append((failure_time, "First failed measurement"))
@@ -435,6 +436,9 @@ def _windows(start: float, stop: float, channels: dict, timeline: list[dict],
                if name in channels]
     windows = []
     half_width = min(25e-6, (stop - start) / 10)
+    if analysis_window is not None and analysis_window[1] > analysis_window[0] and half_width > 0:
+        steady_anchor = max(analysis_window[0] + half_width, analysis_window[1] - half_width)
+        anchors.append((steady_anchor, "Steady-state switching edges"))
     for t, reason in anchors:
         lo, hi = max(start, t - half_width), min(stop, t + half_width)
         if lo < hi and not any(w["t_start_s"] <= t <= w["t_stop_s"] for w in windows):
@@ -442,7 +446,6 @@ def _windows(start: float, stop: float, channels: dict, timeline: list[dict],
             if len(windows) == 3:
                 break
     return windows
-
 
 def _compact_diagnosis(diag: dict) -> dict:
     def fits() -> bool:
@@ -643,7 +646,7 @@ def diagnose_run(
         "project_name": spec["project_name"], "scenario_id": scenario_id, "verdict": verdict,
         "solver_trust": trust, "assertions": results, "first_failure_timeline": timeline,
         "saturation_profile": _saturation(stats),
-        "suggested_zoom_windows": _windows(start, stop, signals, timeline, failure_time, load_step),
+        "suggested_zoom_windows": _windows(start, stop, signals, timeline, failure_time, load_step, analysis_window),
         "physics_eye": physics_eye,
         "artifacts": artifacts,
     })

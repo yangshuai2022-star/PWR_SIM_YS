@@ -17,15 +17,13 @@ USAGE = """Usage: sim-ys <command> [args...]
 Core commands:
   info                       Show Python, C toolchain, and sim_ys_core ABI status
   preflight [args...]        Run environment, spec, config, and MCU SIL preflight
-  demo <list|run|verify>     Run or verify TI reference demos
-  run [args...]              Run a sim_spec.json matrix, MNA netlist, or user project
-  validate <path>            Validate a sim_spec.json or 01_sim_config.json file
   migrate <src> --out <dst>  Convert legacy/MNA/demo config into sim_spec.v1
   analyze <wfs> [args...]    Headless waveform & gate-pair deadtime/ripple check
   diagnose [args...]         Produce diagnosis.v1 (with solver failure explanation)
+  report <run_dir> [args...] Build offline Glass-Box HTML sign-off report (Layers 1-3)
   vv [args...]               Run reproducible V&V accuracy & convergence benchmarks
   workbench [args...]        Launch the primary SIM_YS modeling & review Workbench
-  scope [wfs|--companion]    Launch Waveform Scope (or --companion live review mode)
+  scope [wfs|--companion]    Launch Waveform Scope (supports --diagnosis & --zoom)
   mcp                        Start the local stdio sim-ys-mcp server
   release-check [args...]    Run isolated Open-Core public release build & gate check
 """
@@ -172,6 +170,7 @@ def main(argv: list[str] | None = None) -> int:
         "migrate": "tools/migrate_config.py",
         "analyze": "tools/analyze_wfs.py",
         "diagnose": "tools/diagnose_run.py",
+        "report": "tools/glassbox_report.py",
         "vv": "tools/vv_benchmark.py",
         "workbench": "tools/open_workbench.py",
         "release-check": "tools/verify_public_release.py",

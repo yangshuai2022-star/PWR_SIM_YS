@@ -280,10 +280,50 @@ def _append_ledger(ledger: Path, summary: dict) -> None:
         stream.write(("\n" if needs_newline else "") + compact_json(summary) + "\n")
         stream.flush()
 
+def _collect_provenance(spec_path: Path, spec: dict, config_path: str | Path | None) -> dict:
+    source_hashes: dict[str, str] = {}
+    candidates: list[Path] = [spec_path.resolve()]
+    runner = spec.get("runner", {})
+    for rel in (runner.get("entrypoint"), config_path):
+        if rel:
+            p = (ROOT / rel).resolve()
+            candidates.append(p)
+            if p.parent.is_dir():
+                for extra in ("02_user_controller.h", "03_user_plant.c"):
+                    ep = p.parent / extra
+                    if ep.is_file():
+                        candidates.append(ep)
+    for path in candidates:
+        if path.is_file():
+            try:
+                key = path.relative_to(ROOT).as_posix()
+            except ValueError:
+                key = path.name
+            source_hashes[key] = sha256(path.read_bytes()).hexdigest()
+    locked_blob = compact_json(spec.get("locked_hardware", {})).encode("utf-8")
+    git_rev = None
+    try:
+        proc = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, timeout=5)
+        if proc.returncode == 0:
+            git_rev = proc.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return {
+        "spec_path": str(spec_path),
+        "config_path": str(config_path) if config_path else None,
+        "runner_kind": runner.get("kind"),
+        "entrypoint": runner.get("entrypoint"),
+        "locked_hardware_count": len(spec.get("locked_hardware", {})),
+        "locked_hardware_sha256": sha256(locked_blob).hexdigest(),
+        "source_files_sha256": source_hashes,
+        "git_revision": git_rev,
+    }
+
 
 def run_matrix(spec_path: Path, *, scenarios: list[str] | None = None, workers: int | None = None,
                out_dir: Path | None = None, ledger: Path = Path("runs/ledger.jsonl"),
-               run_id: str | None = None, verify_convergence: bool = False) -> dict:
+               run_id: str | None = None, verify_convergence: bool = False,
+               generate_report: bool = False) -> dict:
     """Validate, run the selected scenarios in spec order and record the overall result."""
     errors, _ = validate_sim_spec_file(spec_path)
     if errors:
@@ -370,6 +410,8 @@ def run_matrix(spec_path: Path, *, scenarios: list[str] | None = None, workers: 
         "project_name": spec["project_name"],
         "spec_sha256": sha256(spec_bytes).hexdigest(),
         "config_sha256": sha256(config_bytes).hexdigest(),
+        "verify_convergence": verify_convergence,
+        "provenance": _collect_provenance(spec_path, spec, config_path),
         "verdict": verdict,
         "passed_count": sum(result["verdict"] == "PASS" for result in results),
         "total_count": len(results),
@@ -379,6 +421,12 @@ def run_matrix(spec_path: Path, *, scenarios: list[str] | None = None, workers: 
     }
     _append_ledger(ledger, summary)
     (out_dir / "matrix_summary.json").write_text(compact_json(summary), encoding="utf-8")
+    if generate_report:
+        from tools.glassbox_report import generate_glassbox_report
+        report_path = out_dir / "glassbox_signoff.html"
+        generate_glassbox_report(out_dir, out_html=report_path, spec_path=spec_path)
+        summary["report_html"] = str(report_path)
+        (out_dir / "matrix_summary.json").write_text(compact_json(summary), encoding="utf-8")
     return summary
 
 
@@ -392,12 +440,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run-id")
     parser.add_argument("--verify-convergence", action="store_true",
                         help="Replay the nominal transient (or first selected transient) at one tenth the relative tolerance")
+    parser.add_argument("--report", action="store_true",
+                        help="Also generate a self-contained glassbox_signoff.html evidence report in out-dir")
     args = parser.parse_args(argv)
     try:
         summary = run_matrix(args.spec, scenarios=[item.strip() for item in args.scenarios.split(",")]
                              if args.scenarios is not None else None, workers=args.workers,
                              out_dir=args.out_dir, ledger=args.ledger, run_id=args.run_id,
-                             verify_convergence=args.verify_convergence)
+                             verify_convergence=args.verify_convergence, generate_report=args.report)
     except (OSError, ValueError, KeyError) as exc:
         print(f"Matrix failed: {exc}", file=sys.stderr)
         return 1

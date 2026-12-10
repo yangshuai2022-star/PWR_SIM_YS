@@ -22,6 +22,7 @@ class ScopeIpcServer(QtCore.QObject):
     """Receives file open/reload requests from external simulations via QLocalServer."""
 
     open_requested = QtCore.Signal(str)
+    open_with_options = QtCore.Signal(str, object, object)
 
     def __init__(self, server_name: str | None = None, parent: QtCore.QObject | None = None):
         super().__init__(parent)
@@ -59,7 +60,7 @@ class ScopeIpcServer(QtCore.QObject):
                 sock.deleteLater()
                 continue
             raw = bytes(sock.readAll()).decode("utf-8", errors="replace")
-            paths = []
+            requests = []
             for line in raw.splitlines():
                 line = line.strip()
                 if not line:
@@ -69,8 +70,12 @@ class ScopeIpcServer(QtCore.QObject):
                 except ValueError:
                     continue
                 if isinstance(msg, dict) and msg.get("action") == "open" and isinstance(msg.get("path"), str):
-                    paths.append(msg["path"])
-            sock.write(b"OK\n" if paths else b"ERR\n")
+                    diag = msg.get("diagnosis") if isinstance(msg.get("diagnosis"), str) else None
+                    zoom = msg.get("zoom")
+                    if not (isinstance(zoom, list) and len(zoom) == 2 and all(isinstance(v, (int, float)) for v in zoom)):
+                        zoom = None
+                    requests.append((msg["path"], diag, tuple(zoom) if zoom else None))
+            sock.write(b"OK\n" if requests else b"ERR\n")
             sock.flush()
             if sock.bytesToWrite() > 0 and sock.state() == QtNetwork.QLocalSocket.LocalSocketState.ConnectedState:
                 sock.waitForBytesWritten(200)
@@ -79,19 +84,22 @@ class ScopeIpcServer(QtCore.QObject):
             timer.setSingleShot(True)
             timer.timeout.connect(sock.deleteLater)
             timer.start(2000)
-            if paths:
-                QtCore.QTimer.singleShot(0, lambda queued=tuple(paths): self._emit_open_requests(queued))
+            if requests:
+                QtCore.QTimer.singleShot(0, lambda queued=tuple(requests): self._emit_open_requests(queued))
 
-    def _emit_open_requests(self, paths: tuple[str, ...]) -> None:
-        for path in paths:
+    def _emit_open_requests(self, requests: tuple[tuple[str, str | None, tuple[float, float] | None], ...]) -> None:
+        for path, diag, zoom in requests:
             self.open_requested.emit(path)
-
+            if diag is not None or zoom is not None:
+                self.open_with_options.emit(path, diag, zoom)
 
 def notify_running_scope(
     paths: Iterable[str | Path],
     *,
     server_name: str | None = None,
     timeout_ms: int = 400,
+    diagnosis: str | Path | None = None,
+    zoom: tuple[float, float] | None = None,
 ) -> bool:
     """Send open/reload request(s) to an active Scope instance. Returns True if acknowledged."""
     name = resolve_ipc_name(server_name)
@@ -104,10 +112,17 @@ def notify_running_scope(
     if not sock.waitForConnected(timeout_ms):
         return False
 
-    payload = "".join(
-        json.dumps({"action": "open", "path": p}) + "\n"
-        for p in resolved
-    ).encode("utf-8")
+    diag_str = str(Path(diagnosis).expanduser().resolve()) if diagnosis else None
+    zoom_list = [float(zoom[0]), float(zoom[1])] if zoom is not None else None
+    messages = []
+    for p in resolved:
+        msg: dict[str, object] = {"action": "open", "path": p}
+        if diag_str:
+            msg["diagnosis"] = diag_str
+        if zoom_list is not None:
+            msg["zoom"] = zoom_list
+        messages.append(json.dumps(msg) + "\n")
+    payload = "".join(messages).encode("utf-8")
     sock.write(payload)
     sock.flush()
     if sock.bytesToWrite() > 0 and not sock.waitForBytesWritten(timeout_ms):
@@ -128,10 +143,12 @@ def open_or_reload_scope(
     repo_root: str | Path | None = None,
     python_exe: str | None = None,
     server_name: str | None = None,
+    diagnosis: str | Path | None = None,
+    zoom: tuple[float, float] | None = None,
 ) -> str:
     """Reload an open Scope if running, otherwise launch Scope detached in the background."""
     target = Path(wfs_path).expanduser().resolve()
-    if notify_running_scope([target], server_name=server_name):
+    if notify_running_scope([target], server_name=server_name, diagnosis=diagnosis, zoom=zoom):
         return "reloaded"
 
     if os.environ.get("QT_QPA_PLATFORM") == "offscreen" or os.environ.get("SIMYS_NO_AUTO_SCOPE") == "1":
@@ -153,8 +170,13 @@ def open_or_reload_scope(
         if (root / "scope" / "adapters" / "scope_launcher.py").is_file()
         else "waveform_scope"
     )
+    cmd = [py, "-m", launcher_module, str(target)]
+    if diagnosis:
+        cmd.extend(["--diagnosis", str(Path(diagnosis).expanduser().resolve())])
+    if zoom is not None:
+        cmd.extend(["--zoom", f"{zoom[0]},{zoom[1]}"])
     subprocess.Popen(
-        [py, "-m", launcher_module, str(target)],
+        cmd,
         cwd=str(root),
         env=env,
         start_new_session=True,

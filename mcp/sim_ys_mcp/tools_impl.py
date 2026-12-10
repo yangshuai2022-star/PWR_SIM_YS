@@ -686,69 +686,19 @@ def _table(columns, rows):
 
 
 def sim_pack_review(run_dir_or_summary, out_html=None):
-    """Write a standalone HTML report for human review of simulation evidence."""
+    """Write a standalone Glass-Box HTML report for human review of simulation evidence."""
+    from tools.glassbox_report import generate_glassbox_report
+
     document, base = _resolve_run(run_dir_or_summary)
     reports = _diagnoses(document, base)
     output = _path(out_html) if out_html is not None else base / "review.html"
-    scenario_rows, margin_rows, evidence = [], [], []
-    for diag, location in reports:
-        scenario = diag["scenario_id"]
-        trust = diag["solver_trust"]
-        scenario_rows.append((scenario, diag["verdict"], trust["status"]))
-        for assertion in diag["assertions"]:
-            margin_rows.append((scenario, assertion["id"], assertion["metric"],
-                                assertion["measured"], assertion["target"], assertion["margin"],
-                                assertion["severity"], PASS if assertion["passed"] else "FAIL"))
-        timeline = _table(("Time (s)", "Source", "Event", "Detail"), (
-            (event["t_s"], event["source"], event["event"], event.get("detail", ""))
-            for event in diag["first_failure_timeline"]
-        )) if diag["first_failure_timeline"] else "<p>No failure events recorded.</p>"
-        links = []
-        for key, label in (("wfs_path", "WFS waveform"), ("bode_csv_path", "Bode CSV")):
-            if key in diag["artifacts"]:
-                artifact = _artifact_path(diag["artifacts"][key], location)
-                if artifact.is_file():
-                    links.append(f'<a href="{escape(artifact.as_uri(), quote=True)}">{label}</a>')
-                else:
-                    links.append(f"{label} unavailable")
-        evidence.append(f"<section><h3>{escape(scenario)}</h3><p>{' · '.join(links)}</p>"
-                        f"<p>{escape(trust.get('notes', ''))}</p>{timeline}</section>")
-    title = f"SIM_YS review · {document['project_name']}"
-    scenarios = _table(("Scenario", "Verdict", "Solver trust"), scenario_rows)
-    margins = _table(("Scenario", "Assertion", "Metric", "Measured", "Target", "Margin", "Severity", "Result"),
-                     margin_rows)
-    html = f"""<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{escape(title)}</title>
-<style>
-body {{ font: 16px/1.5 system-ui, sans-serif; max-width: 78rem; padding: 1rem; margin: auto; color: #183046; }}
-table {{ border-collapse: collapse; width: 100%; }}
-th, td {{ border-bottom: 1px solid #ccd7e1; padding: .4rem .6rem; text-align: left; }}
-th {{ background: #eaf1f6; }}
-.boundary {{ padding: .75rem; border-left: 4px solid #a05c00; background: #fff4df; font-weight: bold; }}
-</style>
-</head>
-<body>
-<h1>{escape(title)}</h1>
-<p>Run {escape(document["run_id"])} · <strong>{escape(document["verdict"])}</strong></p>
-<p class="boundary">{SIGN_OFF_BOUNDARY}</p>
-<h2>Scenario verdicts</h2>
-{scenarios}
-<h2>Assertion margins</h2>
-{margins}
-<h2>First failure timeline and artifacts</h2>
-{"".join(evidence)}
-</body>
-</html>
-"""
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(html, encoding="utf-8")
-    return {"status": "OK", "out_html": str(output), "run_id": document["run_id"],
-            "verdict": document["verdict"], "scenario_count": len(reports)}
-
+    summary_path = base / "matrix_summary.json"
+    target = summary_path if summary_path.is_file() else (reports[0][1] if reports else base)
+    result = generate_glassbox_report(target, out_html=output)
+    result["run_id"] = document["run_id"]
+    result["verdict"] = document["verdict"]
+    result["scenario_count"] = len(reports)
+    return result
 
 def sim_compare_bench(kind, sim_path, bench_csv, sim_signal=None, bench_col=None):
     """Compare WFS or Bode data against bench CSV with the repository algorithms."""
