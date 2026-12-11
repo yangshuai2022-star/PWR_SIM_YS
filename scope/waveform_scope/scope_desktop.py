@@ -296,6 +296,7 @@ class Scope(Qt.QMainWindow):
         self.detail_running = False
         self.detail_button = None
         self.capture = None
+        self.magnetic_dock = None
         self.active_bode_path = None
         self.workspaces = {}
         self.workspace = None
@@ -335,6 +336,8 @@ class Scope(Qt.QMainWindow):
         self.waveform_menu.addAction("叠加实测 CSV…", self.prompt_bench_overlay)
         self.clear_bench_action = self.waveform_menu.addAction("清除实测叠加", self.clear_bench_overlay)
         self.waveform_menu.addAction("打开诊断 JSON…", self.prompt_diagnosis_windows)
+        self.waveform_menu.addAction("新建磁场分析…（快捷向导）", self.launch_magnetic_wizard)
+        self.waveform_menu.addAction("打开磁场绑定…（JSON Sidecar）", self.open_magnetic_binding)
         self.diagnosis_menu = self.waveform_menu.addMenu("跳转诊断时间窗")
         self.waveform_menu.setEnabled(False)
         self.resize(1370, 860)
@@ -572,6 +575,113 @@ class Scope(Qt.QMainWindow):
         if stamp is not None and stamp != self.loaded_stamp:
             self.reload_document(self.watched_file)
 
+    def close_magnetic_view(self):
+        dock = self.magnetic_dock
+        self.magnetic_dock = None
+        if dock is not None:
+            dock.shutdown()
+            self.removeDockWidget(dock)
+            dock.deleteLater()
+            if self.capture is not None and self.panes:
+                self.refresh_headers()
+
+    def _on_magnetic_cursor_time(self, time_s):
+        if self.capture is None or not self.ab.isChecked():
+            return
+        t_ms = float(time_s) * 1000.0
+        if self.times is None:
+            start, stop = self.time_range()
+            self.times = [t_ms, min(stop, t_ms + 0.1 * (stop - start))]
+        else:
+            self.times[0] = t_ms
+        for pane in self.panes:
+            if pane.cursors:
+                with QtCore.QSignalBlocker(pane.cursors[0]):
+                    pane.cursors[0].setValue(t_ms)
+        self.refresh_cursor_readout()
+    def _on_magnetic_view_range(self, start_s, stop_s):
+        if self.capture is None or not self.panes:
+            return
+        self.set_range(float(start_s) * 1000.0, float(stop_s) * 1000.0)
+
+    def _attach_magnetic_dock(self, dock):
+        self.close_magnetic_view()
+        self.magnetic_dock = dock
+        dock.cursorTimeRequested.connect(self._on_magnetic_cursor_time)
+        if hasattr(dock, "viewRangeRequested"):
+            dock.viewRangeRequested.connect(self._on_magnetic_view_range)
+        if hasattr(dock, "designRequested"):
+            dock.designRequested.connect(self.edit_magnetic_design)
+        self.addDockWidget(QtCore.Qt.DockWidgetArea.RightDockWidgetArea, dock)
+        dock.show()
+        # Auto-enable A/B cursors and place cursor A at peak |I| in current view (never stuck at t=0).
+        start_ms, stop_ms = self.time_range()
+        peak_s = dock.replay.peak_time_s(start_ms / 1000.0, stop_ms / 1000.0)
+        peak_ms = peak_s * 1000.0
+        span_ms = max(stop_ms - start_ms, 1e-6)
+        b_ms = peak_ms + 0.12 * span_ms if peak_ms + 0.12 * span_ms <= stop_ms else max(start_ms, peak_ms - 0.12 * span_ms)
+        self.times = [peak_ms, b_ms]
+        if not self.ab.isChecked():
+            with QtCore.QSignalBlocker(self.ab):
+                self.ab.setChecked(True)
+        self.sync_cursors()
+        self.refresh_measurements()
+        dock.schedule_time_s(peak_s)
+        if self.panes:
+            self.refresh_headers()
+
+    def edit_magnetic_design(self):
+        if self.capture is None or self.active_bode_path is not None:
+            return
+        try:
+            from .magnetic_view import MagneticDock, MagneticWizardDialog
+        except Exception as error:
+            self.statusBar().showMessage(f"无法打开磁芯/绕组设计器：{error}")
+            return
+        initial = self.magnetic_dock.replay.design_summary if self.magnetic_dock is not None else None
+        initial_rep = self.magnetic_dock.replay if self.magnetic_dock is not None else None
+        dialog = MagneticWizardDialog(self, self.capture, initial_design=initial, initial_replay=initial_rep)
+        if dialog.exec() != Qt.QDialog.DialogCode.Accepted or dialog.replay is None:
+            return
+        if self.magnetic_dock is not None:
+            self.magnetic_dock.replace_replay(dialog.replay)
+            if self.panes:
+                self.refresh_headers()
+        else:
+            self._attach_magnetic_dock(MagneticDock(self, dialog.replay))
+
+    def launch_magnetic_wizard(self):
+        if self.capture is None or self.active_bode_path is not None:
+            return
+        try:
+            from .magnetic_view import MagneticDock, MagneticWizardDialog
+        except Exception as error:
+            self.statusBar().showMessage(f"无法启动磁场向导（需要可选 VTK/SciPy）：{error}")
+            return
+        dialog = MagneticWizardDialog(self, self.capture)
+        if dialog.exec() != Qt.QDialog.DialogCode.Accepted or dialog.replay is None:
+            return
+        try:
+            dock = MagneticDock(self, dialog.replay)
+        except Exception as error:
+            self.statusBar().showMessage(f"无法打开磁场视图（需要可选 VTK）：{error}")
+            return
+        self._attach_magnetic_dock(dock)
+    def open_magnetic_binding(self):
+        if self.capture is None or self.active_bode_path is not None:
+            return
+        filename, _ = Qt.QFileDialog.getOpenFileName(self, "选择磁场绑定 JSON", str(self.directory), "JSON (*.json)")
+        if not filename:
+            return
+        try:
+            from .magnetic_data import load_replay
+            from .magnetic_view import MagneticDock
+            replay = load_replay(filename, self.capture)
+            dock = MagneticDock(self, replay)
+        except Exception as error:
+            self.statusBar().showMessage(f"无法打开磁场视图（需要可选 VTK）：{error}")
+            return
+        self._attach_magnetic_dock(dock)
     def open_document(self, path):
         if self.isMinimized():
             self.showNormal()
@@ -957,6 +1067,7 @@ class Scope(Qt.QMainWindow):
         except Exception as error:
             self.statusBar().showMessage(f"无法读取 Bode/FRA CSV：{error}")
             return
+        self.close_magnetic_view()
         self.active_bode_path = str(case.id)
         path = Path(case.id)
         self._remember_opened_path(path)
@@ -1014,6 +1125,7 @@ class Scope(Qt.QMainWindow):
             self.statusBar().showMessage(error)
             return
         self.save_page()
+        self.close_magnetic_view()
         self.active_bode_path = None
         self.capture = capture
         path = Path(capture.case.id)
@@ -1285,7 +1397,10 @@ class Scope(Qt.QMainWindow):
                     title += f" · {signal['group']}"
                 suffix = f" [{unit}]" if unit else ""
                 note = self.sampling_notes.get(signal["id"], "")
-                tags.append(f'<span style="color:{color}">{escape(title + suffix + note)}</span>')
+                mag_badge = ""
+                if self.magnetic_dock is not None and self.magnetic_dock.replay.signal_id == signal["id"]:
+                    mag_badge = f' <b style="color:#4fdcc4">[3D磁场·{escape(self.magnetic_dock.replay.device_id)}]</b>'
+                tags.append(f'<span style="color:{color}">{escape(title + suffix + note)}</span>{mag_badge}')
             bench = self.page.panes[index].bench_overlay
             if bench is not None:
                 name = escape(f"实测 {bench.source.path.name} · {bench.column}")
@@ -1497,6 +1612,8 @@ class Scope(Qt.QMainWindow):
                 if visible:
                     with QtCore.QSignalBlocker(line):
                         line.setValue(self.times[slot])
+        if visible and self.magnetic_dock is not None and self.magnetic_dock.isVisible():
+            self.magnetic_dock.schedule_time_s(self.times[0] / 1000)
 
     def cursor_moved(self, slot, line):
         if self.times is None:
@@ -1587,6 +1704,7 @@ class Scope(Qt.QMainWindow):
         self.statusBar().showMessage(error if error else f"已保存 {filename}")
 
     def closeEvent(self, event):
+        self.close_magnetic_view()
         self.workers.waitForDone()
         self.zoom.stop()
         self.watch_debounce.stop()
