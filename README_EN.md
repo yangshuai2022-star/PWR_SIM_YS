@@ -12,7 +12,7 @@ Unlike commercial GUI simulators built for human mouse clicks (PLECS / SIMPLIS /
 [![GitHub Release](https://img.shields.io/github/v/release/yangshuai2022-star/PWR_SIM_YS)](https://github.com/yangshuai2022-star/PWR_SIM_YS/releases/latest)
 ![License](https://img.shields.io/badge/License-Open--Core%20Non--Commercial-orange)
 
-TR-BDF2 Stiff ODE · POP Steady-State · Sparse LU · MNA-DAE Netlists · Energy & Zeno V&V · Continuous ABM & Logic · DSP EventTrace & Fault Injection · C2000 F28004x/F280039C SIL · 240-pt Virtual FRA · Exact H(z) & C99 · 8-Tool `sim-ys-mcp` · Unified `sim-ys` CLI · macOS arm64 + Windows 11 x64
+TR-BDF2 Stiff ODE · POP Steady-State · Sparse LU · MNA-DAE Netlists · Energy & Zeno V&V · Continuous ABM & Logic · DSP EventTrace & Fault Injection · C2000 F28004x/F280039C SIL · 240-pt Virtual FRA · Exact H(z) & C99 · 8-Tool `sim-ys-mcp` · Unified `sim-ys` CLI · 3D Magnetics (OpenMagnetics/MAS · 128³ · Dual-3D Scope) · macOS arm64 + Windows 11 x64
 
 **PWR_SIM_YS** is the Open-Core switching-level digital-control co-simulation workspace developed by **Yang Shuai (杨帅)**, author of [**power-design-toolkit**](https://github.com/yangshuai2022-star/power-design-toolkit).
 
@@ -146,6 +146,36 @@ The plot shows the four-phase Buck load-step run and the interleaved inductor cu
 
 ---
 
+## 3D Magnetic Co-Simulation (Buck / PFC / Two-Winding LLC)
+
+After generating a circuit `.wfs` capture, evaluate full-scale 3D core flux, inductance matrices, partitioned core loss, and AC winding loss directly inside `PWR_SIM_YS` CLI or `sim-ys scope` (`MagneticDock`) without switching tools:
+
+- **OpenMagnetics/MAS Standard Catalog + STEP**: Real-dimension voxel modeling across 7 core families (`PQ`, `EE`, `ETD`, `RM`, `EC`, `ER`, `P`, toroids, plus external `.step` solids), commercial materials, and Litz/foil conductors;
+- **Matrix-Free 3D Solver & Loss Engine**: Zero-aliasing `2n-FFT` + finite-volume solver up to `128³` with 1–4 sub-voxel distributed air gaps; partitioned **3D-iGSE core loss** (including 36-phase 50 Hz full-line-cycle PFC integration), **Litz gap-proximity loss**, **Dowell foil AC loss**, and coupled **two-winding transformer inductance matrices**;
+- **Live Scope Sync & Dual-3D A/B Compare**: `A/B` cursors drive 3D field playback (`|B|`, `B_z`, `Pv`, `ΔB`, `|H|`, `|J|`), interactive voxel probing, frozen baseline Dual-3D A/B comparison, and standalone interactive HTML report export.
+
+| Verified Case | Core / Mesh / Winding | 3D Inductance & Coupling | 3D Core & AC Winding Loss / Key Finding |
+| --- | --- | --- | --- |
+| **Buck Inductor** (`400V→200V, 100kHz`) | `PQ 35/35` · `128³` · 54T · 2×2.49 mm gap | `L_target = 180.0 µH` → **`L_3D = 177.59 µH`** | `P_core = 0.115 W` (3D-iGSE) · `P_cu = 2.22 W` (Litz + 3D gap proximity) |
+| **PFC Boost Inductor** (`50 Hz + 56.1 kHz`) | `E 65/32/27` · `80³` · 40T · 2×2.05 mm gap | `L_target = 330.0 µH` → **`L_3D = 340.39 µH`** | 50 Hz line-cycle `P_core = 0.055 W` · `P_cu = 9.64 W` · `B_pk_est = 409 mT` (`99.7% B_sat` warning) |
+| **800W LLC Concentric `P-S`** (`385V→12V, 139.4kHz`) | `PQ 40/40` · `80³` · `16:1` · 1×0.60 mm gap | `Lm = 107.19 µH` · `L_lk = 3.884 µH` · `k = 0.9815` (`recip = 0.0`) | Slot `H_max = 4.60 kA/m` · `P_core = 2.12 W` · `P_cu = 2.27 W` (`Pri 1.02 + Sec 1.26`) · Total `4.39 W` |
+| **800W LLC Interleaved `P-S-P`** (`3C95 @ 100°C`) | `PQ 40/40` · `80³` · `16:1` · Pri Litz + Sec 4×foil | `Lm = 108.16 µH` · **`L_lk = 1.092 µH` (`-71.9%`)** · **`k = 0.9949`** (`recip = 0.0`) | Slot `H_max` **`2.32 kA/m` (`-49.6%`)** · `P_core = 2.27 W` · **`P_cu = 1.81 W` (`-20.3%`, `Pri 0.83 + Sec 0.98`)** · Total **`4.08 W`** |
+
+![800W LLC Transformer PQ 40/40 Concentric vs Interleaved 3D Field and Loss Comparison](DC/assets/llc_transformer_3d_proof.png)
+
+```sh
+# 1) Install optional 3D magnetics extras & run reproducible Buck / PFC / LLC cases + HTML reports
+.venv/bin/python -m pip install --no-build-isolation --no-deps -e ".[scope,magnetics]"
+.venv/bin/python tools/run_magnetic_demo_cases.py --grid-n 80
+
+# 2) Or open any .wfs in Scope -> Menu [Waveform Measurements -> New Magnetic Analysis...] for live Dual-3D A/B compare
+.venv/bin/sim-ys scope build/llc_magnetic_case/tida_010062_llc.wfs
+```
+
+> **Engineering Boundary**: The current 3D solver assumes a **linear isotropic permeability magnetostatic reference field**, making it highly effective for topology/winding ranking, fringing visualization, and quantitative loss trends; final saturation margin, measured leakage inductance, and thermal rise still require physical wound prototypes, LCR meter measurements, and bench thermal sign-off.
+
+---
+
 ### Four Engineering Rules
 
 1. **AI-First contracts, causal feedback & guardrails.** Declare operating scenarios, `locked_hardware` parameters, and hard/soft acceptance bounds in [`sim_spec.schema.json`](user_config/sim_spec.schema.json) (`sim_spec.v1`). Every run emits `.wfs` waveforms plus a compact `diagnosis.v1` report (`< 4 KB`, surfacing ordered trip/clamp events, assertion margins, solver trust, and `sim-ys diagnose --explain-failure` hot-node convergence hints). [`sim-ys-mcp`](mcp/sim_ys_mcp/README.md) exposes 8 guarded tools with `BudgetGuard` rollback on budget exhaustion.
@@ -193,6 +223,7 @@ Verified end-to-end with [`user_config/projects/demo_buck_48v12v/`](user_config/
 | **AI-First Contracts & Causal `Physics Eye`** | `sim_spec.v1` schema checks (`locked_hardware`, hard/soft assertions), `run_matrix.py` concurrent scenario runner (supporting `user_config`, `mna_demo`, `ucc28180_c`), `diagnose_run.py` + `physics_eye.py` `< 4 KB` `diagnosis.v1` JSON, `--verify-convergence`, and `DspEventTrace` | [`user_config/sim_spec.schema.json`](user_config/sim_spec.schema.json), [`tools/schemas/diagnosis.schema.json`](tools/schemas/diagnosis.schema.json), [`tools/physics_eye.py`](tools/physics_eye.py), [`tools/run_matrix.py`](tools/run_matrix.py), [`peripherals/dsp_event_trace.h`](peripherals/dsp_event_trace.h) |
 | **Native MCP Server, Preflight & Guardrails** | 8 stdio JSON-RPC tools (`sim_validate`, `sim_run`, `sim_run_matrix`, `sim_fra`, `sim_inspect_window`, `sim_compare`, `sim_pack_review`, `sim_compare_bench`), `physical_preflight`, Poka-Yoke diagnostics & `BudgetGuard` / `Doom-Loop Guard` | [`mcp/sim_ys_mcp/`](mcp/sim_ys_mcp/README.md), [`tools/ai_tuning_demo.py`](tools/ai_tuning_demo.py) |
 | **Unified Workbench & Scope (with Companion Mode)** | Converged desktop entrypoints: `sim-ys workbench` (modeling/review/TI demos) + `sim-ys scope` (A/B cursors `Δt, 1/Δt, Δy`, RMS/AVG/P2P/THD/FFT, bench CSV overlay & `--companion` live sign-off view) | [`tools/open_workbench.py`](tools/open_workbench.py), [`tools/open_scope.py`](tools/open_scope.py), [`tools/compare_bench.py`](tools/compare_bench.py), `scope/` |
+| **3D Magnetics & Dual-3D Scope A/B** | OpenMagnetics/MAS 7-family cores + STEP; `128³` zero-aliasing `2n-FFT` + distributed gaps; partitioned 3D-iGSE core loss, 50 Hz PFC line integration, Litz/Dowell AC copper loss, two-winding coupling & Scope `MagneticDock` freeze A/B compare | [`tools/magnetic_grid.py`](tools/magnetic_grid.py), [`tools/magnetic_design.py`](tools/magnetic_design.py), [`tools/magnetic_loss.py`](tools/magnetic_loss.py), [`tools/run_magnetic_demo_cases.py`](tools/run_magnetic_demo_cases.py), [`scope/waveform_scope/magnetic_view.py`](scope/waveform_scope/magnetic_view.py) |
 | **Bounded C2000 Host SIL & Fault Injection** | Host-side adapters for declared F28004x and F280039C peripheral subsets (verify coverage via `sim-ys preflight --device f280049c`); injectable ISR jitter, stuck ADC, and dropped PWM pulses | [`DC/MCU_PERIPHERAL_SIL.md`](DC/MCU_PERIPHERAL_SIL.md), [`mcu_adapters/c2000_f28004x/`](mcu_adapters/c2000_f28004x/README.md), [`peripherals/dsp_fault_inject.h`](peripherals/dsp_fault_inject.h) |
 | **Zero-ODE Declarative MNA, SIL Plugins & SVG** | Edit circuits in JSON without writing C ODEs: `user_config/template_mna/` + `bin/mna_netlist_runner` (supports `--ctrl-plugin`, `voltage_pi`, `voltage_pfm_pi`, `voltage_ps_pi`) and declarative SVG schematic rendering | [`user_config/template_mna/`](user_config/template_mna/README.md), [`peripherals/dsp_circuit_bridge.h`](peripherals/dsp_circuit_bridge.h), [`tools/render_mna_svg.py`](tools/render_mna_svg.py) |
 | **Open-Core Numerical Kernel & V&V Baseline** | `102` exported `sim_ys_*`/`wfs_writer_*` symbols (`sim_ys_version_string() == "0.3.2"`): stiff `TR-BDF2`, sparse-LU `MNA-DAE`, **POP** periodic steady-state, `.ckpt` snapshots, energy/Zeno V&V & reproducible `sim-ys vv` benchmarks | [`DC/VV_BENCHMARK.md`](DC/VV_BENCHMARK.md), `lib/`, `include/sim_ys/`, `python/sim_ys/` |
@@ -357,9 +388,9 @@ PWR_SIM_YS/
 ├── power_control_tools/      # Controller synthesis, phase unwrap, Fc/PM/GM/Ms/Mt, de-embedding & auto-design
 ├── topologies/               # Buck VMC / Buck PCMC / LLC half-bridge & Boost/LLC/DAB MNA specs
 ├── demo/ti_digitalpower_sdk/ # 15 runnable public reference demos & 28 preset scenarios
-├── scope/                    # PySide6 + PyQtGraph Scope (time/Bode/cursors/FFT/THD/bench overlay/Companion mode)
+├── scope/                    # PySide6 + PyQtGraph + VTK Scope (time/Bode/cursors/FFT/CSV overlay/3D MagneticDock A/B/Companion)
 ├── python/sim_ys/            # Python ctypes bindings & unified sim-ys CLI
-├── tools/                    # agent_preflight / vv_benchmark / migrate_config / run_matrix / diagnose_run / fra_sweep / compare_bench / open_scope
+├── tools/                    # agent_preflight / vv_benchmark / run_matrix / diagnose_run / fra_sweep / magnetic_* / run_magnetic_demo_cases / open_scope
 ├── examples/ & configs/      # F28004x Buck SIL, mna_netlist_runner, B2 plugin, Boost/LLC/DAB MNA netlists & ABM examples
 ├── DC/                       # Setup guide, V&V baseline, ABM/logic manuals, UCC28180 manual & measured showcase assets
 ├── lib/ & bin/               # Sanitized sim_ys_core dual-platform binaries (macOS arm64 + Win11 x64)
@@ -390,9 +421,10 @@ PWR_SIM_YS/
 
 - **Verified**:
   - All 4 Open-Core security and isolation gates pass (102-symbol allowlist, sanitized binaries, zero core solver sources in archive, isolated consumer `pip install` + `sim-ys` CLI + `public_CMakeLists.txt` + all 28 public TI reference scenarios);
-  - Reproducible V&V benchmark (`sim-ys vv`) verifies TR-BDF2 energy conservation (`0.0029%` RLC / `0.1015%` Buck), Buck VMC/PCMC regulation and 50 ns deadband, MNA Boost dual-tolerance drift (`0.03 mV`), LLC/DAB, and Virtual FRA.
+  - Reproducible V&V benchmark (`sim-ys vv`) verifies TR-BDF2 energy conservation (`0.0029%` RLC / `0.1015%` Buck), Buck VMC/PCMC regulation and 50 ns deadband, MNA Boost dual-tolerance drift (`0.03 mV`), LLC/DAB, and Virtual FRA;
+  - All 44 magnetic regression tests (`test_magnetic_*.py`) pass alongside verified Buck (`PQ 35/35`), PFC (`E 65/32/27`), and 800W LLC (`PQ 40/40` concentric vs interleaved, zero reciprocity error) demo cases.
 - **Explicit Boundaries**:
-  - Models assume declared lumped circuit parameters (plus explicit `Coss`/`Ron`/ESR); **simulation PASS does not certify physical PCB layout, gate-drive parasitics, thermal margins, EMI/EMC, or high-voltage isolation**;
+  - Models assume declared lumped circuit parameters (plus explicit `Coss`/`Ron`/ESR), and 3D magnetics use a **linear isotropic permeability magnetostatic reference field**; **simulation PASS does not certify physical PCB/magnetic prototype layout, LCR leakage, nonlinear saturation, thermal margins, EMI/EMC, or high-voltage isolation**;
   - Use `user_config/template_mna/` for zero-ODE JSON topologies and `user_config/template_step_by_step/` for custom C state-space models.
 
 ---

@@ -12,7 +12,7 @@
 [![GitHub Release](https://img.shields.io/github/v/release/yangshuai2022-star/PWR_SIM_YS)](https://github.com/yangshuai2022-star/PWR_SIM_YS/releases/latest)
 ![License](https://img.shields.io/badge/License-Open--Core%20Non--Commercial-orange)
 
-TR-BDF2 Stiff ODE · POP Steady-State · Sparse LU · MNA-DAE Netlists · Energy & Zeno V&V · Continuous ABM & Logic · DSP EventTrace & Fault Injection · C2000 F28004x/F280039C SIL · 240-pt Virtual FRA · Exact H(z) & C99 · 8-Tool `sim-ys-mcp` · Unified `sim-ys` CLI · macOS arm64 + Windows 11 x64
+TR-BDF2 Stiff ODE · POP Steady-State · Sparse LU · MNA-DAE Netlists · Energy & Zeno V&V · Continuous ABM & Logic · DSP EventTrace & Fault Injection · C2000 F28004x/F280039C SIL · 240-pt Virtual FRA · Exact H(z) & C99 · 8-Tool `sim-ys-mcp` · Unified `sim-ys` CLI · 3D Magnetics (OpenMagnetics/MAS · 128³ · Dual-3D Scope) · macOS arm64 + Windows 11 x64
 
 **PWR_SIM_YS** 是开源电力电子工具库 [**power-design-toolkit**](https://github.com/yangshuai2022-star/power-design-toolkit) 作者（**杨帅 / Yang Shuai**）开发的 Open-Core 开关级数字控制联合仿真工作区。
 
@@ -155,6 +155,36 @@ sim-ys demo verify
 
 ---
 
+## 三维磁件联合仿真（Buck / PFC / 双绕组 LLC）
+
+跑完电路 `.wfs` 波形后，无需切换软件，直接在 `PWR_SIM_YS` 命令行或 `sim-ys scope` 示波器（`MagneticDock`）中完成实尺寸 3D 磁场、漏感矩阵、分区铁损与交流铜损评估：
+
+- **OpenMagnetics/MAS 实尺寸标准库**：覆盖 `PQ`、`EE`、`ETD`、`RM`、`EC`、`ER`、`P` 及磁环七大家族实尺寸磁芯（并支持外部 `.step` 导入）、商业材料与利兹线/铜箔库；
+- **无矩阵 3D 求解与损耗引擎**：采用零混叠 `2n-FFT` + 有限体积迭代（最高 `128³` 网格、1–4 段亚体素分布气隙），支持分区 **3D-iGSE 铁损**（含 PFC 50 Hz 36 相位整工频积分）、**利兹线邻近铜损**、**铜箔 Dowell 损耗**与**双绕组耦合场**；
+- **Scope 波形-磁场联动与双 3D A/B 对比**：`A/B` 游标同步驱动 3D 磁密（`|B|` / `B_z` / `Pv` / `ΔB` / `|H|` / `|J|`）、体素点探针、冻结基线双 3D 对比及交互式 HTML 报告导出。
+
+| 验证案例 | 磁芯 / 网格 / 绕法 | 3D 电感与耦合矩阵 | 3D 铁损 / 交流铜损 / 关键表现 |
+| --- | --- | --- | --- |
+| **Buck 电感** (`400V→200V, 100kHz`) | `PQ 35/35` · `128³` · 54 匝 · 2×2.49 mm 气隙 | `L_target = 180.0 µH` → **`L_3D = 177.59 µH`** | `P_core = 0.115 W` (3D-iGSE) · `P_cu = 2.22 W`（利兹线 + 3D 气隙邻近） |
+| **PFC 升压电感** (`50 Hz + 56.1 kHz`) | `E 65/32/27` · `80³` · 40 匝 · 2×2.05 mm 气隙 | `L_target = 330.0 µH` → **`L_3D = 340.39 µH`** | 50 Hz 整工频 `P_core = 0.055 W` · `P_cu = 9.64 W` · `B_pk_est = 409 mT` (`99.7% B_sat` 预警) |
+| **800W LLC 同心 `P-S`** (`385V→12V, 139.4kHz`) | `PQ 40/40` · `80³` · `16:1` · 1×0.60 mm 气隙 | `Lm = 107.19 µH` · `L_lk = 3.884 µH` · `k = 0.9815` (`recip = 0.0`) | 槽漏磁峰值 `H_max = 4.60 kA/m` · `P_core = 2.12 W` · `P_cu = 2.27 W` (`Pri 1.02 + Sec 1.26`) · 总损 `4.39 W` |
+| **800W LLC 交错 `P-S-P`** (`3C95 @ 100°C`) | `PQ 40/40` · `80³` · `16:1` · 原边利兹 + 次级 4×铜箔 | `Lm = 108.16 µH` · **`L_lk = 1.092 µH` (`-71.9%`)** · **`k = 0.9949`** (`recip = 0.0`) | 槽漏磁峰值 **`2.32 kA/m` (`-49.6%`)** · `P_core = 2.27 W` · **`P_cu = 1.81 W` (`-20.3%`, `Pri 0.83 + Sec 0.98`)** · 总损 **`4.08 W`** |
+
+![800W LLC 变压器 PQ 40/40 同心 vs 交错 3D 磁场与损耗对比](DC/assets/llc_transformer_3d_proof.png)
+
+```sh
+# 1) 安装磁件 3D 可选依赖，一键复现 Buck / PFC / LLC 3D 案例与 HTML 报告
+.venv/bin/python -m pip install --no-build-isolation --no-deps -e ".[scope,magnetics]"
+.venv/bin/python tools/run_magnetic_demo_cases.py --grid-n 80
+
+# 2) 在 Scope 中打开任意 .wfs -> 【波形测量 -> 新建磁场分析…】即可设计磁芯、切换分布气隙并冻结 A/B 对比
+.venv/bin/sim-ys scope build/llc_magnetic_case/tida_010062_llc.wfs
+```
+
+> **工程适用边界**：当前采用**线性各向同性磁导率静磁参考场**，高效服务于方案优选与损耗趋势定量对比；最终饱和裕度、实际漏感与温升仍须以真实绕制样机、LCR 电桥实测与台架温升实验作为签核依据。
+
+---
+
 ### 四条核心工程准则
 
 1. **AI-First 文本契约、因果诊断与防篡改护栏**：用 [`sim_spec.schema.json`](user_config/sim_spec.schema.json)（`sim_spec.v1`）声明多工况、硬件锁定参数（`locked_hardware`）和硬/软验收红线；每次仿真同时输出 `.wfs` 波形与紧凑的 `diagnosis.v1`（`< 4 KB`，直接定位过流/跳闸/饱和事件链、断言裕度和求解器信任度，支持 `sim-ys diagnose --explain-failure` 定位不收敛节点）；[`sim-ys-mcp`](mcp/sim_ys_mcp/README.md) 通过 8 个工具与 `BudgetGuard` 强制拦截非法改参并在预算耗尽时自动回滚。
@@ -202,6 +232,7 @@ flowchart TD
 | **AI-First 契约与因果诊断 (`Physics Eye`)** | `sim_spec.v1` 规格校验（`locked_hardware` + 软硬断言）、`run_matrix.py` 并发工况矩阵、`diagnose_run.py` + `physics_eye.py` 输出 `< 4 KB` `diagnosis.v1`（物理事件链、双容差 `--verify-convergence`）与 `DspEventTrace` | [`user_config/sim_spec.schema.json`](user_config/sim_spec.schema.json)、[`tools/schemas/diagnosis.schema.json`](tools/schemas/diagnosis.schema.json)、[`tools/physics_eye.py`](tools/physics_eye.py)、[`tools/run_matrix.py`](tools/run_matrix.py)、[`peripherals/dsp_event_trace.h`](peripherals/dsp_event_trace.h) |
 | **原生 MCP Server、防呆体检与护栏** | 8 个 stdio JSON-RPC 原语：`sim_validate`、`sim_run`、`sim_run_matrix`、`sim_fra`、`sim_inspect_window`、`sim_compare`、`sim_pack_review`、`sim_compare_bench`；`physical_preflight` + 自愈式防呆报错 + `BudgetGuard` / `Doom-Loop Guard` | [`mcp/sim_ys_mcp/`](mcp/sim_ys_mcp/README.md)、[`tools/ai_tuning_demo.py`](tools/ai_tuning_demo.py) |
 | **统一桌面工作台与 Scope（含 Companion 模式）** | 收敛为 `sim-ys workbench`（建模/审图/TI Demo）+ `sim-ys scope`（双光标 `Δt, 1/Δt, Δy`、RMS/AVG/P2P/THD/FFT、CSV 叠加及 `--companion` 实时伴侣视图） | [`tools/open_workbench.py`](tools/open_workbench.py)、[`tools/open_scope.py`](tools/open_scope.py)、[`tools/compare_bench.py`](tools/compare_bench.py)、`scope/` |
+| **3D 磁件仿真与 Scope 双视图 A/B** | OpenMagnetics/MAS 七大家族磁芯 + STEP；`128³` 零混叠 `2n-FFT` + 分布气隙；3D-iGSE 分区铁损、PFC 50 Hz 36 相位积分、利兹线/铜箔 Dowell AC 铜损、双绕组耦合矩阵与 Scope `MagneticDock` 冻结 A/B 对比 | [`tools/magnetic_grid.py`](tools/magnetic_grid.py)、[`tools/magnetic_design.py`](tools/magnetic_design.py)、[`tools/magnetic_loss.py`](tools/magnetic_loss.py)、[`tools/run_magnetic_demo_cases.py`](tools/run_magnetic_demo_cases.py)、[`scope/waveform_scope/magnetic_view.py`](scope/waveform_scope/magnetic_view.py) |
 | **C2000 受限主机侧 SIL 与故障注入** | `mcu_adapters/` 提供 F28004x 与 F280039C 已声明外设子集的主机适配层（先用 `sim-ys preflight --device f280049c` 核查范围）；支持注入 ISR 抖动、ADC 卡死与 PWM 丢脉冲 | [`DC/MCU_PERIPHERAL_SIL.md`](DC/MCU_PERIPHERAL_SIL.md)、[`mcu_adapters/c2000_f28004x/`](mcu_adapters/c2000_f28004x/README.md)、[`peripherals/dsp_fault_inject.h`](peripherals/dsp_fault_inject.h) |
 | **零 ODE 声明式 MNA、SIL 插件与 SVG** | 无需手写 ODE：通过 `user_config/template_mna/` 与 `bin/mna_netlist_runner`（支持 `--ctrl-plugin` 挂 C 插件与 `voltage_ps_pi`）直接运行 Buck / Boost / LLC / DAB 网表并生成可读拓扑 SVG | [`user_config/template_mna/`](user_config/template_mna/README.md)、[`peripherals/dsp_circuit_bridge.h`](peripherals/dsp_circuit_bridge.h)、[`tools/render_mna_svg.py`](tools/render_mna_svg.py) |
 | **Open-Core 数值求解内核与 V&V 基线** | `102` 个公开 `sim_ys_*`/`wfs_writer_*` ABI：刚性变步长 `TR-BDF2`、稀疏 LU `MNA-DAE`、`POP` 周期稳态、`.ckpt` 快照及可复现 `sim-ys vv` 精度/守恒基准 | [`DC/VV_BENCHMARK.md`](DC/VV_BENCHMARK.md)、`lib/`、`include/sim_ys/`、`python/sim_ys/` |
@@ -366,9 +397,9 @@ PWR_SIM_YS/
 ├── power_control_tools/      # 控制器综合、相位解缠绕、Fc/PM/GM/Ms/Mt、反嵌与自动整定引擎
 ├── topologies/               # Buck VMC / Buck PCMC / LLC 半桥及 Boost/LLC/DAB MNA 规格入口
 ├── demo/ti_digitalpower_sdk/ # 15 个可运行公开参考仿真 Demo 与 28 个预设工况
-├── scope/                    # PySide6 + PyQtGraph 示波器（波形/Bode/双光标/FFT/THD/CSV 叠加/Companion 模式）
+├── scope/                    # PySide6 + PyQtGraph + VTK 示波器（波形/Bode/双光标/FFT/CSV 叠加/3D MagneticDock A/B/Companion）
 ├── python/sim_ys/            # Python ctypes 封装与统一 sim-ys CLI
-├── tools/                    # agent_preflight / vv_benchmark / migrate_config / run_matrix / diagnose_run / fra_sweep / compare_bench / open_scope
+├── tools/                    # agent_preflight / vv_benchmark / run_matrix / diagnose_run / fra_sweep / magnetic_* / run_magnetic_demo_cases / open_scope
 ├── examples/ & configs/      # F28004x Buck SIL、mna_netlist_runner、B2 插件、Boost/LLC/DAB MNA 网表与 ABM 示例
 ├── DC/                       # 安装指南、V&V 基线、ABM/逻辑手册、UCC28180 手册、AI 工作流手册与实测附图
 ├── lib/ & bin/               # 脱敏 sim_ys_core 双平台库（macOS arm64 + Win11 x64）与预编译运行器
@@ -399,9 +430,10 @@ PWR_SIM_YS/
 
 - **当前已验证项**：
   - Open-Core 四项安全与隔离门禁（符号白名单、二进制脱敏、源码零泄漏、隔离消费者 `pip install` + `sim-ys` CLI + `public_CMakeLists.txt` + 28 个公开 TI 参考仿真场景）全量通过；
-  - 可复现 V&V 基准（`sim-ys vv`）验证 TR-BDF2 能量守恒（RLC `0.0029%` / Buck `0.1015%`）、Buck VMC/PCMC 稳态与 50 ns 死区、MNA Boost 双容差漂移（`0.03 mV`）、LLC/DAB 与 Virtual FRA。
+  - 可复现 V&V 基准（`sim-ys vv`）验证 TR-BDF2 能量守恒（RLC `0.0029%` / Buck `0.1015%`）、Buck VMC/PCMC 稳态与 50 ns 死区、MNA Boost 双容差漂移（`0.03 mV`）、LLC/DAB 与 Virtual FRA；
+  - 3D 磁件回归与三项目实测案例（Buck `PQ 35/35`、PFC `E 65/32/27`、800W LLC `PQ 40/40` 同心 vs 交错）均通过 44 项 `test_magnetic_*.py` 单元测试与双绕组互易零误差校核。
 - **未宣称项（明确边界）**：
-  - 仿真模型假设声明的集总参数（或显式给定的 `Coss`/`Ron`/ESR），**软件与模型测试通过不替代真实功率板的高压隔离、驱动寄生振荡、热设计、EMI/EMC 或示波器实测签核**；
+  - 仿真模型假设声明的集总参数（或显式给定的 `Coss`/`Ron`/ESR），3D 磁件求解器采用**线性各向同性磁导率静磁参考场**；**软件与模型测试通过不替代真实功率板/绕制磁件样机的高压隔离、LCR 实测漏感、非线性饱和、热设计、EMI/EMC 或示波器实测签核**；
   - `user_config/template_mna/` 用于零 ODE 快速搭建常见拓扑，`user_config/template_step_by_step/` 用于手写 C 状态方程高自由度定制。
 
 ---
