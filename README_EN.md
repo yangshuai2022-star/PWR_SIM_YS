@@ -163,14 +163,20 @@ After generating a circuit `.wfs` capture, evaluate full-scale 3D core flux, ind
 
 ![800W LLC Transformer PQ 40/40 Concentric vs Interleaved 3D Field and Loss Comparison](DC/assets/llc_transformer_3d_proof.png)
 
-```sh
-# 1) Install optional 3D magnetics extras & run reproducible Buck / PFC / LLC cases + HTML reports
-.venv/bin/python -m pip install --no-build-isolation --no-deps -e ".[scope,magnetics]"
-.venv/bin/python tools/run_magnetic_demo_cases.py --grid-n 80
+Start with Buck only, without the extra inputs required by PFC and LLC:
 
-# 2) Or open any .wfs in Scope -> Menu [Waveform Measurements -> New Magnetic Analysis...] for live Dual-3D A/B compare
-.venv/bin/sim-ys scope build/llc_magnetic_case/tida_010062_llc.wfs
+```sh
+# Linux/macOS; on Windows use the appropriate Python path
+.venv/bin/python -m pip install numpy scipy plotly
+.venv/bin/python tools/run_magnetic_demo_cases.py --case buck --grid-n 80 \
+  --buck-wfs /path/to/buck_pcmc_demo.wfs --buck-wfs-sha256 "$WFS_SHA256"
 ```
+
+Supply the WFS separately. Use the project's native `buck_pcmc_demo --wfs-out <path>` and record the platform, revision, parameters and file SHA-256. Use `sha256sum` on Linux, `shasum -a 256` on macOS or PowerShell `Get-FileHash -Algorithm SHA256` on Windows. Replay does not need the electrical solver core. The Buck field, binding and HTML go into `build/buck_magnetic_case/`. A changed input, grid or design invalidates the previous result.
+
+Without the WFS arguments, the runner uses `build/buck_pcmc_demo.wfs` if available, or tries a native executable. The public source archive does not supply `lib/libsim_ys_core.so` for Linux. Without a compatible core, replay a WFS instead of using the macOS executable on Linux. The complete Buck/PFC/LLC demo still requires the corresponding executables or WFS inputs, an LLC netlist, and Matplotlib.
+
+If Scope is installed, open the same WFS and choose **Waveform Measurements → New Magnetic Analysis** to inspect interactively. HTML generation does not qualify the native Scope workflow.
 
 > **Engineering Boundary**: The current 3D solver assumes a **linear isotropic permeability magnetostatic reference field**, making it highly effective for topology/winding ranking, fringing visualization, and quantitative loss trends; final saturation margin, measured leakage inductance, and thermal rise still require physical wound prototypes, LCR meter measurements, and bench thermal sign-off.
 

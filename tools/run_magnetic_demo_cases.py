@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import argparse
+from hashlib import sha256
 import json
 from pathlib import Path
+import platform
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 for _p in (ROOT, ROOT / "scope"):
@@ -53,35 +56,97 @@ def _save_json(path: Path, obj: dict) -> None:
     path.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def run_buck_case(out_dir: Path, grid_n: int, *, rebuild: bool = False) -> dict:
+# Increment when the Buck model/binding/report contract changes.
+BUCK_CACHE_VERSION = 1
+BUCK_DESIGN = dict(core_name="PQ 35/35", material_name="3C95",
+                   component_mode="inductor", target_L_uH=180.0, turns=54,
+                   gap_segments=2, winding_name="auto_litz_0.1")
+BUCK_BINDING = dict(device="L1", signal="il_a", polarity=1)
+BUCK_MU_R, BUCK_BSAT_T, BUCK_TEMP_C = 3000.0, 0.41, 100.0
+
+
+def _sha256_file(path: Path) -> str:
+    with path.open("rb") as stream:
+        digest = sha256()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _buck_wfs(wfs_path: Path | None, expected_sha256: str | None) -> tuple[Path, str]:
+    if wfs_path is not None:
+        if not expected_sha256 or len(expected_sha256) != 64 or any(
+                c not in "0123456789abcdef" for c in expected_sha256.lower()):
+            raise ValueError("--buck-wfs requires a 64-digit --buck-wfs-sha256")
+        path = wfs_path.resolve()
+        actual = _sha256_file(path)
+        if actual != expected_sha256.lower():
+            raise ValueError(f"Buck WFS SHA-256 mismatch: {path}")
+        return path, actual
+
+    path = ROOT / "build" / "buck_pcmc_demo.wfs"
+    if not path.is_file():
+        system, machine = platform.system(), platform.machine().lower()
+        name = "buck_pcmc_demo.exe" if system == "Windows" else "buck_pcmc_demo"
+        exe = ROOT / "build_cmake" / "bin" / name
+        if not exe.is_file() and (system, machine) in {
+                ("Darwin", "arm64"), ("Windows", "amd64"), ("Windows", "x86_64")}:
+            exe = ROOT / "bin" / name
+        if not exe.is_file():
+            hint = (" The public source archive does not ship the Linux core; a native build "
+                    "requires a compatible lib/libsim_ys_core.so." if system == "Linux" else "")
+            raise ValueError(f"Buck executable not found at {exe}.{hint} "
+                             "Replay a solver-generated WFS with --buck-wfs FILE --buck-wfs-sha256 SHA256.")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # A failed electrical run must not leave a partial WFS at the normal input path.
+        with TemporaryDirectory(dir=path.parent) as staged:
+            generated = Path(staged) / path.name
+            subprocess.run([str(exe), "--wfs-out", str(generated)], cwd=ROOT, check=True)
+            archive_case(generated)  # reject a missing or unreadable archive before promoting it
+            generated.replace(path)
+    return path, _sha256_file(path)
+
+
+def _buck_cache(summary_path: Path, identity: dict, artifacts: tuple[Path, ...]) -> dict | None:
+    try:
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        if not isinstance(summary, dict) or summary.get("cache_identity") != identity:
+            return None
+        hashes = summary.get("artifact_sha256")
+        if not isinstance(hashes, dict) or not all(hashes.get(f.name) == _sha256_file(f) for f in artifacts):
+            return None
+        if not all(isinstance(summary.get(k), (int, float)) for k in ("L_3D_uH", "core_loss_W", "cu_loss_W")):
+            return None
+        return summary
+    except (OSError, ValueError):
+        return None
+
+
+def run_buck_case(out_dir: Path, grid_n: int, *, rebuild: bool = False,
+                  wfs_path: Path | None = None, wfs_sha256: str | None = None) -> dict:
+    wfs_path, wfs_digest = _buck_wfs(wfs_path, wfs_sha256)
+    cap = load_capture(archive_case(wfs_path))
+    identity = dict(version=BUCK_CACHE_VERSION, grid_n=grid_n, wfs=str(wfs_path),
+                    wfs_sha256=wfs_digest, wfs_generation=cap.case.archive_generation,
+                    design=BUCK_DESIGN, binding=BUCK_BINDING, mu_r=BUCK_MU_R,
+                    b_sat_T=BUCK_BSAT_T, temperature_c=BUCK_TEMP_C)
     out_dir.mkdir(parents=True, exist_ok=True)
     summary_path = out_dir / "design_summary.json"
-    if not rebuild and summary_path.is_file() and list(out_dir.glob("*_field.npz")):
-        return json.loads(summary_path.read_text(encoding="utf-8"))
+    npz_path = out_dir / f"buck_pq3535_{grid_n}_field.npz"
+    bind_path = out_dir / f"buck_pq3535_{grid_n}_binding.json"
+    html_path = out_dir / f"buck_pq3535_{grid_n}_report.html"
+    artifacts = (npz_path, bind_path, html_path)
+    if not rebuild and (cached := _buck_cache(summary_path, identity, artifacts)) is not None:
+        return cached
 
-    wfs_path = ROOT / "build" / "buck_pcmc_demo.wfs"
-    if not wfs_path.is_file():
-        exe = ROOT / "build_cmake" / "bin" / "buck_pcmc_demo"
-        subprocess.run([str(exe), "--wfs-out", str(wfs_path)], cwd=ROOT, check=True)
-    cap = load_capture(archive_case(wfs_path))
-    sig = cap.signals["il_a"]
+    sig = cap.signals.get(BUCK_BINDING["signal"])
+    if sig is None or sig.describe()["unit"] != "A":
+        raise ValueError("Buck WFS requires the il_a current channel in A")
     vals = np.asarray(sig.value, dtype=float)
     half = vals[len(vals) // 2 :]
     i_pk = float(np.max(np.abs(half)))
     i_rms = float(np.sqrt(np.mean(half ** 2)))
-
-    ds = design_inductor(
-        core_name="PQ 35/35",
-        material_name="3C95",
-        component_mode="inductor",
-        target_L_uH=180.0,
-        turns=54,
-        gap_segments=2,
-        winding_name="auto_litz_0.1",
-        i_peak_a=i_pk,
-        i_rms_a=i_rms,
-        grid_n=grid_n,
-    )
+    ds = design_inductor(**BUCK_DESIGN, i_peak_a=i_pk, i_rms_a=i_rms, grid_n=grid_n)
     core_mask, wspec, meta = build_core_template(
         ds["template"], grid_n,
         half_width_m=ds["half_width_m"],
@@ -90,7 +155,7 @@ def run_buck_case(out_dir: Path, grid_n: int, *, rebuild: bool = False) -> dict:
         core_dims=ds.get("core_dims"),
     )
     field = solve_annular_core(
-        grid_n, half_width_m=ds["half_width_m"], mu_r=3000.0,
+        grid_n, half_width_m=ds["half_width_m"], mu_r=BUCK_MU_R,
         core_mask=core_mask, winding_spec=wspec,
         gap_air_fraction=meta.get("gap_air_fraction"),
     )
@@ -98,18 +163,19 @@ def run_buck_case(out_dir: Path, grid_n: int, *, rebuild: bool = False) -> dict:
         field, model_name=MODEL, geometry_label=ds["geometry_label"],
         part_ids=meta["part_ids"], part_names=meta["part_names"], part_groups=meta["part_groups"],
     )
-    loss = compute_core_losses(basis, sig.time, sig.value, ds["turns"], material_name="3C95", temperature_c=100.0)
-    cu = compute_3d_winding_ac_loss(basis, loss["cycle"]["t_cycle_s"], loss["cycle"]["i_cycle_a"], ds, temperature_c=100.0)
+    loss = compute_core_losses(basis, sig.time, sig.value, ds["turns"], material_name=BUCK_DESIGN["material_name"], temperature_c=BUCK_TEMP_C)
+    cu = compute_3d_winding_ac_loss(basis, loss["cycle"]["t_cycle_s"], loss["cycle"]["i_cycle_a"], ds, temperature_c=BUCK_TEMP_C)
     l_3d = (ds["turns"] ** 2) * field["al_3d_h_per_turn2"] * 1e6
 
-    npz_path = out_dir / f"buck_pq3535_{grid_n}_field.npz"
-    bind_path = out_dir / f"buck_pq3535_{grid_n}_binding.json"
-    html_path = out_dir / f"buck_pq3535_{grid_n}_report.html"
     _save_npz(npz_path, field, {**meta, "label": ds["geometry_label"]})
-    create_binding(wfs_path, npz_path, bind_path, "L1", "il_a", ds["turns"], 1, b_sat_T=0.41, material_name="3C95", geometry_label=ds["geometry_label"])
-    preview(npz_path, html_path, peak_current_a=i_pk * ds["turns"], b_sat_mt=410.0, loss_report_override=loss, design_summary=ds, winding_ac_loss=cu, l_3d_uH=l_3d)
+    create_binding(wfs_path, npz_path, bind_path, turns=ds["turns"], **BUCK_BINDING,
+                   b_sat_T=BUCK_BSAT_T, material_name=BUCK_DESIGN["material_name"],
+                   geometry_label=ds["geometry_label"])
+    preview(npz_path, html_path, peak_current_a=i_pk * ds["turns"], b_sat_mt=BUCK_BSAT_T * 1000.0, loss_report_override=loss, design_summary=ds, winding_ac_loss=cu, l_3d_uH=l_3d)
     summary = {
         "wfs": str(wfs_path),
+        "cache_identity": identity,
+        "artifact_sha256": {f.name: _sha256_file(f) for f in artifacts},
         "design": ds,
         "L_3D_uH": l_3d,
         "core_loss_W": loss["totals"]["loss_voxel_igse_W"],
@@ -467,17 +533,30 @@ def _render_llc_proof_png(out_path: Path, cap, solved_artifacts: dict, results: 
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--case", choices=("all", "buck"), default="all", help="Run all demos or only Buck")
+    p.add_argument("--buck-wfs", type=Path, help="Replay an existing Buck WFS without a native runner")
+    p.add_argument("--buck-wfs-sha256", help="Required SHA-256 for --buck-wfs")
     p.add_argument("--grid-n", type=int, default=80, help="3-D voxel grid size (default: 80)")
-    p.add_argument("--rebuild-buck", action="store_true", help="Re-solve Buck case instead of preserving existing 128^3 summary")
+    p.add_argument("--rebuild-buck", action="store_true", help="Ignore a matching Buck result cache")
     p.add_argument("--rerun-llc-wfs", action="store_true", help="Re-run C MNA LLC simulation before 3-D solve")
     a = p.parse_args(argv)
 
-    buck = run_buck_case(ROOT / "build" / "buck_magnetic_case", a.grid_n, rebuild=a.rebuild_buck)
+    if (a.buck_wfs is None) != (a.buck_wfs_sha256 is None):
+        p.error("--buck-wfs and --buck-wfs-sha256 must be provided together")
+    try:
+        buck = run_buck_case(ROOT / "build" / "buck_magnetic_case", a.grid_n, rebuild=a.rebuild_buck,
+                             wfs_path=a.buck_wfs, wfs_sha256=a.buck_wfs_sha256)
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        p.exit(1, f"Buck magnetic demo: {exc}\n")
+
+    print(f"Buck (PQ 35/35, {buck['cache_identity']['grid_n']}³): L_3D={buck['L_3D_uH']:.2f} uH, "
+          f"P_core={buck['core_loss_W']:.3f} W, P_cu={buck['cu_loss_W']:.3f} W")
+    if a.case == "buck":
+        return 0
+
     pfc = run_pfc_case(ROOT / "build" / "pfc_magnetic_case", a.grid_n)
     llc = run_llc_case(ROOT / "build" / "llc_magnetic_case", a.grid_n, rerun_wfs=a.rerun_llc_wfs)
-
     print("=== Reproducible Magnetic Demo Cases Complete ===")
-    print(f"Buck (PQ 35/35): L_3D={buck['L_3D_uH']:.2f} uH, P_core={buck['core_loss_W']:.3f} W, P_cu={buck['cu_loss_W']:.3f} W")
     print(f"PFC (E 65/32/27): L_3D={pfc['L_3D_uH']:.2f} uH, line P_core={pfc['line_core_loss_W']:.3f} W, line P_cu={pfc['line_cu_loss_W']:.2f} W")
     for tag in ("concentric", "interleaved"):
         r = llc[tag]

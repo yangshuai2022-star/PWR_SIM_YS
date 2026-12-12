@@ -172,14 +172,20 @@ sim-ys demo verify
 
 ![800W LLC 变压器 PQ 40/40 同心 vs 交错 3D 磁场与损耗对比](DC/assets/llc_transformer_3d_proof.png)
 
-```sh
-# 1) 安装磁件 3D 可选依赖，一键复现 Buck / PFC / LLC 3D 案例与 HTML 报告
-.venv/bin/python -m pip install --no-build-isolation --no-deps -e ".[scope,magnetics]"
-.venv/bin/python tools/run_magnetic_demo_cases.py --grid-n 80
+先单独复现 Buck，避免把 PFC / LLC 的额外输入和依赖带入首跑：
 
-# 2) 在 Scope 中打开任意 .wfs -> 【波形测量 -> 新建磁场分析…】即可设计磁芯、切换分布气隙并冻结 A/B 对比
-.venv/bin/sim-ys scope build/llc_magnetic_case/tida_010062_llc.wfs
+```sh
+# Linux/macOS；Windows 使用对应的 Python 路径
+.venv/bin/python -m pip install numpy scipy plotly
+.venv/bin/python tools/run_magnetic_demo_cases.py --case buck --grid-n 80 \
+  --buck-wfs /path/to/buck_pcmc_demo.wfs --buck-wfs-sha256 "$WFS_SHA256"
 ```
+
+WFS 必须另行准备。用项目的原生 `buck_pcmc_demo --wfs-out <path>` 生成波形，记录运行平台、代码版本、参数和文件 SHA-256，再传给上述命令。Linux 可用 `sha256sum`，macOS 可用 `shasum -a 256`，Windows 可用 `Get-FileHash -Algorithm SHA256`。重放不需要安装电气求解核心。命令只生成 Buck 的场文件、绑定与 HTML，位于 `build/buck_magnetic_case/`；输入、网格或设计参数改变时不沿用旧结果。
+
+省略 WFS 两个参数时，优先复用 `build/buck_pcmc_demo.wfs`，否则尝试本平台的原生可执行文件。公版源码包没有 Linux 的 `lib/libsim_ys_core.so`；若没有兼容核心，使用上面的 WFS 重放，不要把 macOS 的二进制复制到 Linux。完整 Buck / PFC / LLC 演示仍需各自的可执行文件或 WFS、LLC 网表及 Matplotlib。
+
+如已安装 Scope，可打开同一份 WFS，在「波形测量 → 新建磁场分析」进入交互查看。HTML 的生成与原生 Scope 验收是两件事。
 
 > **工程适用边界**：当前采用**线性各向同性磁导率静磁参考场**，高效服务于方案优选与损耗趋势定量对比；最终饱和裕度、实际漏感与温升仍须以真实绕制样机、LCR 电桥实测与台架温升实验作为签核依据。
 
