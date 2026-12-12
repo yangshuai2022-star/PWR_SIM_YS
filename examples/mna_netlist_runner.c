@@ -31,6 +31,7 @@ typedef struct {
     double steady_start_s;
     double steady_stop_s;
     double rtol;
+    double max_step;
     double atol_v;
     double atol_i;
 } Options;
@@ -91,6 +92,7 @@ static int parse_options(int argc, char **argv, Options *o)
             if (strcmp(arg, "--t-stop") == 0) o->stop_s = v;
             else if (strcmp(arg, "--steady-start") == 0) o->steady_start_s = v;
             else if (strcmp(arg, "--steady-stop") == 0) o->steady_stop_s = v;
+            else if (strcmp(arg, "--max-step") == 0 && v > 0.0) o->max_step = v;
             else if (strcmp(arg, "--rtol") == 0 && v > 0.0) o->rtol = v;
             else if (strcmp(arg, "--atol-v") == 0 && v > 0.0) o->atol_v = v;
             else if (strcmp(arg, "--atol-i") == 0 && v > 0.0) o->atol_i = v;
@@ -104,9 +106,12 @@ static int load_timing(const SimJsonValue *root, Options *o, DspCircuitBridge *b
 {
     const SimJsonValue *sim = sim_json_get(root, "simulation");
     double stop_s = 0.004;
+    int steps = 0;
     if (sim != NULL && sim->type != SIM_JSON_OBJECT) return 0;
     if (sim_json_get_double(sim, "t_stop_s", &stop_s) < 0 ||
         sim_json_get_double(sim, "sample_period_s", &br->sample_period_s) < 0) return 0;
+    if (sim_json_get_bool(sim, "record_solver_steps", &steps) < 0) return 0;
+    if (steps) br->log_on_edges = DSP_LOG_EDGES_AND_STEPS;
     if (isnan(o->stop_s)) o->stop_s = stop_s;
     if (isnan(o->steady_stop_s)) o->steady_stop_s = o->stop_s;
     if (isnan(o->steady_start_s)) o->steady_start_s = o->steady_stop_s * 0.8;
@@ -368,27 +373,45 @@ int main(int argc, char **argv)
     if (!parse_options(argc, argv, &opt)) {
         fprintf(stderr, "Usage: %s --netlist <json> [--t-stop <s>] [--wfs-out <path.wfs>] "
                         "[--steady-start <s>] [--steady-stop <s>] [--ctrl-plugin <lib>] "
-                        "[--rtol <val>] [--atol-v <val>] [--atol-i <val>]\n", argv[0]);
+                        "[--max-step <s>] [--rtol <val>] [--atol-v <val>] [--atol-i <val>]\n", argv[0]);
         return 2;
     }
 
-    DspSubsystem dsp;
-    dsp_subsystem_init(&dsp, 200e6);
+    char error[256] = {0};
+    SimJsonValue *root = NULL;
+    if (!sim_json_load_file(opt.netlist, &root, error, sizeof(error))) {
+        fprintf(stderr, "Netlist load failed: %s\n", error);
+        return 1;
+    }
+    const SimJsonValue *sim = sim_json_get(root, "simulation");
     SimCktSolverConfig cfg = sim_ys_ckt_default_config();
-    cfg.rtol = isfinite(opt.rtol) ? opt.rtol : 1e-5;
+    cfg.rtol = 1e-5;
+    if (sim_json_get_double(sim, "rtol", &cfg.rtol) < 0 ||
+        sim_json_get_double(sim, "max_step_s", &cfg.max_step) < 0 ||
+        cfg.rtol <= 0.0 || cfg.max_step < cfg.min_step ||
+        (opt.max_step > 0.0 && opt.max_step < cfg.min_step)) {
+        fprintf(stderr, "Invalid MNA solver settings: require rtol > 0 and max_step_s >= %.9g\n", cfg.min_step);
+        sim_json_free(root);
+        return 2;
+    }
+    if (opt.max_step > 0.0) cfg.max_step = opt.max_step;
+    if (isfinite(opt.rtol)) cfg.rtol = opt.rtol;
+    cfg.initial_step = fmin(cfg.initial_step, cfg.max_step);
     cfg.atol_v = isfinite(opt.atol_v) ? opt.atol_v : 1e-5;
     cfg.atol_i = isfinite(opt.atol_i) ? opt.atol_i : 1e-6;
     SimCircuit *ckt = sim_ys_ckt_create(&cfg);
-    if (ckt == NULL) return 1;
+    if (ckt == NULL) {
+        sim_json_free(root);
+        return 1;
+    }
+    DspSubsystem dsp;
+    dsp_subsystem_init(&dsp, 200e6);
     DspCircuitBridge br;
     dsp_ckt_bridge_init(&br, &dsp, ckt);
     VoltagePi pi = {0};
-    char error[256] = {0};
-    SimJsonValue *root = NULL;
     const char *title = NULL;
     int rc = 1;
-    if (!dsp_ckt_load_netlist_json(&br, opt.netlist, error, sizeof(error)) ||
-        !sim_json_load_file(opt.netlist, &root, error, sizeof(error))) {
+    if (!dsp_ckt_load_netlist_json(&br, opt.netlist, error, sizeof(error))) {
         fprintf(stderr, "Netlist load failed: %s\n", error);
         goto cleanup;
     }
@@ -409,11 +432,16 @@ int main(int argc, char **argv)
         fprintf(stderr, "MNA simulation failed at %.9g s\n", sim_ys_ckt_time(ckt));
         goto cleanup;
     }
-    SimStats stats;
-    sim_ys_ckt_stats(ckt, &stats);
+    SimStats stats = dsp.solver_stats;
     printf("t_stop=%.9g samples=%zu steps=%llu finite=%d shoot_through=%zu isr_overruns=%llu",
            sim_ys_ckt_time(ckt), s.samples, (unsigned long long)stats.accepted_steps,
            s.finite, s.shoot_through, (unsigned long long)dsp_adc_get_int_overruns(&dsp, 0u));
+    printf(" adc_trigger_overruns=%llu", (unsigned long long)dsp.event_trace.stats.adc_trigger_overruns);
+    printf(" error_rejects=%llu newton_rejects=%llu event_rejects=%llu newton_iters=%llu lu_factors=%llu",
+           (unsigned long long)stats.rejected_error, (unsigned long long)stats.rejected_newton,
+           (unsigned long long)stats.rejected_event, (unsigned long long)stats.newton_iters,
+           (unsigned long long)stats.lu_factors);
+    printf(" rtol=%.17g max_step_s=%.17g", cfg.rtol, cfg.max_step);
     if (s.duration > 0.0) {
         printf(" vout_mean=%.9g vout_p2p=%.9g", s.area / s.duration, s.max_v - s.min_v);
     }

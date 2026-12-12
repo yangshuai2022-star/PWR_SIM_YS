@@ -1,5 +1,6 @@
 #include "dsp_subsystem.h"
 
+#include "dsp_run_internal.h"
 #include <math.h>
 #include <string.h>
 
@@ -61,6 +62,7 @@ typedef struct {
     double next_sample_t;
     double t_stop;
     int sample_grid_active;
+    int sample_failed;
     int edge_log_pending;
     double last_log_t;
     int has_logged;
@@ -217,6 +219,44 @@ static void cancel_intracycle_events(SimEventQueue *q, uint32_t mod_id)
     sim_ys_eq_cancel_kind(q, encode_kind(EV_CLS_MOD_SOCB, mod_id));
 }
 
+static void reschedule_post_prd_edges(DspSubsystem *dsp, uint32_t mod_id,
+                                      double t_now)
+{
+    DspCyclePlan plan;
+    DspModulator *m = &dsp->mods[mod_id];
+    if (dsp->eq == NULL || !dsp_mod_plan_post_prd(m, dsp->clk_hz, &plan)) {
+        return;
+    }
+
+    sim_ys_eq_cancel_kind(dsp->eq, encode_kind(EV_CLS_MOD_ON_A, mod_id));
+    sim_ys_eq_cancel_kind(dsp->eq, encode_kind(EV_CLS_MOD_OFF_A, mod_id));
+    sim_ys_eq_cancel_kind(dsp->eq, encode_kind(EV_CLS_MOD_ON_B, mod_id));
+    sim_ys_eq_cancel_kind(dsp->eq, encode_kind(EV_CLS_MOD_OFF_B, mod_id));
+    if (m->cbc_pre_latched) {
+        return;
+    }
+    apply_leg_raw(dsp, mod_id, 0, plan.a_init_raw, t_now);
+    if (m->type == DSP_MOD_PHASE_SHIFT) {
+        apply_leg_raw(dsp, mod_id, 1, plan.b_init_raw, t_now);
+    }
+    if (plan.has_a_on) {
+        sim_ys_eq_push_time(dsp->eq, m->cycle_start_s + plan.a_on_s, SIM_PRIO_PWM_EDGE,
+                            encode_kind(EV_CLS_MOD_ON_A, mod_id), (int32_t)mod_id, NULL);
+    }
+    if (plan.has_a_off) {
+        sim_ys_eq_push_time(dsp->eq, m->cycle_start_s + plan.a_off_s, SIM_PRIO_PWM_EDGE,
+                            encode_kind(EV_CLS_MOD_OFF_A, mod_id), (int32_t)mod_id, NULL);
+    }
+    if (plan.has_b_on) {
+        sim_ys_eq_push_time(dsp->eq, m->cycle_start_s + plan.b_on_s, SIM_PRIO_PWM_EDGE,
+                            encode_kind(EV_CLS_MOD_ON_B, mod_id), (int32_t)mod_id, NULL);
+    }
+    if (plan.has_b_off) {
+        sim_ys_eq_push_time(dsp->eq, m->cycle_start_s + plan.b_off_s, SIM_PRIO_PWM_EDGE,
+                            encode_kind(EV_CLS_MOD_OFF_B, mod_id), (int32_t)mod_id, NULL);
+    }
+}
+
 static void trigger_adc_socs(DspSubsystem *dsp, DspAdcTrigType trig_type,
                              uint32_t trig_id, double t_now);
 
@@ -262,6 +302,66 @@ static void trace_pcmd_load(DspSubsystem *dsp, uint32_t mod_id, double t_now)
     } else if (cmd->request > lo && cmd->request < hi) {
         cmd->clamp = TRACE_IN_RANGE;
     }
+}
+
+static void reschedule_immediate_events(DspSubsystem *dsp, uint32_t mod_id,
+                                        double t_now)
+{
+    if (dsp->eq == NULL || mod_id >= DSP_MAX_MODULATORS) return;
+    DspModulator *m = &dsp->mods[mod_id];
+    DspCyclePlan plan;
+    uint32_t soca_kind = encode_kind(EV_CLS_MOD_SOCA, mod_id);
+    uint32_t socb_kind = encode_kind(EV_CLS_MOD_SOCB, mod_id);
+    if (!dsp_mod_plan_remaining(m, dsp->clk_hz, t_now, &plan)) return;
+
+    sim_ys_eq_cancel_kind(dsp->eq, encode_kind(EV_CLS_MOD_ON_A, mod_id));
+    sim_ys_eq_cancel_kind(dsp->eq, encode_kind(EV_CLS_MOD_OFF_A, mod_id));
+    sim_ys_eq_cancel_kind(dsp->eq, encode_kind(EV_CLS_MOD_ON_B, mod_id));
+    sim_ys_eq_cancel_kind(dsp->eq, encode_kind(EV_CLS_MOD_OFF_B, mod_id));
+    int had_soca = sim_ys_eq_cancel_kind(dsp->eq, soca_kind);
+    int had_socb = sim_ys_eq_cancel_kind(dsp->eq, socb_kind);
+    if (m->type == DSP_MOD_PFM) {
+        sim_ys_eq_cancel_kind(dsp->eq, encode_kind(EV_CLS_MOD_ZRO, mod_id));
+        m->cycle_len_s = plan.period_s;
+    }
+
+#define PUSH_REMAINING(has, rel, cls, prio) \
+    do { \
+        if ((has) && !sim_ys_eq_push_time(dsp->eq, fmax(t_now, m->cycle_start_s + (rel)), (prio), \
+                                           encode_kind((cls), mod_id), (int32_t)mod_id, NULL)) { \
+            dsp->fault_state.isr_schedule_failed = 1; \
+        } \
+    } while (0)
+    if (!m->cbc_pre_latched) {
+        PUSH_REMAINING(plan.has_a_on, plan.a_on_s, EV_CLS_MOD_ON_A, SIM_PRIO_PWM_EDGE);
+        PUSH_REMAINING(plan.has_a_off, plan.a_off_s, EV_CLS_MOD_OFF_A, SIM_PRIO_PWM_EDGE);
+        PUSH_REMAINING(plan.has_b_on, plan.b_on_s, EV_CLS_MOD_ON_B, SIM_PRIO_PWM_EDGE);
+        PUSH_REMAINING(plan.has_b_off, plan.b_off_s, EV_CLS_MOD_OFF_B, SIM_PRIO_PWM_EDGE);
+    }
+    PUSH_REMAINING(had_soca && plan.has_soca, plan.soca_s, EV_CLS_MOD_SOCA, SIM_PRIO_ADC_SAMPLE);
+    PUSH_REMAINING(had_socb && plan.has_socb, plan.socb_s, EV_CLS_MOD_SOCB, SIM_PRIO_ADC_SAMPLE);
+    if (m->type == DSP_MOD_PFM) {
+        double zro_t = m->cycle_start_s + plan.period_s;
+        if (zro_t < t_now) zro_t = t_now;
+        if (!sim_ys_eq_push_time(dsp->eq, zro_t, SIM_PRIO_PWM_EDGE,
+                                 encode_kind(EV_CLS_MOD_ZRO, mod_id), (int32_t)mod_id, NULL)) {
+            dsp->fault_state.isr_schedule_failed = 1;
+        }
+    }
+#undef PUSH_REMAINING
+}
+
+static int level_ost_active(const DspSubsystem *dsp, uint32_t mod_id)
+{
+    for (size_t r = 0; r < dsp->num_xbar_rules; ++r) {
+        const DspXbarRule *rule = &dsp->xbar_rules[r];
+        if (rule->mod_id == mod_id && rule->action == DSP_ACT_POST_DB_OST_OFF &&
+            rule->polarity == DSP_XBAR_LEVEL_HIGH && rule->comp_id < DSP_MAX_COMPS &&
+            dsp->comps[rule->comp_id].configured && dsp->comps[rule->comp_id].out_state) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static void start_mod_cycle(DspSubsystem *dsp, uint32_t mod_id, double t_now,
@@ -534,6 +634,7 @@ static void apply_pcmd_write(DspSubsystem *dsp, const DspPendingWrite *w, double
     cmd->pending = 1;
     if (m->load_mode == DSP_LOAD_IMMEDIATE) {
         dsp_mod_commit_shadow(m, dsp->clk_hz);
+        reschedule_immediate_events(dsp, w->id, t_now);
         trace_pcmd_load(dsp, w->id, t_now);
     }
 }
@@ -552,6 +653,7 @@ static void apply_write_now(DspSubsystem *dsp, const DspPendingWrite *w, double 
             m->shadow_duty_a = clamp_d(w->d0, m->min_duty, m->max_duty);
             if (m->load_mode == DSP_LOAD_IMMEDIATE) {
                 dsp_mod_commit_shadow(m, dsp->clk_hz);
+                reschedule_immediate_events(dsp, w->id, t_now);
             }
         }
         break;
@@ -562,6 +664,7 @@ static void apply_write_now(DspSubsystem *dsp, const DspPendingWrite *w, double 
             m->shadow_duty_b = clamp_d(w->d1, 0.0, 1.0);
             if (m->load_mode == DSP_LOAD_IMMEDIATE) {
                 dsp_mod_commit_shadow(m, dsp->clk_hz);
+                reschedule_immediate_events(dsp, w->id, t_now);
             }
         }
         break;
@@ -589,6 +692,7 @@ static void apply_write_now(DspSubsystem *dsp, const DspPendingWrite *w, double 
             m->shadow_enable = w->i0 ? 1 : 0;
             if (m->load_mode == DSP_LOAD_IMMEDIATE) {
                 dsp_mod_commit_shadow(m, dsp->clk_hz);
+                reschedule_immediate_events(dsp, w->id, t_now);
                 update_mod_post_off(dsp, w->id, t_now);
             }
         }
@@ -622,13 +726,13 @@ static void apply_write_now(DspSubsystem *dsp, const DspPendingWrite *w, double 
     case DSP_WRITE_TZ_CLEAR_OST:
         if (w->id < DSP_MAX_MODULATORS && dsp->mods[w->id].configured) {
             DspModulator *m = &dsp->mods[w->id];
-            if (m->ost_latched) {
+            if (m->ost_latched && !level_ost_active(dsp, w->id)) {
                 dsp_event_trace_record(&dsp->event_trace, t_now, DSP_TRACE_TZ_CLEAR_OST,
                                        w->id, 0.0, DSP_TZ_OST, "software");
+                m->ost_latched = 0;
+                m->tz_flags &= ~DSP_TZ_OST;
+                update_mod_post_off(dsp, w->id, t_now);
             }
-            m->ost_latched = 0;
-            m->tz_flags &= ~DSP_TZ_OST;
-            update_mod_post_off(dsp, w->id, t_now);
         }
         break;
     case DSP_WRITE_TZ_FORCE_OST:
@@ -648,6 +752,8 @@ static void submit_write(DspSubsystem *dsp, const DspPendingWrite *w)
         DspCommitSlot *slot = &dsp->commit_pool[dsp->active_slot_idx];
         if (slot->count < DSP_MAX_ISR_WRITES) {
             slot->writes[slot->count++] = *w;
+        } else {
+            dsp->fault_state.isr_schedule_failed = 1;
         }
         return;
     }
@@ -712,7 +818,7 @@ static void invoke_isr_with_delay(DspSubsystem *dsp, DspFaultIsrSource source, u
         slot_idx = alloc_commit_slot(dsp, source, owner_id);
         if (slot_idx >= 0) {
             *active_slot_ptr = slot_idx;
-        } else if (jitter_enabled) {
+        } else {
             dsp->fault_state.isr_schedule_failed = 1;
             return;
         }
@@ -737,7 +843,7 @@ static void invoke_isr_with_delay(DspSubsystem *dsp, DspFaultIsrSource source, u
             int scheduled = sim_ys_eq_push_time(dsp->eq, t_now + exec_delay_s, SIM_PRIO_CTRL_ISR,
                                                encode_kind(EV_CLS_ISR_COMMIT, (uint32_t)slot_idx),
                                                slot_idx, NULL);
-            if (!scheduled && jitter_enabled) {
+            if (!scheduled) {
                 dsp->fault_state.isr_schedule_failed = 1;
                 release_commit_slot(dsp, slot_idx, active_slot_ptr);
             }
@@ -786,6 +892,7 @@ static void trace_adc_sample(DspSubsystem *dsp, uint32_t soc_id, double t_now)
 static void complete_adc_soc(DspSubsystem *dsp, uint32_t soc_id, double t_now)
 {
     DspAdcSocState *soc = &dsp->adc_socs[soc_id];
+    soc->busy = 0;
     uint64_t prev_seq = soc->seq;
     int stuck = 0;
     if (dsp->fault_config.adc_mask & (UINT32_C(1) << soc_id)) {
@@ -809,6 +916,27 @@ static void complete_adc_soc(DspSubsystem *dsp, uint32_t soc_id, double t_now)
     }
 }
 
+static void record_adc_trigger_overrun(DspSubsystem *dsp, uint32_t soc_id, double t_now)
+{
+    DspAdcSocState *soc = &dsp->adc_socs[soc_id];
+    soc->trigger_overruns++;
+    dsp->event_trace.stats.adc_trigger_overruns++;
+    dsp_event_trace_record(&dsp->event_trace, t_now, DSP_TRACE_ADC_TRIGGER_OVERRUN,
+                           soc_id, (double)soc->trigger_overruns, 0.0, "soc_busy");
+}
+
+static void record_adc_schedule_failure(DspSubsystem *dsp, uint32_t soc_id, double t_now,
+                                        const char *tag)
+{
+    DspAdcSocState *soc = &dsp->adc_socs[soc_id];
+    soc->busy = 0;
+    soc->schedule_failures++;
+    dsp->event_trace.stats.adc_schedule_failures++;
+    dsp_event_trace_record(&dsp->event_trace, t_now, DSP_TRACE_ADC_SCHEDULE_FAILURE,
+                           soc_id, (double)soc->schedule_failures, 0.0, tag);
+    dsp->fault_state.isr_schedule_failed = 1;
+}
+
 static void trigger_adc_socs(DspSubsystem *dsp, DspAdcTrigType trig_type,
                              uint32_t trig_id, double t_now)
 {
@@ -818,19 +946,24 @@ static void trigger_adc_socs(DspSubsystem *dsp, DspAdcTrigType trig_type,
             soc->cfg.trig_id != trig_id) {
             continue;
         }
+        if (soc->busy) {
+            record_adc_trigger_overrun(dsp, s, t_now);
+            continue;
+        }
+        soc->busy = 1;
         if (soc->cfg.acq_time_s <= 0.0 || dsp->eq == NULL) {
             soc->held_v = dsp->sig_bus[soc->cfg.sig_id];
             if (soc->cfg.conv_delay_s <= 0.0 || dsp->eq == NULL) {
                 complete_adc_soc(dsp, s, t_now);
-            } else {
-                sim_ys_eq_push_time(dsp->eq, t_now + soc->cfg.conv_delay_s,
-                                 SIM_PRIO_ADC_SAMPLE,
-                                 encode_kind(EV_CLS_ADC_EOC, s), (int32_t)s, NULL);
+            } else if (!sim_ys_eq_push_time(dsp->eq, t_now + soc->cfg.conv_delay_s,
+                                             SIM_PRIO_ADC_SAMPLE,
+                                             encode_kind(EV_CLS_ADC_EOC, s), (int32_t)s, NULL)) {
+                record_adc_schedule_failure(dsp, s, t_now, "eoc");
             }
-        } else {
-            sim_ys_eq_push_time(dsp->eq, t_now + soc->cfg.acq_time_s,
-                             SIM_PRIO_ADC_SAMPLE,
-                             encode_kind(EV_CLS_ADC_HOLD, s), (int32_t)s, NULL);
+        } else if (!sim_ys_eq_push_time(dsp->eq, t_now + soc->cfg.acq_time_s,
+                                        SIM_PRIO_ADC_SAMPLE,
+                                        encode_kind(EV_CLS_ADC_HOLD, s), (int32_t)s, NULL)) {
+            record_adc_schedule_failure(dsp, s, t_now, "hold");
         }
     }
 }
@@ -1012,6 +1145,18 @@ uint64_t dsp_adc_get_int_overruns(const DspSubsystem *dsp, uint32_t int_id)
         return 0u;
     }
     return dsp->adc_ints[int_id].overrun_count;
+}
+
+uint64_t dsp_adc_get_trigger_overruns(const DspSubsystem *dsp, uint32_t soc_id)
+{
+    return (dsp != NULL && soc_id < DSP_MAX_ADC_SOC)
+        ? dsp->adc_socs[soc_id].trigger_overruns : 0u;
+}
+
+uint64_t dsp_adc_get_schedule_failures(const DspSubsystem *dsp, uint32_t soc_id)
+{
+    return (dsp != NULL && soc_id < DSP_MAX_ADC_SOC)
+        ? dsp->adc_socs[soc_id].schedule_failures : 0u;
 }
 
 void dsp_pwm_set_pcmd(DspSubsystem *dsp, uint32_t ch, double pcmd)
@@ -1282,7 +1427,7 @@ static void emit_sample_log(DspRunCtx *rc, double t_now, const double *x)
     if (rc->log_hooks == NULL || rc->log_hooks->on_sample == NULL) {
         return;
     }
-    if (rc->has_logged && t_now <= rc->last_log_t + 1e-15) {
+    if (rc->has_logged && t_now <= rc->last_log_t) {
         return;
     }
     rc->last_log_t = t_now;
@@ -1298,35 +1443,44 @@ static void dsp_step_diag_bridge(void *ctx, const SimStepDiag *d)
         int emitted_any = 0;
         while (rc->next_sample_t < d->time_s - 1e-14 &&
                rc->next_sample_t <= rc->t_stop + 1e-14) {
-            if (sim_ys_solver_eval_at(rc->solver, rc->next_sample_t, x_interp)) {
-                if (refresh_signals(rc, rc->next_sample_t, x_interp)) {
-                    emit_sample_log(rc, rc->next_sample_t, x_interp);
-                    emitted_any = 1;
-                }
+            if (!sim_ys_solver_eval_at(rc->solver, rc->next_sample_t, x_interp) ||
+                !refresh_signals(rc, rc->next_sample_t, x_interp)) {
+                rc->sample_failed = 1;
+                rc->sample_grid_active = 0;
+                return;
             }
+            emit_sample_log(rc, rc->next_sample_t, x_interp);
+            emitted_any = 1;
             rc->next_sample_idx++;
             rc->next_sample_t = rc->sample_t0 +
                 (double)rc->next_sample_idx * rc->sample_period_s;
         }
-        if (emitted_any) {
-            (void)refresh_signals(rc, d->time_s, sim_ys_solver_state(rc->solver));
+        if (emitted_any && !refresh_signals(rc, d->time_s, sim_ys_solver_state(rc->solver))) {
+            rc->sample_failed = 1;
+            return;
         }
-        if (fabs(rc->next_sample_t - d->time_s) <= 1e-14 &&
-            rc->next_sample_t <= rc->t_stop + 1e-14) {
+        int grid_due = fabs(rc->next_sample_t - d->time_s) <= 1e-14 &&
+                       rc->next_sample_t <= rc->t_stop + 1e-14;
+        if (grid_due || rc->log_hooks->log_on_edges == DSP_LOG_EDGES_AND_STEPS) {
             SimEvent peek_ev;
-            if (rc->dsp->eq != NULL && sim_ys_eq_peek(rc->dsp->eq, &peek_ev) &&
-                peek_ev.time_s <= d->time_s + 1e-14) {
+            /* At a coincident event the waveform needs the post-event pin state. */
+            if (d->is_event || (sim_ys_eq_peek(rc->dsp->eq, &peek_ev) &&
+                                peek_ev.time_s <= d->time_s + 1e-14)) {
                 sim_ys_eq_push_time(rc->dsp->eq, d->time_s, SIM_PRIO_SAMPLE_LOG,
                                     encode_kind(EV_CLS_LOG_SAMPLE, 0u), 0, NULL);
             } else {
                 const double *x_now = sim_ys_solver_state(rc->solver);
                 if (refresh_signals(rc, d->time_s, x_now)) {
                     emit_sample_log(rc, d->time_s, x_now);
+                } else {
+                    rc->sample_failed = 1;
                 }
             }
-            rc->next_sample_idx++;
-            rc->next_sample_t = rc->sample_t0 +
-                (double)rc->next_sample_idx * rc->sample_period_s;
+            if (grid_due) {
+                rc->next_sample_idx++;
+                rc->next_sample_t = rc->sample_t0 +
+                    (double)rc->next_sample_idx * rc->sample_period_s;
+            }
         }
     }
     if (rc->log_hooks != NULL && rc->log_hooks->on_diag != NULL) {
@@ -1383,6 +1537,8 @@ static int on_discrete_event(SimSolver *solver, SimEventQueue *q,
             DspModulator *m = &dsp->mods[id];
             if (m->load_mode == DSP_LOAD_PRD) {
                 dsp_mod_commit_shadow(m, dsp->clk_hz);
+                update_mod_post_off(dsp, id, t_now);
+                reschedule_post_prd_edges(dsp, id, t_now);
                 trace_pcmd_load(dsp, id, t_now);
             }
             for (uint32_t d = 0; d < DSP_MAX_DACS; ++d) {
@@ -1464,10 +1620,10 @@ static int on_discrete_event(SimSolver *solver, SimEventQueue *q,
             soc->held_v = dsp->sig_bus[soc->cfg.sig_id];
             if (soc->cfg.conv_delay_s <= 0.0) {
                 complete_adc_soc(dsp, id, t_now);
-            } else {
-                sim_ys_eq_push_time(q, t_now + soc->cfg.conv_delay_s,
-                                 SIM_PRIO_ADC_SAMPLE,
-                                 encode_kind(EV_CLS_ADC_EOC, id), (int32_t)id, NULL);
+            } else if (!sim_ys_eq_push_time(q, t_now + soc->cfg.conv_delay_s,
+                                             SIM_PRIO_ADC_SAMPLE,
+                                             encode_kind(EV_CLS_ADC_EOC, id), (int32_t)id, NULL)) {
+                record_adc_schedule_failure(dsp, id, t_now, "eoc");
             }
         }
         break;
@@ -1499,8 +1655,7 @@ static int on_discrete_event(SimSolver *solver, SimEventQueue *q,
                                   &tm->active_commit_slot, &tm->overrun_count,
                                   &tm->isr_count, t_now);
             if (ev->period_ticks <= 0) {
-                sim_ys_eq_push_time(q, t_now + tm->period_s, SIM_PRIO_CTRL_ISR,
-                                 ev->kind, ev->arg, NULL);
+                if (!dsp_queue_timer(q, t_now, tm->period_s, ev->kind, ev->arg)) return -1;
             }
         }
         break;
@@ -1548,20 +1703,8 @@ static int on_discrete_event(SimSolver *solver, SimEventQueue *q,
                          encode_kind(EV_CLS_LOG_EDGE, 0u), 0, NULL);
     }
 
+    if (dsp->fault_state.isr_schedule_failed) return -1;
     return dsp->gate_dirty ? 1 : 0;
-}
-
-static void schedule_periodic_event(SimEventQueue *eq, double t0, double period_s,
-                                    int priority, uint32_t kind, int32_t arg)
-{
-    double tick_s = sim_ys_eq_tick_s(eq);
-    int64_t t0_ticks = (int64_t)llround(t0 / tick_s);
-    int64_t pticks = (int64_t)llround(period_s / tick_s);
-    if (pticks > 0 && fabs((double)pticks * tick_s - period_s) <= 1e-14) {
-        sim_ys_eq_push_tick(eq, t0_ticks + pticks, pticks, priority, kind, arg, NULL);
-    } else {
-        sim_ys_eq_push_time(eq, t0 + period_s, priority, kind, arg, NULL);
-    }
 }
 
 static void save_checkpoint(const DspSubsystem *dsp, const SimSolver *solver,
@@ -1611,15 +1754,30 @@ static int run_internal(DspSubsystem *dsp, const DspWarmCheckpoint *ckpt_in,
     }
     if (dsp == NULL || plant == NULL || plant->eval_rhs_jac == NULL ||
         plant->dim == 0 || plant->dim > SIM_MAX_STATES ||
-        plant->num_signals > DSP_MAX_SIGNALS || !isfinite(t_stop)) {
+        plant->num_signals > DSP_MAX_SIGNALS || !isfinite(t_stop) ||
+        plant->num_plant_guards > SIM_MAX_GUARDS ||
+        (plant->num_plant_guards && plant->eval_plant_guards == NULL)) {
         return 0;
     }
 
     double t0 = 0.0;
     const double *x0 = NULL;
     if (ckpt_in != NULL) {
-        if (!ckpt_in->valid || ckpt_in->dim != plant->dim || t_stop < ckpt_in->time_s) {
+        if (!ckpt_in->valid || ckpt_in->dim != plant->dim ||
+            ckpt_in->num_signals != plant->num_signals || !isfinite(ckpt_in->time_s) ||
+            !isfinite(ckpt_in->clk_hz) || ckpt_in->clk_hz <= 0.0 ||
+            !isfinite(ckpt_in->count_s) || ckpt_in->count_s <= 0.0 ||
+            ckpt_in->pending_event_count > SIM_EVENT_QUEUE_CAP || t_stop < ckpt_in->time_s) {
             return 0;
+        }
+        for (size_t i = 0; i < ckpt_in->pending_event_count; ++i) {
+            const SimEvent *ev = &ckpt_in->pending_events[i];
+            if (!isfinite(ev->time_s) || ev->time_s < ckpt_in->time_s ||
+                ev->period_ticks < 0 || ev->tick < -1 ||
+                (ev->tick >= 0 && ev->time_s != (double)ev->tick * (1.0 / (ckpt_in->clk_hz * 1000.0)))) return 0;
+        }
+        for (size_t i = 0; i < DSP_MAX_PENDING_COMMITS; ++i) {
+            if (ckpt_in->commit_pool[i].count > DSP_MAX_ISR_WRITES) return 0;
         }
         t0 = ckpt_in->time_s;
         x0 = ckpt_in->x;
@@ -1710,11 +1868,14 @@ static int run_internal(DspSubsystem *dsp, const DspWarmCheckpoint *ckpt_in,
     if (ckpt_in != NULL) {
         for (size_t i = 0; i < ckpt_in->pending_event_count; ++i) {
             const SimEvent *ev = &ckpt_in->pending_events[i];
-            if (ev->tick >= 0) {
-                sim_ys_eq_push_tick(eq, ev->tick, ev->period_ticks, ev->priority,
-                                    ev->kind, ev->arg, NULL);
-            } else {
-                sim_ys_eq_push_time(eq, ev->time_s, ev->priority, ev->kind, ev->arg, NULL);
+            int queued = ev->tick >= 0
+                ? sim_ys_eq_push_tick(eq, ev->tick, ev->period_ticks, ev->priority, ev->kind, ev->arg, NULL)
+                : sim_ys_eq_push_time(eq, ev->time_s, ev->priority, ev->kind, ev->arg, NULL);
+            if (!queued) {
+                dsp->eq = NULL;
+                sim_ys_eq_destroy(eq);
+                sim_ys_solver_destroy(solver);
+                return 0;
             }
         }
     }
@@ -1726,6 +1887,7 @@ static int run_internal(DspSubsystem *dsp, const DspWarmCheckpoint *ckpt_in,
         return 0;
     }
     if (ckpt_in == NULL) {
+        dsp_begin_fresh_queue(dsp);
         for (uint32_t m = 0; m < DSP_MAX_MODULATORS; ++m) {
             if (dsp->mods[m].configured) {
                 dsp->mods[m].total_counts = (uint64_t)llround(t0 * dsp->clk_hz);
@@ -1734,8 +1896,11 @@ static int run_internal(DspSubsystem *dsp, const DspWarmCheckpoint *ckpt_in,
         }
         for (uint32_t t = 0; t < DSP_MAX_TIMERS; ++t) {
             if (dsp->timers[t].configured) {
-                schedule_periodic_event(eq, t0, dsp->timers[t].period_s, SIM_PRIO_CTRL_ISR,
-                                        encode_kind(EV_CLS_TIMER, t), (int32_t)t);
+                if (!dsp_queue_timer(eq, t0, dsp->timers[t].period_s,
+                                     encode_kind(EV_CLS_TIMER, t), (int32_t)t)) {
+                    dsp->fault_state.isr_schedule_failed = 1;
+                    break;
+                }
             }
         }
     }
@@ -1759,20 +1924,22 @@ static int run_internal(DspSubsystem *dsp, const DspWarmCheckpoint *ckpt_in,
     hooks.on_discrete_event = on_discrete_event;
     hooks.on_state_event = on_state_event;
 
-    int ok = sim_ys_hybrid_run(solver, eq, t_stop, &hooks, &rc) &&
-             !dsp->fault_state.isr_schedule_failed;
+    int ok = !dsp->fault_state.isr_schedule_failed &&
+             sim_ys_hybrid_run(solver, eq, t_stop, &hooks, &rc) &&
+             !rc.sample_failed && !dsp->fault_state.isr_schedule_failed;
     if (ok && log_hooks != NULL && log_hooks->on_sample != NULL) {
         double t_end = sim_ys_solver_time(solver);
         const double *x_end = sim_ys_solver_state(solver);
-        refresh_signals(&rc, t_end, x_end);
-        emit_sample_log(&rc, t_end, x_end);
+        ok = refresh_signals(&rc, t_end, x_end);
+        if (ok) emit_sample_log(&rc, t_end, x_end);
     }
     if (ok && ckpt_out != NULL) {
-        refresh_signals(&rc, sim_ys_solver_time(solver), sim_ys_solver_state(solver));
-        save_checkpoint(dsp, solver, eq, plant->dim, ckpt_out);
+        ok = refresh_signals(&rc, sim_ys_solver_time(solver), sim_ys_solver_state(solver));
+        if (ok) save_checkpoint(dsp, solver, eq, plant->dim, ckpt_out);
     }
 
     dsp->eq = NULL;
+    sim_ys_solver_stats(solver, &dsp->solver_stats);
     sim_ys_eq_destroy(eq);
     sim_ys_solver_destroy(solver);
     return ok;

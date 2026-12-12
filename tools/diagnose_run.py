@@ -18,7 +18,7 @@ import numpy as np
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tools.analyze_wfs import _analyze_gate_pair, _channel_stats, _load_wfs
+from tools.analyze_wfs import _channel_stats, _gate_pair_common_axis, _gate_report, _load_wfs
 from tools.physics_eye import analyze_physics_eye
 from tools.validate_sim_spec import validate_diagnosis_dict, validate_sim_spec_dict, validate_sim_spec_file
 
@@ -70,7 +70,8 @@ def _waveform_metrics(manifest: dict, axes: dict, signals: dict, window: tuple[f
     entries = {entry["id"]: entry for entry in manifest["signals"]}
     metrics, timestamps, health = {}, {}, {}
     for names, aliases in (
-        (("vout_v", "vout"), {"vout_steady_mean": "window_mean", "vout_p2p": "window_p2p", "vout_final": "final"}),
+        (("vout_v", "vout"), {"vout_steady_mean": "window_mean", "vout_p2p": "window_p2p", "vout_final": "final",
+                                 "vout_min": "full_min", "vout_max": "full_max"}),
         (("il_a", "il"), {"il_steady_mean": "window_mean", "il_peak": "full_max"}),
     ):
         name = next((key for key in names if key in signals), None)
@@ -80,12 +81,14 @@ def _waveform_metrics(manifest: dict, axes: dict, signals: dict, window: tuple[f
         t, y = axes[entry["axis"]], signals[name]
         mask = (t >= window[0]) & (t <= window[1])
         if y.size:
-            stats = _channel_stats(t, y, mask if mask.any() else np.ones_like(mask),
-                                   entry.get("kind") == "step" or entry.get("is_step", False))
-            metrics.update({alias: stats[field] for alias, field in aliases.items()
-                            if not field.startswith("window_") or mask.any()})
-            timestamps.update({alias: float(t[np.argmax(y)] if field == "full_max" else t[-1])
-                               for alias, field in aliases.items() if not field.startswith("window_")})
+            stats = _channel_stats(t, y, mask,
+                                   entry.get("kind") == "step" or entry.get("is_step", False), window)
+            if stats is None:
+                continue
+            metrics.update({alias: stats[field] for alias, field in aliases.items()})
+            indices = {"full_max": np.argmax(y), "full_min": np.argmin(y), "final": -1}
+            timestamps.update({alias: float(t[indices[field]]) for alias, field in aliases.items()
+                               if field in indices})
 
     for name, aliases, reduce in (
         ("step_h_min_s", ("diag/step_h_s", "step_h_s"), np.min),
@@ -102,6 +105,7 @@ def _waveform_metrics(manifest: dict, axes: dict, signals: dict, window: tuple[f
         metrics["q1_edges"] = int(np.count_nonzero(gate[1:] != gate[:-1]))
 
     overlap_count = 0
+    unobservable_gate_pair = False
     for high in entries:
         low = high[:-2] + "_l"
         if not high.endswith("_h") or low not in entries:
@@ -109,26 +113,29 @@ def _waveform_metrics(manifest: dict, axes: dict, signals: dict, window: tuple[f
         th, tl = axes[entries[high]["axis"]], axes[entries[low]["axis"]]
         h, l = signals[high], signals[low]
         if not th.size or not tl.size:
+            unobservable_gate_pair = True
             continue
-        if not np.array_equal(th, tl):
-            # Both gate streams are right-continuous. Inspect transitions on either time axis.
-            times = np.union1d(th, tl)
-            times = times[(times >= max(th[0], tl[0])) & (times <= min(th[-1], tl[-1]))]
-            h = h[np.searchsorted(th, times, side="right") - 1]
-            l = l[np.searchsorted(tl, times, side="right") - 1]
-            th = tl = times
-        if not th.size:
+        # Safety faults are relevant anywhere in the captured interval.  The
+        # steady-state analysis window only applies to performance metrics.
+        gate_window = (max(float(th[0]), float(tl[0])), min(float(th[-1]), float(tl[-1])))
+        times, h_common, l_common = _gate_pair_common_axis(th, h, tl, l, *gate_window)
+        if not times.size:
+            unobservable_gate_pair = True
             continue
-        gate_report = _analyze_gate_pair(th, h, tl, l, np.ones(th.shape, dtype=bool), high, low)
+        gate_report = _gate_report(times, h_common, l_common, high, low)
         overlap_count += gate_report["shoot_through_samples"]
         if gate_report["shoot_through_samples"]:
-            first = float(th[np.flatnonzero((h > 0.5) & (l > 0.5))[0]])
+            first = float(times[np.flatnonzero((h_common > 0.5) & (l_common > 0.5))[0]])
             timestamps["shoot_through"] = min(first, timestamps.get("shoot_through", first))
         for name, value in gate_report.items():
             if isinstance(value, (int, float)):
                 metrics.setdefault(name, value)
-    if "shoot_through_samples" in metrics:
+    if overlap_count or ("shoot_through_samples" in metrics and not unobservable_gate_pair):
         metrics.update(shoot_through=overlap_count, shoot_through_samples=overlap_count)
+    elif unobservable_gate_pair:
+        metrics.pop("shoot_through", None)
+        metrics.pop("shoot_through_samples", None)
+        metrics["gate_pair_unobservable"] = True
     return metrics, timestamps, health
 
 
@@ -250,11 +257,19 @@ def _solver_trust(health: dict, overruns: int, overlap: int, notes: list[str],
             outcome = "drift exceeds tolerance" if drift else "within tolerance"
             notes.append(f"Convergence {outcome}: delta_vout_v={abs(delta_v):.6g} (limit {tolerance_v:.6g}), "
                          f"delta_il_a={abs(delta_i):.6g} (limit {CONVERGENCE_IL_A:g}).")
-            if drift and status == "OK":
-                status = "DEGRADED"
+            if drift:
+                status = "UNTRUSTED"
         else:
             status = "UNTRUSTED"
             notes.append("Convergence check lacks comparable measurements.")
+    if _finite(vv.get("delta_vout_p2p_v")):
+        notes.append(f"delta_vout_p2p_v={vv['delta_vout_p2p_v']:.6g}.")
+    if _finite(vv.get("vsw_delta_bound_ns")):
+        notes.append(f"Vsw midpoint crossing delta upper bound (ns)={vv['vsw_delta_bound_ns']:.6g}.")
+    if vv.get("vsw_unmatched"):
+        notes.append("Vsw transitions do not match between runs.")
+        if status == "OK":
+            status = "DEGRADED"
     if reference_untrusted:
         status = "UNTRUSTED"
         notes.append("Tightened replay has untrusted solver diagnostics.")
@@ -372,13 +387,43 @@ def analyze_solver_failure(
         "remediation": " ".join(hints),
     }
 
-def _convergence_deltas(reference_wfs: Path, nominal: dict, window: tuple[float, float]) -> dict:
-    reference, _, health = _waveform_metrics(*_load_wfs(reference_wfs), window)
+def _switch_crossings(wave, window, level=None):
+    manifest, axes, signals = wave
+    entry = next((e for e in manifest["signals"] if e["id"] in ("vsw_v", "vsw")), None)
+    if entry is None:
+        return None
+    t = axes[entry["axis"]]
+    mask = (t >= window[0]) & (t <= window[1])
+    t, v = t[mask], signals[entry["id"]][mask]
+    if len(v) < 2 or not np.all(np.isfinite(v)) or np.ptp(v) == 0:
+        return None
+    if level is None:
+        level = (float(v.min()) + float(v.max())) / 2
+    high = v >= level
+    indices = np.flatnonzero(high[1:] != high[:-1])
+    if not indices.size:
+        return None
+    return level, high[indices], t[indices], t[indices + 1]
+
+
+def _convergence_deltas(reference_wfs: Path, nominal: dict, window: tuple[float, float],
+                        nominal_wave=None) -> dict:
+    wave = _load_wfs(reference_wfs)
+    reference, _, health = _waveform_metrics(*wave, window)
     trust = _solver_trust(health, 0, reference.get("shoot_through", 0), [])
     deltas = {"tolerance_v": CONVERGENCE_VOUT_V, "reference_untrusted": trust["status"] == "UNTRUSTED"}
-    for delta, metric in (("delta_vout_v", "vout_steady_mean"), ("delta_il_a", "il_peak")):
+    for delta, metric in (("delta_vout_v", "vout_steady_mean"), ("delta_il_a", "il_peak"),
+                          ("delta_vout_p2p_v", "vout_p2p")):
         if _finite(nominal.get(metric)) and _finite(reference.get(metric)):
             deltas[delta] = abs(nominal[metric] - reference[metric])
+    if nominal_wave is not None:
+        a = _switch_crossings(nominal_wave, window)
+        b = _switch_crossings(wave, window, a[0]) if a is not None else None
+        if a is not None and b is not None and np.array_equal(a[1], b[1]):
+            # Bracket the possible timing error without inventing sub-sample precision.
+            deltas["vsw_delta_bound_ns"] = float(np.maximum(abs(a[2] - b[3]), abs(a[3] - b[2])).max() * 1e9)
+        elif a is not None or b is not None:
+            deltas["vsw_unmatched"] = True
     return deltas
 
 
@@ -396,7 +441,7 @@ def _saturation(stats: dict) -> dict:
 
 
 def _key_event(event: dict) -> bool:
-    return event["event"].startswith(("pwm_clamp", "adc_clip", "integrator_clamp", "tz_", "comp_trip", "isr_overrun"))
+    return event["event"].startswith(("pwm_clamp", "adc_clip", "adc_trigger_overrun", "adc_schedule_failure", "integrator_clamp", "tz_", "comp_trip", "isr_overrun"))
 
 
 def _timeline(trace: dict, failure_time: float) -> list[dict]:
@@ -542,18 +587,22 @@ def diagnose_run(
     stdout_raw = Path(stdout_text).read_text(encoding="utf-8", errors="replace") if stdout_text else ""
     output = _stdout_metrics(stdout_raw, window) if stdout_raw else {}
     metrics["duration_s"] = output.get("duration_s", stop - start)
-    metrics["mean_vout"] = output.get("mean_vout", output.get("vout_mean", metrics.get("vout_steady_mean")))
-    metrics["vout_mean"] = output.get("vout_mean", metrics.get("vout_steady_mean"))
+    metrics["mean_vout"] = metrics.get("vout_steady_mean", output.get("mean_vout", output.get("vout_mean")))
+    metrics["vout_mean"] = metrics.get("vout_steady_mean", output.get("vout_mean"))
     metrics["q1_edges"] = output.get("q1_edges", metrics.get("q1_edges"))
     for name, key in (("vout_final", "end_vout"), ("il_peak", "ilpeak")):
         if name not in metrics and key in output:
             metrics[name] = output[key]
+    gate_pair_unobservable = metrics.pop("gate_pair_unobservable", False)
     overlap = max(metrics.get("shoot_through", 0), int(output.get("shoot_through", 0)))
-    overruns = max(stats.get("isr_overruns", 0), int(output.get("overruns", 0)))
+    overruns = max(stats.get("isr_overruns", 0),
+                   int(output.get("isr_overruns", 0)), int(output.get("overruns", 0)))
+    adc_missed = max(stats.get("adc_trigger_overruns", 0), int(output.get("adc_trigger_overruns", 0)))
+    adc_failed = stats.get("adc_schedule_failures", 0)
     ost = max(stats.get("ost_trips", 0), int(output.get("ost", 0)))
-    if "shoot_through" in metrics or "shoot_through" in output:
+    if not gate_pair_unobservable and ("shoot_through" in metrics or "shoot_through" in output):
         metrics.update(shoot_through=overlap, shoot_through_samples=overlap)
-    if "isr_overruns" in stats or "overruns" in output:
+    if "isr_overruns" in stats or "isr_overruns" in output or "overruns" in output:
         metrics["isr_overruns"] = overruns
     if "ost_trips" in stats or "ost" in output:
         metrics["ost_trips"] = ost
@@ -563,7 +612,9 @@ def diagnose_run(
     metrics.update(_fra_metrics(Path(fra_csv) if fra_csv else None, Path(fra_json) if fra_json else None))
 
     notes, results, failed_times = [], [], []
-    hard_missing = False
+    hard_missing = gate_pair_unobservable
+    if hard_missing:
+        notes.append("No common observation interval for a complementary gate pair.")
     for assertion in spec["assertions"]:
         scope = assertion.get("scenarios", [])
         if scope and scenario_id not in scope:
@@ -587,9 +638,16 @@ def diagnose_run(
 
     convergence = {**(vv_metrics or {}), **(convergence_check or {})}
     if convergence_wfs is not None:
-        convergence.update(_convergence_deltas(convergence_wfs, metrics, analysis_window))
+        convergence.update(_convergence_deltas(convergence_wfs, metrics, analysis_window, (manifest, axes, signals)))
     trust_notes = []
     trust = _solver_trust(health, overruns, overlap, trust_notes, convergence)
+    reject_keys = ("error_rejects", "newton_rejects", "event_rejects")
+    if all(k in output for k in reject_keys):
+        counts = tuple(int(output[k]) for k in reject_keys)
+        trust_notes.append("Rejects (error/Newton/event): %d/%d/%d." % counts)
+        if "rejected_total" in health and sum(counts) != health["rejected_total"]:
+            trust["status"] = "UNTRUSTED"
+            trust_notes.append("Rejected-step counters disagree with the waveform.")
     notes[:0] = trust_notes
     entries = {entry["id"]: entry for entry in manifest["signals"]}
     solver_explain = None
@@ -608,6 +666,11 @@ def diagnose_run(
     if overruns:
         failed_times.extend(event["t_s"] for event in trace.get("events", [])
                             if event.get("kind") == "isr_overrun" and _finite(event.get("t_s")))
+    if adc_missed or adc_failed:
+        notes.append(f"ADC trigger overruns: {adc_missed}, scheduling failures: {adc_failed}.")
+        failed_times.extend(event["t_s"] for event in trace.get("events", [])
+                            if event.get("kind") in ("adc_trigger_overrun", "adc_schedule_failure")
+                            and _finite(event.get("t_s")))
     if stats.get("dropped_events", 0):
         notes.append(f"Trace dropped {stats['dropped_events']} earlier events.")
     if "integrator_updates" not in stats and trace:
@@ -620,7 +683,7 @@ def diagnose_run(
         verdict = "FAIL_SOLVER"
     elif overlap or unexpected_ost:
         verdict = "FAIL_SAFETY"
-    elif hard_missing or any(not a["passed"] and a["severity"] == "hard" for a in results):
+    elif adc_missed or adc_failed or hard_missing or any(not a["passed"] and a["severity"] == "hard" for a in results):
         verdict = "FAIL_SPEC"
     failure_time = None
     if verdict == "FAIL_SOLVER" and solver_explain and _finite(solver_explain.get("t_focus_s")):

@@ -25,7 +25,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
 
 from tools.diagnose_run import (
-    CONVERGENCE_VOUT_V, _compact_diagnosis, _finite, _saturation, compact_json, diagnose_run,
+    CONVERGENCE_VOUT_V, _compact_diagnosis, _finite, _saturation, _stdout_metrics, compact_json, diagnose_run,
 )
 from tools.validate_sim_spec import (
     _object_with_unique_keys, _override_leaves, _path_parts, _touches_locked,
@@ -38,6 +38,13 @@ CORE_LIBS = ("libsim_ys_core.dylib", "libsim_ys_core.so", "sim_ys_core.lib")
 
 def _run(cmd: list, cwd: Path, env: dict | None = None, timeout: int = 300) -> None:
     subprocess.run(cmd, cwd=cwd, env=env, stdout=sys.stderr, check=True, timeout=timeout)
+
+
+def _check_mna_settings(stdout: Path, simulation: dict) -> None:
+    actual = _stdout_metrics(stdout.read_text(encoding="utf-8", errors="replace"), None)
+    for key in ("rtol", "max_step_s"):
+        if key in simulation and actual.get(key) != simulation[key]:
+            raise ValueError(f"MNA runner did not confirm {key}={simulation[key]}. Rebuild mna_netlist_runner.")
 
 
 def _build_cmake(out_dir: Path, target: str) -> None:
@@ -198,6 +205,8 @@ def _run_scenario(spec: dict, scenario: dict, config: dict, run_id: str, out_dir
                 with stdout_path.open("w", encoding="utf-8") as stream:
                     subprocess.run(cmd, cwd=work, env=env, stdout=stream, stderr=subprocess.STDOUT,
                                    check=True, timeout=300)
+                if spec["runner"]["kind"] == "mna_demo":
+                    _check_mna_settings(stdout_path, config["simulation"])
                 work_wfs.replace(wfs_path)
                 if config.get("fra", {}).get("enabled", False):
                     fra_csv = scenario_dir / "fra.csv"
@@ -205,17 +214,23 @@ def _run_scenario(spec: dict, scenario: dict, config: dict, run_id: str, out_dir
                 convergence_check = None
                 reference_wfs = None
                 if reference_rtol is not None:
-                    if spec["runner"]["kind"] == "mna_demo":
-                        ref_cmd = [*cmd, "--rtol", str(reference_rtol)]
-                    else:
-                        reference = {**config, "simulation": {**config["simulation"], "rtol": reference_rtol}}
-                        config_path.write_text(compact_json(reference), encoding="utf-8")
-                        ref_cmd = cmd
+                    mna = spec["runner"]["kind"] == "mna_demo"
+                    simulation = dict(config["simulation"], rtol=reference_rtol)
+                    step = simulation.get("max_step_s", 5e-6 if mna else None)
+                    if step is not None and not any(
+                        _touches_locked(("simulation", "max_step_s"), _path_parts(key))
+                        for key in spec["locked_hardware"]
+                    ):
+                        simulation["max_step_s"] = step * 0.5
+                    reference = {**config, "simulation": simulation}
+                    config_path.write_text(compact_json(reference), encoding="utf-8")
                     try:
                         # The nominal waveform has already moved out of the runner's work directory.
                         with (work / "convergence_stdout.txt").open("w", encoding="utf-8") as stream:
-                            subprocess.run(ref_cmd, cwd=work, env=env, stdout=stream, stderr=subprocess.STDOUT,
+                            subprocess.run(cmd, cwd=work, env=env, stdout=stream, stderr=subprocess.STDOUT,
                                            check=True, timeout=300)
+                        if mna:
+                            _check_mna_settings(work / "convergence_stdout.txt", simulation)
                         if not work_wfs.is_file():
                             raise FileNotFoundError("Reference solver produced no WFS")
                         reference_wfs = work_wfs

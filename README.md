@@ -2,6 +2,8 @@
 
 **简体中文** | [English](README_EN.md)
 
+> **平台更新（2026-12-12）** 本次更新包含 macOS Apple Silicon 求解库、可执行文件和跨平台源码。Windows x64 随附的 DLL、LIB 和 EXE 仍沿用 `4dccadd` 版本。需要在 Windows 上复现实验时，请使用 [完整旧版](https://github.com/yangshuai2022-star/PWR_SIM_YS/tree/4dccadd)，以保持工具与二进制版本一致。
+
 > **AI-First 开关电源仿真与数字控制闭环验证引擎（AI-First CAE · Release `v0.3.2`）**
 
 不同于为人类鼠标点击设计的传统商业 GUI 仿真器（PLECS / SIMPLIS / LTspice / Simulink），**PWR_SIM_YS** 天生为 **AI Agent 自主闭环研发**而构建：**文本契约驱动 + 纯 C99 毫秒级无头求解 + 因果结构化诊断 JSON + 8 原语本地 MCP 服务 + 硬件高保真 DSP 外设与受限 C2000 SIL 适配器**——工程师定好拓扑、锁定硬件约束与验收红线，即可交由 AI 自主修改控制律、并发跑回归矩阵与 Virtual FRA、依据诊断根因自动迭代并交付波形证据，最终由工程师用统一桌面工作台与示波器（Scope）签核。

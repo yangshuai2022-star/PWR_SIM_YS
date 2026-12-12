@@ -15,6 +15,9 @@ typedef struct {
     double pu;
     double phys;
     uint64_t seq;
+    uint64_t trigger_overruns;
+    uint64_t schedule_failures;
+    int busy;
     int valid;
 } DspAdcSocState;
 

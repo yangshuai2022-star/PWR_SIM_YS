@@ -224,6 +224,11 @@
           "description": "稳态指标统计窗口结束时间 [s]（必须 <= t_stop_s）。",
           "default": 0.008
         },
+        "record_solver_steps": {
+          "type": "boolean",
+          "default": false,
+          "description": "在均匀录波与门极边沿之外，保存每个接受步的状态。"
+        },
         "sample_period_s": {
           "type": "number",
           "exclusiveMinimum": 0,

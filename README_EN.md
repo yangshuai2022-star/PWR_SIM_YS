@@ -2,6 +2,8 @@
 
 [简体中文](README.md) | **English**
 
+> **Platform update (2026-12-12)** This update includes the macOS Apple Silicon solver and executables, along with cross-platform source changes. The bundled Windows x64 DLL, LIB and EXE files remain at `4dccadd`. For reproducible Windows runs, use the [complete earlier snapshot](https://github.com/yangshuai2022-star/PWR_SIM_YS/tree/4dccadd) to keep tools and binaries in sync.
+
 > **AI-First Switching Power Supply & Digital Control Verification Engine (AI-First CAE · Release `v0.3.2`)**
 
 Unlike commercial GUI simulators built for human mouse clicks (PLECS / SIMPLIS / LTspice / Simulink), **PWR_SIM_YS** is engineered from the ground up as an **AI-Agent-native CAE kernel**: **text-contract driven (`sim_spec.v1`) + pure-C99 millisecond headless execution + causal structured `diagnosis.v1` JSON (`< 4 KB`) + 8-tool local `sim-ys-mcp` server + hardware-faithful DSP & bounded C2000 SIL adapters**. Engineers lock the topology, hardware bounds, and acceptance redlines; AI iterates on C99 control laws, runs concurrent scenario matrices and 240-pt Virtual FRA, diagnoses root causes, and delivers signed HTML + `.wfs` evidence for human Workbench/Scope sign-off.

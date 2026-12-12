@@ -145,7 +145,7 @@ def _sub_env(core_lib: Path | None) -> dict[str, str]:
 
 def run_project(project_dir: Path, *, mode: str | None = None, run_fra: bool = False,
                 open_scope: bool = False, force_static: bool = False,
-                validate_only: bool = False) -> dict:
+                validate_only: bool = False, profile=None, window=None) -> dict:
     from tools.validate_user_config import validate_project_config
 
     cfg_path = project_dir / "01_sim_config.json"
@@ -169,15 +169,12 @@ def run_project(project_dir: Path, *, mode: str | None = None, run_fra: bool = F
     env = _sub_env(core_lib)
 
     eff_mode = mode or cfg.get("mode", "closed-loop")
-    wfs_path = out_dir / f"{cfg.get('project_name', 'user_sim')}_{eff_mode}.wfs"
-    subprocess.run(
-        [str(exe), "--config", str(cfg_path), "--mode", eff_mode, "--wfs-out", str(wfs_path)],
-        cwd=REPO_ROOT, env=env, check=True,
-    )
-
-    sim_cfg = cfg.get("simulation", {})
-    t_s0 = float(sim_cfg.get("steady_window_start_s", 0.007))
-    t_s1 = float(sim_cfg.get("steady_window_stop_s", cfg.get("simulation", {}).get("t_stop_s", 0.008)))
+    from tools.waveform_detail import run_capture
+    suffix = "_detail" if window else (f"_{profile}" if profile else "")
+    wfs_path = out_dir / f"{cfg.get('project_name', 'user_sim')}_{eff_mode}{suffix}.wfs"
+    run_capture(exe, cfg, eff_mode, wfs_path, env, profile=profile, window=window)
+    sim_cfg = cfg["simulation"]
+    t_s0, t_s1 = window or (sim_cfg["steady_window_start_s"], sim_cfg["steady_window_stop_s"])
     ana = subprocess.run(
         [
             sys.executable,
@@ -191,11 +188,11 @@ def run_project(project_dir: Path, *, mode: str | None = None, run_fra: bool = F
         cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=True,
     )
     report = json.loads(ana.stdout)
-    (out_dir / "analysis.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    (out_dir / f"analysis{suffix}.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     fra_cfg = cfg.get("fra", {})
     fra_csv = None
-    if run_fra or fra_cfg.get("enabled", False):
+    if not window and (run_fra or fra_cfg.get("enabled", False)):
         fra_csv = out_dir / "fra_sweep.csv"
         fra_cmd = [
             sys.executable,
@@ -216,8 +213,9 @@ def run_project(project_dir: Path, *, mode: str | None = None, run_fra: bool = F
         subprocess.run(fra_cmd, cwd=REPO_ROOT, env=env, check=True)
 
     if open_scope:
-        subprocess.run([sys.executable, str(REPO_ROOT / "tools" / "open_scope.py"), str(wfs_path)],
-                       cwd=REPO_ROOT, env=env, check=True)
+        from tools.waveform_detail import open_project_scope
+        sys.path.insert(0, str(REPO_ROOT / "scope"))
+        open_project_scope(exe, cfg, eff_mode, wfs_path, env)
         if fra_csv is not None and fra_csv.is_file():
             subprocess.run([sys.executable, str(REPO_ROOT / "tools" / "open_scope.py"), str(fra_csv)],
                            cwd=REPO_ROOT, env=env, check=True)
@@ -232,11 +230,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--open-scope", action="store_true", help="Launch Scope GUI on outputs.")
     parser.add_argument("--static-source", action="store_true", help="Link internal core/*.c (private repo only).")
     parser.add_argument("--validate-only", action="store_true", help="Validate 01_sim_config.json & 02_user_controller.h without compiling.")
+    recording = parser.add_mutually_exclusive_group()
+    recording.add_argument("--record", choices=("fast", "standard", "fine"), help="500 ns, 50 ns or 5 ns + solver steps")
+    recording.add_argument("--detail-window", type=float, nargs=2, metavar=("START_S", "STOP_S"),
+                           help="Replay from a warm checkpoint with finer integration and recording")
     args = parser.parse_args(argv)
+    if args.detail_window and args.fra:
+        parser.error("--detail-window is a transient capture and cannot run FRA")
 
     summary = run_project(PROJECT_DIR, mode=args.mode, run_fra=args.fra,
                           open_scope=args.open_scope, force_static=args.static_source,
-                          validate_only=args.validate_only)
+                          validate_only=args.validate_only, profile=args.record, window=args.detail_window)
     if args.validate_only:
         return 0
     vout = summary["analysis"]["channels"]["vout_v"]

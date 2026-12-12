@@ -34,6 +34,8 @@
   "assertions": [
     { "id": "shoot_through", "metric": "shoot_through", "op": "==", "limit": 0, "severity": "hard", "unit": "samples" },
     { "id": "isr_overruns", "metric": "isr_overruns", "op": "==", "limit": 0, "severity": "hard", "unit": "count" },
+    { "id": "vout_min", "metric": "vout_min", "op": ">=", "limit": 0, "severity": "hard", "unit": "V" },
+    { "id": "vout_max", "metric": "vout_max", "op": "<=", "limit": 13.2, "severity": "hard", "unit": "V" },
     { "id": "vout_steady_mean", "metric": "vout_steady_mean", "op": "between", "min": 11.7, "max": 12.3, "severity": "hard", "unit": "V" },
     { "id": "vout_p2p", "metric": "vout_p2p", "op": "<=", "limit": 0.3, "severity": "hard", "unit": "V" }
   ],

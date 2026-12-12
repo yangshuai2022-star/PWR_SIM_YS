@@ -57,7 +57,9 @@ typedef struct {
 
     double t_stop_s;
     double steady_start_s;
+    double steady_stop_s;
     double sample_period_s;
+    int record_solver_steps;
     double rtol;
     double max_step_s;
     UserRunMode mode;
@@ -96,7 +98,7 @@ typedef struct {
 } UserCkptFile;
 
 #define USER_CKPT_MAGIC 0x55534552u
-#define USER_CKPT_VER   1u
+#define USER_CKPT_VER   2u
 
 typedef struct {
     WfsWriter *wfs;
@@ -107,9 +109,13 @@ typedef struct {
 
     const UserCtrl *ctrl;
     double steady_start_s;
+    double steady_stop_s;
     uint64_t shoot_through;
-    double vout_sum;
-    uint64_t vout_cnt;
+    double vout_area;
+    double duration;
+    double previous_t;
+    double previous_vout;
+    int has_previous;
     double vout_min;
     double vout_max;
     double il_peak;
@@ -144,6 +150,7 @@ static UserSimCfg default_user_cfg(void)
     c.open_loop_duty = 0.258;
     c.t_stop_s = 0.008;
     c.steady_start_s = 0.007;
+    c.steady_stop_s = 0.008;
     c.sample_period_s = 500e-9;
     c.rtol = 1e-5;
     c.max_step_s = 2e-6;
@@ -197,7 +204,12 @@ static int load_user_cfg(const char *path, UserSimCfg *cfg)
     if (sim != NULL && sim->type == SIM_JSON_OBJECT) {
         sim_json_get_double(sim, "t_stop_s", &cfg->t_stop_s);
         sim_json_get_double(sim, "steady_window_start_s", &cfg->steady_start_s);
+        sim_json_get_double(sim, "steady_window_stop_s", &cfg->steady_stop_s);
         sim_json_get_double(sim, "sample_period_s", &cfg->sample_period_s);
+        if (sim_json_get_bool(sim, "record_solver_steps", &cfg->record_solver_steps) < 0) {
+            sim_json_free(root);
+            return 0;
+        }
         sim_json_get_double(sim, "rtol", &cfg->rtol);
         sim_json_get_double(sim, "max_step_s", &cfg->max_step_s);
     }
@@ -433,12 +445,26 @@ static void on_sample(const DspSubsystem *dsp, double t, const double *x,
     if (h && l) log->shoot_through++;
     if (fabs(x[1]) > log->il_peak) log->il_peak = fabs(x[1]);
     double vout = sig_bus[SIG_VOUT];
-    if (t >= log->steady_start_s) {
-        log->vout_sum += vout;
-        log->vout_cnt++;
-        if (vout < log->vout_min) log->vout_min = vout;
-        if (vout > log->vout_max) log->vout_max = vout;
+    if (log->has_previous && t > log->previous_t) {
+        double start = fmax(log->previous_t, log->steady_start_s);
+        double stop = fmin(t, log->steady_stop_s);
+        if (stop > start) {
+            double span = t - log->previous_t;
+            double v_start = log->previous_vout + (vout - log->previous_vout) *
+                             ((start - log->previous_t) / span);
+            double v_stop = log->previous_vout + (vout - log->previous_vout) *
+                            ((stop - log->previous_t) / span);
+            log->vout_area += (stop - start) * 0.5 * (v_start + v_stop);
+            log->duration += stop - start;
+            if (v_start < log->vout_min) log->vout_min = v_start;
+            if (v_stop < log->vout_min) log->vout_min = v_stop;
+            if (v_start > log->vout_max) log->vout_max = v_start;
+            if (v_stop > log->vout_max) log->vout_max = v_stop;
+        }
     }
+    log->previous_t = t;
+    log->previous_vout = vout;
+    log->has_previous = 1;
     if (log->wfs != NULL) {
         wfs_writer_append_time(log->wfs, log->ax_wave, t);
         wfs_writer_append_f64(log->wfs, log->ch_vout, vout);
@@ -464,7 +490,7 @@ static void on_diag(void *ctx, const SimStepDiag *d)
     }
 }
 
-static int init_wfs(UserLog *log, const char *label, double t_stop)
+static int init_wfs(UserLog *log, const char *label, double t_start, double t_stop)
 {
     log->wfs = wfs_writer_create(label, 1);
     if (log->wfs == NULL) return 0;
@@ -487,13 +513,13 @@ static int init_wfs(UserLog *log, const char *label, double t_stop)
     static const char *const p1_0[] = {"vout_v", "vref_v"};
     static const char *const p1_1[] = {"il_a"};
     static const char *const p1_2[] = {"duty_cmd"};
-    WfsPageDesc pg1 = {.title = "1. Overview", .columns = 1, .has_bounds = 1, .start_s = 0.0, .stop_s = t_stop,
+    WfsPageDesc pg1 = {.title = "1. Overview", .columns = 1, .has_bounds = 1, .start_s = t_start, .stop_s = t_stop,
                        .pane_count = 3, .pane_signals = {p1_0, p1_1, p1_2}, .pane_signal_counts = {2, 1, 1}};
     static const char *const p2_0[] = {"vout_v", "adc_vout_v"};
     static const char *const p2_1[] = {"il_a"};
     static const char *const p2_2[] = {"vsw_v"};
     static const char *const p2_3[] = {"pwm_h", "pwm_l"};
-    double z0 = (t_stop > 5e-5) ? (t_stop - 5e-5) : 0.0;
+    double z0 = fmax(t_start, t_stop - 5e-5);
     WfsPageDesc pg2 = {.title = "2. Switching Zoom", .columns = 1, .has_bounds = 1, .start_s = z0, .stop_s = t_stop,
                        .pane_count = 4, .pane_signals = {p2_0, p2_1, p2_2, p2_3}, .pane_signal_counts = {2, 1, 1, 2}};
     wfs_writer_add_page(log->wfs, &pg1);
@@ -647,13 +673,16 @@ int main(int argc, char **argv)
     memset(&log, 0, sizeof(log));
     log.ctrl = &ctrl;
     log.steady_start_s = cfg.steady_start_s;
+    log.steady_stop_s = cfg.steady_stop_s;
     log.vout_min = 1e9;
     log.vout_max = -1e9;
-    if (wfs_out != NULL && !init_wfs(&log, "User Config Buck Simulation", cfg.t_stop_s)) return 1;
+    if (wfs_out != NULL && load_ckpt == NULL &&
+        !init_wfs(&log, "User Config Buck Simulation", 0.0, cfg.t_stop_s)) return 1;
 
     DspSimLogHooks hooks = {
-        .sample_period_s = (wfs_out != NULL) ? cfg.sample_period_s : 0.0,
-        .log_on_edges = 1, .ctx = &log,
+        .sample_period_s = cfg.sample_period_s,
+        .log_on_edges = cfg.record_solver_steps ? DSP_LOG_EDGES_AND_STEPS : DSP_LOG_EDGES,
+        .ctx = &log,
         .on_sample = on_sample, .on_diag = (wfs_out != NULL) ? on_diag : NULL
     };
 
@@ -667,6 +696,9 @@ int main(int argc, char **argv)
         if (nr != 1u || ck.magic != USER_CKPT_MAGIC || ck.version != USER_CKPT_VER || !ck.dsp_ckpt.valid) {
             return 1;
         }
+        if (wfs_out != NULL && !init_wfs(&log, "Buck checkpoint replay", ck.dsp_ckpt.time_s,
+                                         ck.dsp_ckpt.time_s + cfg.t_stop_s)) return 1;
+        log.previous_t = ck.dsp_ckpt.time_s;
         SimDiscreteTf dtf_ovr = ctrl.dtf;
         int want_dtf = ctrl.use_dtf;
         double saved_duty = ck.ctrl.last_duty;
@@ -741,14 +773,22 @@ int main(int argc, char **argv)
                (unsigned long long)dsp_adc_get_int_overruns(&dsp, 0u),
                (unsigned long long)log.shoot_through);
     } else if (save_ckpt == NULL) {
-        double v_mean = log.vout_cnt > 0 ? (log.vout_sum / (double)log.vout_cnt) : 0.0;
-        double v_pp = log.vout_cnt > 0 ? (log.vout_max - log.vout_min) : 0.0;
+        const SimStats *stats = &dsp.solver_stats;
+        printf("accepted=%llu error_rejects=%llu newton_rejects=%llu event_rejects=%llu "
+               "newton_iters=%llu lu_factors=%llu min_step_s=%.17g\n",
+               (unsigned long long)stats->accepted_steps, (unsigned long long)stats->rejected_error,
+               (unsigned long long)stats->rejected_newton, (unsigned long long)stats->rejected_event,
+               (unsigned long long)stats->newton_iters, (unsigned long long)stats->lu_factors,
+               stats->min_step_used);
+        double v_mean = log.duration > 0.0 ? log.vout_area / log.duration : NAN;
+        double v_pp = log.duration > 0.0 ? (log.vout_max - log.vout_min) : NAN;
         printf("USER_SIM (%s) PASS: vout_steady=%.3f V (pp=%.3f V), il_peak=%.3f A, "
-               "shoot_through=%llu, overruns=%llu, ost=%u\n",
+               "shoot_through=%llu, overruns=%llu, adc_trigger_overruns=%llu, ost=%u\n",
                cfg.mode == USER_RUN_OPEN_LOOP ? "open-loop" : "closed-loop",
                v_mean, v_pp, log.il_peak,
                (unsigned long long)log.shoot_through,
                (unsigned long long)dsp_adc_get_int_overruns(&dsp, 0u),
+               (unsigned long long)dsp.event_trace.stats.adc_trigger_overruns,
                (dsp_tz_get_flags(&dsp, 0u) & DSP_TZ_OST) ? 1u : 0u);
     }
     return 0;

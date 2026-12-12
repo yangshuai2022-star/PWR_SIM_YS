@@ -122,6 +122,10 @@ python3 user_config/projects/<工程名>/04_run_sim.py --validate-only --fra
 | `duty_max` | 占空比上限 `[pu]` | `(duty_min, 1.0]` | 常用 `0.90` |
 | `open_loop_duty` | `open-loop` 模式固定占空比 `[pu]` | `[duty_min, duty_max]` | 同步 Buck 约略等于 `vref_target_v / vin_v` 加导通压降微调 |
 
+同一 SOC 从触发到 EOC 期间保持忙状态。模型保留已接受的采样，忽略这段时间内的重复触发，并在 `adc_trigger_overruns` 中累计次数。该计数与 ISR 超时分开统计。出现漏采时诊断判为 `FAIL_SPEC`。此规则按 SOC 独立处理，未模拟特定芯片多个 SOC 对同一 ADC 模块的仲裁。
+
+Buck 检查点 v2 保存正在转换的 SOC 状态。升级后请从原工程重新生成 v1 检查点对应的工况。
+
 ### 2.3 `simulation` 求解与录波分析窗口
 
 | 字段名 | 物理含义与单位 | 允许范围 / 耦合约束 | 推荐初值 |
@@ -130,8 +134,30 @@ python3 user_config/projects/<工程名>/04_run_sim.py --validate-only --fra
 | `steady_window_start_s` | 稳态统计起始时间 `[s]` | `[0, steady_window_stop_s)` | 应避开 `softstart_time_s` 与 `load_step_t_s` |
 | `steady_window_stop_s` | 稳态统计结束时间 `[s]` | `(steady_window_start_s, t_stop_s]` | 常用 `t_stop_s` |
 | `sample_period_s` | 均匀录波间隔 `[s]` | `> 0`（推荐 `<= 0.25 / f_sw_hz`） | 默认 `500e-9`（且事件边沿也会自动记录） |
+| `record_solver_steps` | 额外保留求解器接受步及事件后的状态 | 布尔值，适用于分步 Buck 和 MNA runner | 默认 `false` |
 | `rtol` | 求解器相对容差 | `[1e-9, 1e-2]` | 推荐 `1e-5 ~ 1e-6` |
 | `max_step_s` | 最大连续时间步长 `[s]` | `> 0`（推荐 `<= 0.5 / f_sw_hz`） | 默认 `2e-6` |
+
+输出电压均值和纹波只统计指定窗口内的波形。模拟量在窗口边界按相邻记录点线性插值，均值按时间加权。
+
+MNA 网表的 `simulation.rtol` 和 `simulation.max_step_s` 缺省值分别为 `1e-5` 和 `5e-6` 秒。直接运行 `mna_netlist_runner` 时，命令行 `--rtol`、`--max-step` 优先于网表。运行摘要会列出两个生效值。矩阵运行会核对显式配置和重算参数，旧版程序无法回显参数时需重新构建。
+
+#### 放大开关波形与区间重算
+
+从仓库根目录运行 48 V → 12 V Buck 示例，分步模板也支持相同参数。
+
+```sh
+python3 user_config/projects/demo_buck_48v12v/04_run_sim.py --record standard --open-scope
+python3 user_config/projects/demo_buck_48v12v/04_run_sim.py --detail-window 0.0075 0.00751
+```
+
+未指定录波档位时沿用工程配置。`fast`、`standard`、`fine` 分别使用 500 ns、50 ns、5 ns 记录间隔，均保留门极边沿。`fine` 还保存接受步。三个档位都不改变求解容差。均匀点可由求解器在已接受步内插值产生，不能用点间距推断积分精度。长时间运行建议先用普通录波定位感兴趣的区间。
+
+用上述工程入口打开 Scope，放大波形后点“区间重算”，或勾选“自动细化”。自动模式在缩放停止 0.5 秒且模拟采样稀疏时触发。新波形单独打开，原波形可在文件列表中切回。普通 WFS 独立打开时只显示已有数据，不执行工程代码。点标记和间隔提示表示采样稀疏，较大的空白区间保持断线。
+
+区间参数为绝对秒数。每次从原工程初值运行到选区起点，在临时目录保存状态，再用同一控制器恢复。选区内将相对容差收紧至不高于 1e-6，限制最大步长为 10 ns 或更小，并保存接受步、门极边沿和最多间隔 5 ns 的均匀点。起点为零时可直接运行。细化会改变积分轨迹，控制器也会重新采样计算。重算结果用于独立复核，不能拼回原记录作为同一次仿真。当前检查点重算支持本节 Buck 工程和分步模板。MNA 可在网表 `simulation` 中设置 `record_solver_steps` 进行整段录波。
+
+`sim-ys run <sim_spec.json> --verify-convergence` 对选中的标称瞬态把相对容差缩至原来的 1/10，若最大步长未锁定则减半。两次仿真的输出电压均值相差超过 50 mV 或电感峰值电流相差超过 0.1 A 时，判为 `FAIL_SOLVER`，命令返回非零。恰好等于限值时该项通过。诊断报告还会给出可测的输出纹波差异。对于有 Vsw 的波形，按同一电压中点匹配稳态窗口内同方向的跃迁，用跨越该阈值的采样区间估计时差上界。上界包含记录间隔造成的不确定度。纹波差和时差供复核，未额外引入通用合格阈值。
 
 ### 2.4 `fra` 虚拟扫频与自动整定参数
 

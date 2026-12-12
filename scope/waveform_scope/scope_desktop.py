@@ -295,6 +295,10 @@ class Scope(Qt.QMainWindow):
         self.detail_supported = detail_supported
         self.detail_running = False
         self.detail_button = None
+        self.detail_page = None
+        self.auto_detail = None
+        self.refine_timer = QtCore.QTimer(self, interval=500, singleShot=True)
+        self.refine_timer.timeout.connect(self.refine_view)
         self.capture = None
         self.magnetic_dock = None
         self.active_bode_path = None
@@ -728,9 +732,14 @@ class Scope(Qt.QMainWindow):
         row.addWidget(self.rect)
         if self.detail_builder:
             self.detail_button = self.button("区间重算", self.refine_view)
-            self.detail_button.setToolTip("以已记录的状态和门极事件，重新推进当前时间区间的功率级")
+            self.detail_button.setToolTip("从工程初始条件推进到窗口起点，保存检查点，再细化步长重算并打开独立波形")
             self.detail_button.hide()
             row.addWidget(self.detail_button)
+            self.auto_detail = Qt.QCheckBox("自动细化")
+            self.auto_detail.setToolTip("停止缩放 0.5 秒后重算采样稀疏的区间，保留原波形")
+            self.auto_detail.hide()
+            self.auto_detail.toggled.connect(self.refresh_zoom)
+            row.addWidget(self.auto_detail)
         self.auto_y = Qt.QCheckBox("Y 自适应", checked=True)
         self.auto_y.toggled.connect(self.y_mode)
         row.addWidget(self.auto_y)
@@ -1031,12 +1040,16 @@ class Scope(Qt.QMainWindow):
         return True
 
     def refine_view(self):
-        if self.capture is None or self.detail_running or not self.panes:
+        self.refine_timer.stop()
+        if (self.capture is None or self.detail_running or not self.panes or self.busy
+                or self.active_bode_path is not None or self.detail_builder is None
+                or (self.detail_supported and not self.detail_supported(self.capture))):
             return
         start, stop = self.time_range()
+        self.detail_request = (self.capture, self.page, start, stop)
         self.detail_running = True
         self.detail_button.setEnabled(False)
-        self.statusBar().showMessage("按原门极事件重算所选区间…")
+        self.statusBar().showMessage("正在从工程检查点重算所选区间…")
         self.workers.start(Job(partial(self.detail_builder, self.capture, start / 1000, stop / 1000),
                                self.refined))
 
@@ -1044,10 +1057,15 @@ class Scope(Qt.QMainWindow):
     def refined(self, result, error):
         self.detail_running = False
         self.detail_button.setEnabled(True)
+        source, page, start, stop = self.detail_request
+        self.detail_request = None
+        if (source is not self.capture or page is not self.page or tuple(self.time_range()) != (start, stop)
+                or self.active_bode_path is not None):
+            return
         if error:
             self.statusBar().showMessage(error)
-        else:
-            self.add_file(result)
+        elif self.add_file(result):
+            self.detail_page = (str(Path(result).resolve()), [list(p.keys) for p in page.panes], page.columns)
 
     def _remember_opened_path(self, path: Path):
         if path.is_absolute() and path.is_file():
@@ -1131,11 +1149,22 @@ class Scope(Qt.QMainWindow):
         path = Path(capture.case.id)
         self._remember_opened_path(path)
         if self.detail_button:
-            self.detail_button.setVisible(self.detail_supported is None or self.detail_supported(capture))
+            supported = self.detail_supported is None or self.detail_supported(capture)
+            self.detail_button.setVisible(supported)
+            self.auto_detail.setVisible(supported)
+            self.refine_timer.stop()
         if capture.case.id not in self.workspaces or self.force_fit_next:
             self.workspaces[capture.case.id] = self.default_workspace()
         self.force_fit_next = False
         self.workspace = self.workspaces[capture.case.id]
+        if self.detail_page and self.detail_page[0] == capture.case.id:
+            _, groups, columns = self.detail_page
+            self.detail_page = None
+            panes = [PaneSetup([k for k in group if k in capture.signals]) for group in groups]
+            panes = [pane for pane in panes if pane.keys]
+            if panes:
+                self.workspace.pages.insert(0, Page("区间重算", panes, self.full_range(), columns))
+                self.workspace.active = 0
         self._watch_file(path if path.is_file() else None)
         self.reload_button.setEnabled(self.capture is not None)
         self.refresh_tabs()
@@ -1511,6 +1540,7 @@ class Scope(Qt.QMainWindow):
         return super().eventFilter(watched, event)
 
     def schedule_view(self):
+        self.refine_timer.stop()
         self.zoom.start()
 
     def refresh_zoom(self):
@@ -1556,7 +1586,8 @@ class Scope(Qt.QMainWindow):
                     if sparse:
                         notes[key] = (f" · {samples} 点"
                                       + (f"，间隔至 {duration_label(largest)}" if largest else ""))
-                        connect = np.r_[(gaps <= limit) & np.isfinite(y[:-1]) & np.isfinite(y[1:]), False]
+                        # Keep measured vertices visible while breaking genuinely sparse stretches.
+                        connect = np.r_[(gaps <= (upper - lower) / 8) & np.isfinite(y[:-1]) & np.isfinite(y[1:]), False]
                 curve.setData(x=x, y=y, connect=connect)
                 dots = pane.points.get(key)
                 if sparse and dots is None:
@@ -1591,6 +1622,12 @@ class Scope(Qt.QMainWindow):
                 y0, y1 = min(extrema), max(extrema)
                 pad = 0.08 * (y1 - y0) if y0 != y1 else 0.04 * max(1, abs(y0))
                 pane.plot.setYRange(y0 - pad, y1 + pad, padding=0)
+        self.refine_timer.stop()
+        if (notes and self.auto_detail is not None and self.auto_detail.isChecked()
+                and self.auto_detail.isVisible() and not self.detail_running
+                and upper - lower >= 1e-8 and lower < self.capture.upper * 1000
+                and upper > self.capture.lower * 1000):
+            self.refine_timer.start()
         if notes != self.sampling_notes:
             self.sampling_notes = notes
             self.refresh_headers()
@@ -1704,6 +1741,7 @@ class Scope(Qt.QMainWindow):
         self.statusBar().showMessage(error if error else f"已保存 {filename}")
 
     def closeEvent(self, event):
+        self.refine_timer.stop()
         self.close_magnetic_view()
         self.workers.waitForDone()
         self.zoom.stop()

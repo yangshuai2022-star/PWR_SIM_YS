@@ -94,6 +94,14 @@ void dsp_mod_begin_cycle(DspModulator *m, double t_now, double clk_hz,
 /* Commit shadow values at PRD or IMMEDIATE without restarting the cycle. */
 void dsp_mod_commit_shadow(DspModulator *m, double clk_hz);
 
+/* Recompute the remaining UP_DOWN compare edges after a PRD shadow load. */
+int dsp_mod_plan_post_prd(const DspModulator *m, double clk_hz,
+                          DspCyclePlan *plan_out);
+
+/* Recompute events that have not yet occurred after an IMMEDIATE register load. */
+int dsp_mod_plan_remaining(const DspModulator *m, double clk_hz, double t_now,
+                           DspCyclePlan *plan_out);
+
 #ifdef __cplusplus
 }
 #endif

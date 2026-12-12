@@ -242,6 +242,11 @@ typedef struct DspSubsystem DspSubsystem;
 typedef void (*DspIsrCallback)(DspSubsystem *dsp, uint32_t int_id,
                                double time_s, void *ctx);
 
+enum {
+    DSP_LOG_EDGES = 1,
+    DSP_LOG_EDGES_AND_STEPS = 2
+};
+
 typedef struct {
     double sample_period_s;
     int log_on_edges;

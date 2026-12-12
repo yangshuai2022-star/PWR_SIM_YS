@@ -102,6 +102,7 @@ struct DspSubsystem {
     uint8_t trace_adc_clip[DSP_MAX_ADC_SOC];
     DspFaultConfig fault_config;
     DspFaultState fault_state;
+    SimStats solver_stats;
 };
 
 /* Pure-value steady-state snapshot (no pointers) for multi-frequency FRA warm-start. */
@@ -146,6 +147,8 @@ double dsp_adc_read_pu(const DspSubsystem *dsp, uint32_t soc_id);
 double dsp_adc_read_phys(const DspSubsystem *dsp, uint32_t soc_id);
 int dsp_adc_is_valid(const DspSubsystem *dsp, uint32_t soc_id);
 uint64_t dsp_adc_get_int_overruns(const DspSubsystem *dsp, uint32_t int_id);
+uint64_t dsp_adc_get_trigger_overruns(const DspSubsystem *dsp, uint32_t soc_id);
+uint64_t dsp_adc_get_schedule_failures(const DspSubsystem *dsp, uint32_t soc_id);
 
 /* Modulator & DAC & TZ writes (staged by ISR exec_delay_s when inside ISR) */
 void dsp_pwm_set_pcmd(DspSubsystem *dsp, uint32_t ch, double pcmd);

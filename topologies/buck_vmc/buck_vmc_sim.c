@@ -75,7 +75,7 @@ typedef struct {
 } BuckVmcCkptFile;
 
 #define BUCK_VMC_CKPT_MAGIC 0x42564D43u
-#define BUCK_VMC_CKPT_VER   1u
+#define BUCK_VMC_CKPT_VER   2u
 
 typedef struct {
     WfsWriter *wfs;

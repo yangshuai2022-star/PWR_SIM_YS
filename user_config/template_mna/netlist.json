@@ -18,7 +18,7 @@
         "fed_counts": 10,
         "min_duty": 0.02,
         "max_duty": 0.90,
-        "init_pcmd": 0.25,
+        "init_pcmd": 0.03,
         "soca": { "src": "zero", "prescale": 1 }
       }
     ],

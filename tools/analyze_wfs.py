@@ -12,21 +12,52 @@ from zipfile import ZipFile
 import numpy as np
 
 
+def _validated_axis(name: str, values: np.ndarray) -> np.ndarray:
+    """Return a usable time axis or reject an archive that cannot be timed."""
+    if values.ndim != 1 or len(values) == 0:
+        raise ValueError(f"{name}: time axis is empty or not one-dimensional")
+    if values.dtype.kind not in "fiu":
+        raise ValueError(f"{name}: time axis must contain real numbers")
+    time = values.astype(np.float64, copy=False)
+    if not np.all(np.isfinite(time)) or (len(time) > 1 and not np.all(time[1:] > time[:-1])):
+        raise ValueError(f"{name}: time axis must be finite and strictly increasing")
+    return time
+
+
 def _load_wfs(path: Path) -> tuple[dict, dict[str, np.ndarray], dict[str, np.ndarray]]:
     with ZipFile(path, "r") as zf:
         manifest = json.loads(zf.read("manifest.json"))
         axes: dict[str, np.ndarray] = {}
         for ax_name in manifest["time_axes"]:
             with zf.open(ax_name) as member:
-                axes[ax_name] = np.load(member, allow_pickle=False)
+                axes[ax_name] = _validated_axis(ax_name, np.load(member, allow_pickle=False))
         signals: dict[str, np.ndarray] = {}
         for entry in manifest["signals"]:
-            with zf.open(entry["array"]) as member:
-                signals[entry["id"]] = np.load(member, allow_pickle=False)
+            signal_id = entry.get("id")
+            if not isinstance(signal_id, str) or not signal_id:
+                raise ValueError("signal is missing an ID")
+            if signal_id in signals:
+                raise ValueError(f"duplicate signal ID: {signal_id}")
+            axis = entry.get("axis")
+            if not isinstance(axis, str) or axis not in axes:
+                raise ValueError(f"{entry.get('id', '<unnamed>')}: unknown time axis")
+            member_name = entry.get("array")
+            if not isinstance(member_name, str) or not member_name:
+                raise ValueError(f"{signal_id}: missing signal array")
+            with zf.open(member_name) as member:
+                signal = np.load(member, allow_pickle=False)
+            if signal.ndim != 1 or len(signal) != len(axes[axis]):
+                raise ValueError(f"{entry['id']}: signal length does not match its time axis")
+            if signal.dtype.kind not in "fiub":
+                raise ValueError(f"{signal_id}: signal is not numeric or real-valued")
+            if not np.all(np.isfinite(signal)):
+                raise ValueError(f"{entry['id']}: signal contains a non-finite sample")
+            signals[signal_id] = signal
     return manifest, axes, signals
 
 
-def _window_mask(t: np.ndarray, t_start: float | None, t_stop: float | None, steady_pct: float) -> np.ndarray:
+def _requested_window_bounds(t: np.ndarray, t_start: float | None, t_stop: float | None,
+                             steady_pct: float) -> tuple[float, float]:
     t0 = float(t[0])
     t1 = float(t[-1])
     if t_start is None and t_stop is None:
@@ -36,9 +67,22 @@ def _window_mask(t: np.ndarray, t_start: float | None, t_stop: float | None, ste
     else:
         lo = t0 if t_start is None else t_start
         hi = t1 if t_stop is None else t_stop
+    if not np.isfinite(lo) or not np.isfinite(hi) or hi < lo:
+        raise ValueError("analysis window must be finite and ordered")
+    return lo, hi
+
+
+def _window_bounds(t: np.ndarray, t_start: float | None, t_stop: float | None,
+                   steady_pct: float) -> tuple[float, float]:
+    lo, hi = _requested_window_bounds(t, t_start, t_stop, steady_pct)
+    if not np.any((t >= lo) & (t <= hi)):
+        return float(t[0]), float(t[-1])
+    return lo, hi
+
+
+def _window_mask(t: np.ndarray, t_start: float | None, t_stop: float | None, steady_pct: float) -> np.ndarray:
+    lo, hi = _window_bounds(t, t_start, t_stop, steady_pct)
     mask = (t >= lo) & (t <= hi)
-    if not np.any(mask):
-        mask = np.ones_like(t, dtype=bool)
     return mask
 
 
@@ -54,10 +98,36 @@ def _time_weighted_mean(t: np.ndarray, y: np.ndarray, is_step: bool) -> float:
     return area / total_t
 
 
-def _channel_stats(t: np.ndarray, y: np.ndarray, mask: np.ndarray, is_step: bool) -> dict:
+def _window_samples(t: np.ndarray, y: np.ndarray, lo: float, hi: float,
+                    is_step: bool) -> tuple[np.ndarray, np.ndarray] | None:
+    """Clip a sampled waveform to a requested interval with physical endpoints."""
+    lo = max(lo, float(t[0]))
+    hi = min(hi, float(t[-1]))
+    if hi < lo:
+        return None
+    inside = (t > lo) & (t < hi)
+    if is_step:
+        index = np.searchsorted(t, (lo, hi), side="right") - 1
+        index = np.clip(index, 0, len(t) - 1)
+        endpoints = y[index]
+    else:
+        endpoints = np.interp((lo, hi), t, y)
+    if hi == lo:
+        return np.array([lo]), np.array([endpoints[0]])
+    return np.concatenate(([lo], t[inside], [hi])), np.concatenate(([endpoints[0]], y[inside], [endpoints[1]]))
+
+
+def _channel_stats(t: np.ndarray, y: np.ndarray, mask: np.ndarray, is_step: bool,
+                   window: tuple[float, float] | None = None) -> dict | None:
     yf = y.astype(np.float64, copy=False)
-    tw = t[mask]
-    yw = yf[mask]
+    if window is None:
+        tw = t[mask]
+        yw = yf[mask]
+    else:
+        clipped = _window_samples(t, yf, *window, is_step)
+        if clipped is None:
+            return None
+        tw, yw = clipped
     w_mean = _time_weighted_mean(tw, yw, is_step)
     w_rms = float(np.sqrt(_time_weighted_mean(tw, yw * yw, is_step)))
     return {
@@ -94,6 +164,34 @@ def _min_deadtime_ns(off_edges: np.ndarray, on_edges: np.ndarray) -> float | Non
     return float(np.min(dts) * 1e9)
 
 
+def _gate_pair_common_axis(
+    t_h: np.ndarray,
+    h_arr: np.ndarray,
+    t_l: np.ndarray,
+    l_arr: np.ndarray,
+    t_start: float,
+    t_stop: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return right-continuous gate states at every transition in a time window."""
+    if (not t_h.size or not t_l.size or len(t_h) != len(h_arr) or len(t_l) != len(l_arr)
+            or not np.all(np.isfinite(h_arr)) or not np.all(np.isfinite(l_arr))):
+        return np.empty(0), np.empty(0, dtype=np.uint8), np.empty(0, dtype=np.uint8)
+    lo = max(t_start, float(t_h[0]), float(t_l[0]))
+    hi = min(t_stop, float(t_h[-1]), float(t_l[-1]))
+    if lo >= hi:
+        return np.empty(0), np.empty(0, dtype=np.uint8), np.empty(0, dtype=np.uint8)
+    if (lo == t_h[0] and hi == t_h[-1] and np.array_equal(t_h, t_l)
+            and np.all(t_h[1:] > t_h[:-1])):
+        return t_h, h_arr > 0.5, l_arr > 0.5
+    times = np.union1d(
+        np.union1d(t_h[(t_h >= lo) & (t_h <= hi)], t_l[(t_l >= lo) & (t_l <= hi)]),
+        np.array([lo, hi]),
+    )
+    h_idx = np.searchsorted(t_h, times, side="right") - 1
+    l_idx = np.searchsorted(t_l, times, side="right") - 1
+    return times, (h_arr[h_idx] > 0.5).astype(np.uint8), (l_arr[l_idx] > 0.5).astype(np.uint8)
+
+
 def _analyze_gate_pair(
     t_h: np.ndarray,
     h_arr: np.ndarray,
@@ -102,18 +200,26 @@ def _analyze_gate_pair(
     mask_h: np.ndarray,
     h_id: str,
     l_id: str,
+    window: tuple[float, float] | None = None,
 ) -> dict:
-    if len(t_h) == len(t_l) and np.array_equal(t_h, t_l):
-        hb = (h_arr[mask_h] > 0.5).astype(np.uint8)
-        lb = (l_arr[mask_h] > 0.5).astype(np.uint8)
-        tw = t_h[mask_h]
-    else:
-        tw = t_h[mask_h]
-        hb = (h_arr[mask_h] > 0.5).astype(np.uint8)
-        idx = np.clip(np.searchsorted(t_l, tw, side="right") - 1, 0, len(t_l) - 1)
-        lb = (l_arr[idx] > 0.5).astype(np.uint8)
+    if window is None:
+        selected = t_h[mask_h]
+        if not selected.size:
+            raise ValueError("No high-side gate samples in the selected window")
+        window = (float(selected[0]), float(selected[-1]))
+    tw, hb, lb = _gate_pair_common_axis(t_h, h_arr, t_l, l_arr, *window)
+    return _gate_report(tw, hb, lb, h_id, l_id)
 
-    shoot_through = int(np.sum((hb != 0) & (lb != 0)))
+
+def _gate_report(tw, hb, lb, h_id, l_id):
+    if not tw.size:
+        raise ValueError(f"{h_id}/{l_id}: no common gate observation interval")
+    overlap = (hb != 0) & (lb != 0)
+    shoot_through = int(np.sum(overlap))
+    overlap_s = 0.0
+    observed_s = float(tw[-1] - tw[0]) if len(tw) > 1 else 0.0
+    if len(tw) > 1:
+        overlap_s = float(np.sum(np.diff(tw)[overlap[:-1]]))
     h_rises = _rising_edges(tw, hb)
     h_falls = _falling_edges(tw, hb)
     l_rises = _rising_edges(tw, lb)
@@ -132,6 +238,8 @@ def _analyze_gate_pair(
         "h_id": h_id,
         "l_id": l_id,
         "shoot_through_samples": shoot_through,
+        "shoot_through_duration_s": overlap_s,
+        "shoot_through_fraction": overlap_s / observed_s if observed_s > 0.0 else 0.0,
         "h_rising_edges": int(len(h_rises)),
         "switching_freq_hz": freq_hz,
         "duty_h_mean": duty_h,
@@ -152,8 +260,8 @@ def analyze_wfs(
     manifest, axes, signals = _load_wfs(path)
     entries = {e["id"]: e for e in manifest["signals"]}
 
-    axis_starts = [meta["start_s"] for meta in manifest["time_axes"].values()]
-    axis_stops = [meta["stop_s"] for meta in manifest["time_axes"].values()]
+    axis_starts = [float(axis[0]) for axis in axes.values()]
+    axis_stops = [float(axis[-1]) for axis in axes.values()]
 
     channel_reports: dict[str, dict] = {}
     for sig_id, entry in entries.items():
@@ -163,12 +271,16 @@ def analyze_wfs(
             continue
         t = axes[entry["axis"]]
         y = signals[sig_id]
+        window = _requested_window_bounds(t, t_start, t_stop, steady_pct)
         mask = _window_mask(t, t_start, t_stop, steady_pct)
         is_step = entry.get("kind") == "step" if "kind" in entry else bool(entry.get("is_step", False))
+        stats = _channel_stats(t, y, mask, is_step, window)
+        if stats is None:
+            continue
         channel_reports[sig_id] = {
             "unit": entry.get("unit", ""),
             "group": entry.get("group", ""),
-            **_channel_stats(t, y, mask, is_step),
+            **stats,
         }
 
     pairs = list(gate_pairs or [])
@@ -186,11 +298,16 @@ def analyze_wfs(
         t_h = axes[entries[h_id]["axis"]]
         t_l = axes[entries[l_id]["axis"]]
         mask_h = _window_mask(t_h, t_start, t_stop, steady_pct)
+        window = _requested_window_bounds(t_h, t_start, t_stop, steady_pct)
         gate_reports.append(
-            _analyze_gate_pair(t_h, signals[h_id], t_l, signals[l_id], mask_h, h_id, l_id)
+            _analyze_gate_pair(t_h, signals[h_id], t_l, signals[l_id], mask_h, h_id, l_id, window)
         )
 
     solver_health: dict[str, float | int | None] = {}
+    for key, alias in (("step_h_s", "step_h_s"), ("newton_iters", "newton_iters"),
+                       ("rejected", "rejected_before"), ("lu_refreshed", "lu_refreshed")):
+        if alias in signals:
+            signals.setdefault(f"diag/{key}", signals[alias])
     if "diag/step_h_s" in signals:
         h_vals = signals["diag/step_h_s"].astype(np.float64, copy=False)
         solver_health["diag_steps"] = int(len(h_vals))

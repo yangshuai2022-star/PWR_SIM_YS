@@ -340,6 +340,70 @@ static void plan_leg_edges(DspCountMode cm, double period_s, double duty,
     }
 }
 
+static int state_at(double t, int initial, int has_on, double on_s,
+                    int has_off, double off_s)
+{
+    int state = initial;
+    if (has_on && has_off) {
+        if (on_s < off_s) {
+            if (on_s <= t) state = 1;
+            if (off_s <= t) state = 0;
+        } else {
+            if (off_s <= t) state = 0;
+            if (on_s <= t) state = 1;
+        }
+    } else if (has_on && on_s <= t) {
+        state = 1;
+    } else if (has_off && off_s <= t) {
+        state = 0;
+    }
+    return state;
+}
+
+int dsp_mod_plan_post_prd(const DspModulator *m, double clk_hz,
+                          DspCyclePlan *plan_out)
+{
+    if (plan_out == NULL) {
+        return 0;
+    }
+    memset(plan_out, 0, sizeof(*plan_out));
+    if (m == NULL || !m->configured || m->count_mode != DSP_COUNT_UP_DOWN || clk_hz <= 0.0 ||
+        !isfinite(m->cycle_len_s) || m->cycle_len_s <= 0.0) {
+        return 0;
+    }
+
+    plan_out->period_s = m->cycle_len_s;
+    plan_out->prd_time_s = 0.5 * m->cycle_len_s;
+    if (!m->active_enable || m->ost_latched) {
+        return 1;
+    }
+
+    plan_leg_edges(m->count_mode, m->cycle_len_s, m->active_duty_a, 0.0,
+                   &plan_out->a_init_raw, &plan_out->has_a_on, &plan_out->a_on_s,
+                   &plan_out->has_a_off, &plan_out->a_off_s);
+    plan_out->a_init_raw = state_at(plan_out->prd_time_s, plan_out->a_init_raw,
+                                    plan_out->has_a_on, plan_out->a_on_s,
+                                    plan_out->has_a_off, plan_out->a_off_s);
+    plan_out->has_a_on = plan_out->has_a_on && plan_out->a_on_s > plan_out->prd_time_s;
+    plan_out->has_a_off = plan_out->has_a_off && plan_out->a_off_s > plan_out->prd_time_s;
+
+    if (m->type == DSP_MOD_PHASE_SHIFT) {
+        double max_shift_s = (m->max_phase_counts > 0u)
+            ? (double)m->max_phase_counts / clk_hz
+            : m->max_phase_shift * m->cycle_len_s;
+        double shift_s = m->active_pcmd * max_shift_s;
+        plan_leg_edges(m->count_mode, m->cycle_len_s, m->active_duty_b, shift_s,
+                       &plan_out->b_init_raw, &plan_out->has_b_on, &plan_out->b_on_s,
+                       &plan_out->has_b_off, &plan_out->b_off_s);
+        plan_out->b_init_raw = state_at(plan_out->prd_time_s, plan_out->b_init_raw,
+                                        plan_out->has_b_on, plan_out->b_on_s,
+                                        plan_out->has_b_off, plan_out->b_off_s);
+        plan_out->has_b_on = plan_out->has_b_on && plan_out->b_on_s > plan_out->prd_time_s;
+        plan_out->has_b_off = plan_out->has_b_off && plan_out->b_off_s > plan_out->prd_time_s;
+    }
+    return 1;
+}
+
 static int plan_soc_time(const DspModulator *m, const DspSocGenConfig *sg,
                          uint32_t *div_cnt, double period_s, double count_s,
                          int has_on, double on_s, int has_off, double off_s,
@@ -387,6 +451,62 @@ static int plan_soc_time(const DspModulator *m, const DspSocGenConfig *sg,
     return 0;
 }
 
+static void plan_cycle_events(const DspModulator *m, double period_s, double count_s,
+                              uint32_t *div_a, uint32_t *div_b, DspCyclePlan *plan_out)
+{
+    plan_out->period_s = period_s;
+    plan_out->prd_time_s = (m->count_mode == DSP_COUNT_UP_DOWN)
+        ? 0.5 * period_s
+        : (double)(m->active_cycle_counts - 1u) * count_s;
+
+    if (m->active_enable && !m->ost_latched) {
+        plan_leg_edges(m->count_mode, period_s, m->active_duty_a, 0.0,
+                       &plan_out->a_init_raw, &plan_out->has_a_on, &plan_out->a_on_s,
+                       &plan_out->has_a_off, &plan_out->a_off_s);
+
+        if (m->type == DSP_MOD_PHASE_SHIFT) {
+            double max_shift_s = (m->max_phase_counts > 0u)
+                ? (double)clamp_u32(m->max_phase_counts, 0u, m->active_cycle_counts) * count_s
+                : m->max_phase_shift * period_s;
+            double shift_s = m->active_pcmd * max_shift_s;
+            plan_leg_edges(m->count_mode, period_s, m->active_duty_b, shift_s,
+                           &plan_out->b_init_raw, &plan_out->has_b_on, &plan_out->b_on_s,
+                           &plan_out->has_b_off, &plan_out->b_off_s);
+        }
+    }
+
+    plan_out->has_soca = plan_soc_time(m, &m->soca, div_a, period_s, count_s,
+                                       plan_out->has_a_on, plan_out->a_on_s,
+                                       plan_out->has_a_off, plan_out->a_off_s,
+                                       plan_out->a_init_raw, &plan_out->soca_s);
+    plan_out->has_socb = plan_soc_time(m, &m->socb, div_b, period_s, count_s,
+                                       plan_out->has_a_on, plan_out->a_on_s,
+                                       plan_out->has_a_off, plan_out->a_off_s,
+                                       plan_out->a_init_raw, &plan_out->socb_s);
+}
+
+int dsp_mod_plan_remaining(const DspModulator *m, double clk_hz, double t_now,
+                           DspCyclePlan *plan_out)
+{
+    if (!plan_out || !m || !m->configured || clk_hz <= 0.0 || !isfinite(t_now)) return 0;
+    memset(plan_out, 0, sizeof(*plan_out));
+    double period = (double)m->active_cycle_counts / clk_hz;
+    double elapsed = fmax(0.0, t_now - m->cycle_start_s);
+    /* Prescaling was decided at ZERO. Only pending SOC events may move. */
+    uint32_t div_a = m->soca.prescale ? m->soca.prescale - 1u : 0u;
+    uint32_t div_b = m->socb.prescale ? m->socb.prescale - 1u : 0u;
+    plan_cycle_events(m, period, 1.0 / clk_hz, &div_a, &div_b, plan_out);
+    /* ISR writes precede simultaneous PWM comparisons. ADC sampling precedes both. */
+    double cutoff = elapsed - 1e-15;
+    plan_out->has_a_on &= plan_out->a_on_s >= cutoff;
+    plan_out->has_a_off &= plan_out->a_off_s >= cutoff;
+    plan_out->has_b_on &= plan_out->b_on_s >= cutoff;
+    plan_out->has_b_off &= plan_out->b_off_s >= cutoff;
+    plan_out->has_soca &= plan_out->soca_s > elapsed + 1e-15;
+    plan_out->has_socb &= plan_out->socb_s > elapsed + 1e-15;
+    return 1;
+}
+
 void dsp_mod_begin_cycle(DspModulator *m, double t_now, double clk_hz,
                          int forced_end, int is_first_cycle,
                          DspCyclePlan *plan_out)
@@ -424,33 +544,5 @@ void dsp_mod_begin_cycle(DspModulator *m, double t_now, double clk_hz,
     m->cycle_start_s = t_now;
     double period_s = (double)m->active_cycle_counts * count_s;
     m->cycle_len_s = period_s;
-    plan_out->period_s = period_s;
-    plan_out->prd_time_s = (m->count_mode == DSP_COUNT_UP_DOWN)
-        ? 0.5 * period_s
-        : (double)(m->active_cycle_counts - 1u) * count_s;
-
-    if (m->active_enable && !m->ost_latched) {
-        plan_leg_edges(m->count_mode, period_s, m->active_duty_a, 0.0,
-                       &plan_out->a_init_raw, &plan_out->has_a_on, &plan_out->a_on_s,
-                       &plan_out->has_a_off, &plan_out->a_off_s);
-
-        if (m->type == DSP_MOD_PHASE_SHIFT) {
-            double max_shift_s = (m->max_phase_counts > 0u)
-                ? (double)clamp_u32(m->max_phase_counts, 0u, m->active_cycle_counts) * count_s
-                : m->max_phase_shift * period_s;
-            double shift_s = m->active_pcmd * max_shift_s;
-            plan_leg_edges(m->count_mode, period_s, m->active_duty_b, shift_s,
-                           &plan_out->b_init_raw, &plan_out->has_b_on, &plan_out->b_on_s,
-                           &plan_out->has_b_off, &plan_out->b_off_s);
-        }
-    }
-
-    plan_out->has_soca = plan_soc_time(m, &m->soca, &m->soca_div_cnt, period_s, count_s,
-                                       plan_out->has_a_on, plan_out->a_on_s,
-                                       plan_out->has_a_off, plan_out->a_off_s,
-                                       plan_out->a_init_raw, &plan_out->soca_s);
-    plan_out->has_socb = plan_soc_time(m, &m->socb, &m->socb_div_cnt, period_s, count_s,
-                                       plan_out->has_a_on, plan_out->a_on_s,
-                                       plan_out->has_a_off, plan_out->a_off_s,
-                                       plan_out->a_init_raw, &plan_out->socb_s);
+    plan_cycle_events(m, period_s, count_s, &m->soca_div_cnt, &m->socb_div_cnt, plan_out);
 }

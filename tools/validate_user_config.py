@@ -189,6 +189,8 @@ def validate_config_dict(
             )
 
     # 3. simulation.*
+    if not isinstance(sim.get("record_solver_steps", False), bool):
+        errors.append("simulation.record_solver_steps 必须为布尔值")
     t_stop = _req_num(sim, "simulation", "t_stop_s", errors, gt=0.0, le=10.0, hint="总仿真时长 [s]")
     sw_start = _req_num(sim, "simulation", "steady_window_start_s", errors, ge=0.0, hint="稳态窗口起点 [s]")
     sw_stop = _req_num(sim, "simulation", "steady_window_stop_s", errors, gt=0.0, hint="稳态窗口终点 [s]")
