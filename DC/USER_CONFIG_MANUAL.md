@@ -266,3 +266,19 @@ static inline double USER_CTRL_Run(      /* 4) 每开关周期 ISR 内执行一�
    - **数字算力**：`dsp_adc_get_int_overruns(...) == 0`；
    - **时域与频域**：稳态 `vout_v` 均值与纹波 `window_p2p` 达标；FRA 扫频 `saturated_points == 0`、`quality_summary.warning_count == 0`、`PM >= 45°`、`GM >= 6 dB`；
    - **桌面复核**：同一 `Scope` 窗口既看 `.wfs` 时域/死区/求解器诊断，也通过 `tools/open_scope.py <fra.csv>` 看 Bode 图并叠加整定前后曲线。
+
+## 离线检查系统级软件在环记录
+
+在仓库根目录运行合成样本，先核对状态检查与交流恢复指标。只需要 Python 标准库。
+
+```sh
+python3 -m unittest discover -s tools/system_sil -p 'test_inspector.py' -v
+python3 -m unittest discover -s tools/system_sil -p 'test_joint_metrics.py' -v
+```
+
+接入自己的记录时，将 `tools/system_sil` 加入 Python 模块搜索路径。参照两个测试文件中的 `row` 构造数值字典列表。这里采用 **60 kHz** 时间基准，每毫秒 60 拍。第一个窗口从第 0 拍开始，每行的 `tick` 是窗口末拍，`window_n` 是包含末拍的采样数。窗口必须连续，遇到状态、保护、触点变化或输入事件时应记录该拍。
+
+- `inspector.inspect_trace(rows, case)` 检查使能、触点、状态路径、检查点与指定窗口的母线均值。约定状态 0 和 7 禁止使能，触点断开禁止使能。使用前核对自己的状态编码与电路约束。
+- `joint_metrics.joint_metrics(rows, case)` 要求扰动拍和恢复拍各自有记录。普通恢复统计从恢复的下一拍开始。需要包含恢复拍的首周峰值时，提供 `relay_release_ticks`、`recovery_end_tick = restore_tick + 1199` 和对应的触点、命令、峰值拍数据，将恢复拍独立成窗，并在首周末拍结束窗口。读取 `release.cycle_peak_a`。
+
+公开版提供离线分析函数和合成测试。使用者自行提供固件运行环境和采样记录。模型峰值与状态检查结果不能替代实机验证。
