@@ -1,0 +1,55 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"><title>SIM_YS · 工程接入访谈</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#edf3f5;font:15px/1.7 system-ui,sans-serif;color:#183549}header{background:#102b41;color:white;padding:26px 0}header b{color:#7de2cf;letter-spacing:2px}main,.wrap{width:min(1030px,94%);margin:auto}article{background:white;border:1px solid #dbe6eb;border-radius:12px;padding:20px;margin:15px 0}h1,h2,p{margin:4px 0 10px}h1{font-size:26px}h2{font-size:18px}small{font-size:13px;color:#587486}input,button,textarea,select{font:inherit;padding:8px 12px;border:1px solid #cbdce1;border-radius:6px;max-width:100%;color:inherit;background:white}button,.pick{background:#087770;color:white;cursor:pointer;display:inline-block;padding:9px 16px;border-radius:7px;border:none;margin:3px 0}textarea{width:100%;display:block;margin:8px 0}label{display:block}.grid{display:grid;gap:12px;grid-template-columns:1fr 1fr}.box{background:#f2f7f8;padding:10px;max-height:275px;overflow:auto;overflow-wrap:anywhere;font:13px/1.7 monospace}.box label{padding:5px 0;border-bottom:1px solid #dce5ec}.box input{vertical-align:middle}.box small{display:block;margin-left:24px}summary{cursor:pointer;color:#096d66}footer{padding-bottom:35px}#status{color:#096d66;font-weight:bold}input[type=text]{width:100%}@media(max-width:600px){.grid{grid-template-columns:1fr}article{padding:13px}}
+</style>
+<header><div class="wrap"><b>SIM_YS　/　SYSTEM INTAKE</b><h1>你的电源软件如何运行？</h1>从工程源码识别候选入口，核对控制职责，再约定可验证的场景。</div></header>
+<main><article><h2>01　选择主控工程</h2><label class="pick">选择工程目录<input type="file" webkitdirectory multiple hidden id="folder"></label>　<label class="pick">选择多个源码文件<input type="file" multiple hidden id="files" accept=".c,.h,.cpp,.hpp,.cc"></label>
+<p id="status">尚未扫描，可先手工填写。</p><small>在本机读取，不上传、不执行工程代码。仅扫描 C/C++ 源文件和头文件，单文件最大 3 MB。更换目录会重新生成候选列表。静态扫描不能确认宏分支、函数指针或调用频率。</small><div class="grid"><label>项目 / MCU / 版本<input type="text" id="project" placeholder="项目、芯片、提交号"></label><label>生效的构建配置<input type="text" id="build" placeholder="APP / Debug、宏开关、编译参数"></label></div></article>
+<article><h2>02　识别调用链，逐层确认</h2><p>同一工程可能有多个状态机。请勾选承担该职责的函数，确认谁调用、读什么、写什么，以及哪条路径拥有最终控制权。</p><div id="questions"></div></article>
+<article><h2>03　把预期写成可判定的场景</h2><p>填写允许的时限、终态与禁止动作。未确认的规则将保留为待核，不能用仿真结果反推预期。</p><div id="cases"></div></article>
+<footer><button id="export">导出接入记录 JSON</button>　<label class="pick">恢复访谈记录<input type="file" hidden id="restore" accept=".json"></label><p id="msg"></p><small>输出包含所选函数的相对路径、行号、分支、静态调用线索和用户回答。该记录用于配置适配器与验收断言，尚未编译或仿真。</small></footer>
+<script>
+const q=[
+['顶层状态机',/state|stats_step|fsm|sequence|mode_manager/i,'主状态机、子状态机分别在哪里？哪些状态允许发波？故障与关机同时发生时谁优先？'],
+['调度与中断',/isr|interrupt|timer|task|periodic|schedul|main$|systick/i,'确认 ISR、慢任务与后台循环的频率、相位、优先级。采样、计算和 PWM 装载分别在哪一拍？'],
+['开关机与权限',/start|stop|command|cmd|request|permission|enable/i,'谁给出开机命令？有效电平、消抖与授权条件是什么？软关机和紧急关断有什么区别？'],
+['功率控制',/ctrl|control|regulat|loop|compensat|ramp|soft_start/i,'谁生成电压、电流和功率目标？软启动起点、斜率、限幅、达标计数和失败条件是什么？'],
+['功率级与外设',/pwm|gate|relay|precharge|adc|driver|contactor/i,'请给出拓扑、输入、L/C、负载、预充与放电路径、继电器延时与反馈来源、传感器比例和 PWM 映射。'],
+['保护及复归',/protect|trip|fault|reset|latch|ocp|ovp|uvp|recover|retry/i,'逐项确认检测源、滤波、快速关断、锁存和解除条件。自动恢复还是人工复位？重试间隔、上限及重新授权规则是什么？']]
+const cases=['冷启动与预充超时','电压就绪与软启动','额定运行与负载阶跃','软启动中撤销开机','正常关机与残压重启','故障注入与重复保护','故障仍在时请求复位','解除故障、重新授权与启动','重试耗尽及并发故障']
+const $=id=>document.getElementById(id)
+let records=q.map(()=>[]),files=[]
+q.forEach(([label,rx,ask],i)=>{let v=document.createElement('div');v.innerHTML='<h3>'+label+'</h3><p>'+ask+'</p><details><summary id="count'+i+'">候选入口</summary><div class="box" id="box'+i+'"></div></details><textarea rows="2" id="ans'+i+'" placeholder="填写工程事实、需要补充的函数和确认依据"></textarea>';$('questions').append(v)})
+cases.forEach((label,i)=>{let v=document.createElement('label');v.textContent=label;v.innerHTML+='<textarea id="case'+i+'" rows="2" placeholder="初始状态 → 激励及相位 → 预期动作、允许时限、禁止行为 → 终态"></textarea>';$('cases').append(v)})
+function render(selected=false){records.forEach((list,i)=>{let box=$('box'+i);box.replaceChildren();$('count'+i).textContent=list.length+' 个候选入口 · 展开选择';list.forEach((r,j)=>{let l=document.createElement('label'),c=document.createElement('input');c.type='checkbox';c.checked=selected;c.id='s'+i+'_'+j;l.append(c,document.createTextNode(' '+r.name+'　'+r.path+' #'+r.line));let m=document.createElement('small');m.textContent=(r.states.length?'状态分支 '+r.states.join(' / ')+'　':'')+'调用线索 '+r.calls.join(', ');l.append(m);box.append(l)})})}
+async function scan(e){
+ let skipped=0;files=[];records=q.map(()=>[]);$('status').textContent='读取本地文件…'
+ for(const f of e.target.files){
+ if(!/\.(c|h|cpp|hpp|cc)$/i.test(f.name))continue
+ if(f.size>3145728){skipped++;continue}
+ let path=f.webkitRelativePath||f.name,src
+ try{src=await f.text()}catch{skipped++;continue}
+ files.push(path)
+ src=src.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"/g,s=>s.replace(/[^\n]/g,' '))
+ let re=/\b([a-zA-Z_]\w*)\s*\([^{};]*?\)\s*\{/g,hit,offset=0,line=1
+ while((hit=re.exec(src))){
+ let name=hit[1];if(['if','for','switch','while','else'].includes(name))continue
+ let j=re.lastIndex,depth=1
+ while(depth&&j<src.length){if(src[j]==='{')depth++;if(src[j]==='}')depth--;j++}
+ let body=src.slice(re.lastIndex,j),states=[...body.matchAll(/\bcase\s+(\w+)\s*:/g)].map(x=>x[1])
+ line+=src.slice(offset,hit.index).split('\n').length-1;offset=hit.index
+ let calls=[...new Set([...body.matchAll(/\b(\w+)\s*\(/g)].map(x=>x[1]).filter(x=>!['if','while','switch','for','return','sizeof'].includes(x)))]
+ q.forEach(([,rx],i)=>{if(rx.test(name)||(!i&&states.length>1))records[i].push({name,path,line,states,calls})})
+ re.lastIndex=j
+ }}
+ render();$('status').textContent='已扫描 '+files.length+' 个文件，跳过 '+skipped+' 个过大或不可读文件。发现 '+records[0].length+' 个状态相关候选。'
+}
+$('folder').onchange=$('files').onchange=scan
+$('export').onclick=()=>{
+ let data={schema:'sim_ys.system_intake.v1',project:$('project').value,build:$('build').value,files:files.length,roles:q.map(([role,,question],i)=>({role,question,selected:records[i].filter((_,j)=>$('s'+i+'_'+j).checked),answer:$('ans'+i).value||null})),cases:cases.map((title,i)=>({title,expected:$('case'+i).value||null}))}
+ let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));a.download='system_intake.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+ $('msg').textContent='记录中还有 '+data.roles.filter(r=>!r.answer).length+' 项职责、'+data.cases.filter(c=>!c.expected).length+' 个场景待确认。'
+}
+$('restore').onchange=async e=>{try{let d=JSON.parse(await e.target.files[0].text());if(d.schema!=='sim_ys.system_intake.v1'||d.roles.length!==6||d.cases.length!==9)throw Error()
+ $('project').value=d.project;$('build').value=d.build;records=d.roles.map((r,i)=>{$('ans'+i).value=r.answer||'';return r.selected});d.cases.forEach((x,i)=>$('case'+i).value=x.expected||'');files=Array(d.files);render(true);$('status').textContent='已恢复勾选项与回答。未重新核对源码。'}catch{$('msg').textContent='记录格式不匹配，请选择本页面导出的 JSON。'}}
+</script></main></html>

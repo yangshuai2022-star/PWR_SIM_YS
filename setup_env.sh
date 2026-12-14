@@ -49,13 +49,7 @@ echo "[3/4] Installing Python dependencies & editable sim-ys package ..."
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -m pip install --no-build-isolation --no-deps -e .
 
-if [ "$(uname -s)" = "Darwin" ]; then
-    echo "[4/4] Clearing macOS Gatekeeper quarantine attribute (if present) on lib/ and bin/ ..."
-    xattr -dr com.apple.quarantine lib bin 2>/dev/null || true
-else
-    echo "[4/4] Checking C compiler & shared library ..."
-fi
-
+echo "[4/4] Checking the supplied core library ..."
 echo "--- Self-check ---"
 .venv/bin/sim-ys info
 
@@ -66,5 +60,5 @@ fi
 echo ""
 echo "Setup complete! Next steps:"
 echo "  .venv/bin/sim-ys demo list"
-echo "  .venv/bin/sim-ys workbench --open"
+echo "  .venv/bin/python tools/run_r21_demo.py"
 echo "  .venv/bin/sim-ys scope --companion"

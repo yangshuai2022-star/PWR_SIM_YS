@@ -1,24 +1,26 @@
-# PWR_SIM_YS
+# PWR_SIM_YS · System SIL R21
 
-**简体中文** | [English](README_EN.md)
+**[下载 R21 线下分发包（ZIP，5.6 MiB）](https://github.com/yangshuai2022-star/PWR_SIM_YS/raw/main/releases/PWR_SIM_YS_R21_2158ae2_Offline.zip)**　[English](README_EN.md)
 
-> **平台更新（2026-12-12）** 本次更新包含 macOS Apple Silicon 求解库、可执行文件和跨平台源码。Windows x64 随附的 DLL、LIB 和 EXE 仍沿用 `4dccadd` 版本。需要在 Windows 上复现实验时，请使用 [完整旧版](https://github.com/yangshuai2022-star/PWR_SIM_YS/tree/4dccadd)，以保持工具与二进制版本一致。
+SHA-256　`23e81f130c2ca06f5976486c1b0d02aa4ac5bdfa76789030fcc91b6b4420e7e7`
 
-> **AI-First 开关电源仿真与数字控制闭环验证引擎（AI-First CAE · Release `v0.3.2`）**
+**先完整解压，再双击 [DC/00_START_HERE.html](DC/00_START_HERE.html)。** 浏览器可离线阅读。安装方法、复制命令、预期结果和常见问题都在这里。
 
-不同于为人类鼠标点击设计的传统商业 GUI 仿真器（PLECS / SIMPLIS / LTspice / Simulink），**PWR_SIM_YS** 天生为 **AI Agent 自主闭环研发**而构建：**文本契约驱动 + 纯 C99 毫秒级无头求解 + 因果结构化诊断 JSON + 8 原语本地 MCP 服务 + 硬件高保真 DSP 外设与受限 C2000 SIL 适配器**——工程师定好拓扑、锁定硬件约束与验收红线，即可交由 AI 自主修改控制律、并发跑回归矩阵与 Virtual FRA、依据诊断根因自动迭代并交付波形证据，最终由工程师用统一桌面工作台与示波器（Scope）签核。
+本包基于公开版本 `733a47c`，集成 `2158ae2` 的通用 System SIL、MCP 与 Scope Companion 更新。预编译内核为 v0.3.2。Windows x64 程序沿用 `4dccadd`。Mac 端已实跑，Windows 端仅静态核对。未随包附带 Python、依赖安装包或编译器。请保留完整目录并使用可编辑安装。
 
-![Python](https://img.shields.io/badge/Python-%3E%3D3.10-blue)
-![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20arm64-black)
-![Windows](https://img.shields.io/badge/Windows%2011-x64%20(Ready)-0078D6)
-[![GitHub Release](https://img.shields.io/github/v/release/yangshuai2022-star/PWR_SIM_YS)](https://github.com/yangshuai2022-star/PWR_SIM_YS/releases/latest)
-![License](https://img.shields.io/badge/License-Open--Core%20Non--Commercial-orange)
+本包默认从 lib/ 加载核心，适配含空格的局部复核输出目录，并将 UCC28180 示例的统计数组改为等价的整体零初始化，以兼容 GCC 16 的严格编译检查。
 
-TR-BDF2 Stiff ODE · POP Steady-State · Sparse LU · MNA-DAE Netlists · Energy & Zeno V&V · Continuous ABM & Logic · DSP EventTrace & Fault Injection · C2000 F28004x/F280039C SIL · 240-pt Virtual FRA · Exact H(z) & C99 · 8-Tool `sim-ys-mcp` · Unified `sim-ys` CLI · 3D Magnetics (OpenMagnetics/MAS · 128³ · Dual-3D Scope) · macOS arm64 + Windows 11 x64
+| 想做的事 | 入口 |
+| --- | --- |
+| 不安装 Python，先运行 Buck 电压或峰值电流控制 | [预编译示例](DC/00_START_HERE.html#first) |
+| 安装 Python 工具并查看开关波形 | [安装说明](DC/00_START_HERE.html#scope) |
+| 验证启动、故障锁存、复归、工况探索和局部开关模型 | [一键系统演示](DC/00_START_HERE.html#sil) |
+| 将已有 C 固件接入 Buck 或 PFC＋DAB 模型 | [接入步骤](DC/SYSTEM_SIL_AGENT_STEP_BY_STEP.md) · [Agent 提示词](DC/SYSTEM_SIL_AGENT_PROMPT.md) |
+| 登记 MCP 工作区或自行设计搜索工况 | [接口说明](DC/SYSTEM_SIL_R19.md) · [R20 与 R21](DC/SYSTEM_SIL_R20_R21.md) |
 
-**PWR_SIM_YS** 是开源电力电子工具库 [**power-design-toolkit**](https://github.com/yangshuai2022-star/power-design-toolkit) 作者（**杨帅 / Yang Shuai**）开发的 Open-Core 开关级数字控制联合仿真工作区。
+完成依赖安装并将 `CC` 设为 GNU GCC 后，在虚拟环境中运行 `python tools/run_r21_demo.py`。打开终端最后打印的 `index.html`。负向用例故意移除了示例中的软件锁存，预期被检查检出。示例与本机模型的结果不能代替板级验证。
 
----
+本版提供 8 个基础工具和 7 个系统工具。下面保留公开基础版的示例、图表与接口参考。原版实验数值仅供对照。包内没有单独的 Workbench 启动器，波形查看请使用 Scope。授权以 [LICENSE](LICENSE) 和 [CORE_BINARY_LICENSE.md](CORE_BINARY_LICENSE.md) 为准。
 
 ## 本轮新增可运行的参考仿真
 
@@ -195,7 +197,7 @@ WFS 必须另行准备。用项目的原生 `buck_pcmc_demo --wfs-out <path>` �
 
 ### 四条核心工程准则
 
-1. **AI-First 文本契约、因果诊断与防篡改护栏**：用 [`sim_spec.schema.json`](user_config/sim_spec.schema.json)（`sim_spec.v1`）声明多工况、硬件锁定参数（`locked_hardware`）和硬/软验收红线；每次仿真同时输出 `.wfs` 波形与紧凑的 `diagnosis.v1`（`< 4 KB`，直接定位过流/跳闸/饱和事件链、断言裕度和求解器信任度，支持 `sim-ys diagnose --explain-failure` 定位不收敛节点）；[`sim-ys-mcp`](mcp/sim_ys_mcp/README.md) 通过 8 个工具与 `BudgetGuard` 强制拦截非法改参并在预算耗尽时自动回滚。
+1. **AI-First 文本契约、因果诊断与防篡改护栏**：用 [`sim_spec.schema.json`](user_config/sim_spec.schema.json)（`sim_spec.v1`）声明多工况、硬件锁定参数（`locked_hardware`）和硬/软验收红线；每次仿真同时输出 `.wfs` 波形与紧凑的 `diagnosis.v1`（`< 4 KB`，直接定位过流/跳闸/饱和事件链、断言裕度和求解器信任度，支持 `sim-ys diagnose --explain-failure` 定位不收敛节点）；[`sim-ys-mcp`](mcp/sim_ys_mcp/README.md) 通过 8 个基础工具与 `BudgetGuard` 强制拦截非法改参并在预算耗尽时自动回滚。
 2. **硬件高保真 DSP 闭环与受限 C2000 主机侧 SIL**：每个开关周期按真实芯片时序推进——`PWM/PFM/PS SOC -> ADC S+H/延时 -> ADCINT ISR (默认 5 µs) -> ZERO 装载 -> 互补 RED/FED 死区 -> PWL/MNA 功率级` 与 `DAC + 斜坡 -> COMP(LEB + 35 ns) -> XBAR CBC/OST`；[`mcu_adapters/`](DC/MCU_PERIPHERAL_SIL.md) 提供 C2000 F28004x 与 F280039C 已声明外设子集的主机适配层（先运行 `sim-ys preflight --device f280049c` 核查覆盖度，不支持直接编译任意未适配厂商 SDK/HAL 寄存器头文件）。
 3. **精确离散 $H(z)$ 语义与 Open-Core 架构隔离**：脱敏内核库 `libsim_ys_core` 导出稳定 `sim_ys_*` / `wfs_writer_*` 句柄 ABI，提供 `TR-BDF2`、稀疏 LU `MNA-DAE`、`POP` 周期稳态、`.ckpt` 快照及能量/Zeno V&V 审计（可一键复现 `sim-ys vv`，见 [V&V 基线](DC/VV_BENCHMARK.md)）；外设、ABM/逻辑、控制库、MCU 适配、MCP 与 Scope 全部开源。
 4. **软件指标与硬件签核严格分层**：编译通过、零直通、零 ISR 过载、双容差收敛（`--verify-convergence`）、Bode 相位/增益裕度及 MCP PASS 报告仅构成**软件与集总模型证据**，绝不替代真实功率板高压隔离、温升、寄生振荡与示波器实测签核。
@@ -206,7 +208,7 @@ WFS 必须另行准备。用项目的原生 `buck_pcmc_demo --wfs-out <path>` �
 
 ```mermaid
 flowchart TD
-    A["sim_spec.v1 契约<br/>(工况矩阵 + locked_hardware + 验收断言)"] --> B["sim-ys-mcp (8 原语 + BudgetGuard)<br/>sim-ys run / tools/run_matrix.py"]
+    A["sim_spec.v1 契约<br/>(工况矩阵 + locked_hardware + 验收断言)"] --> B["sim-ys-mcp (15 个工具 + BudgetGuard)<br/>sim-ys run / tools/run_matrix.py"]
     C["用户 C99 控制律 / C2000 受限 SIL<br/>02_user_controller.h / --ctrl-plugin"] --> D["DSP 外设层 (peripherals/)<br/>EventTrace + FaultInject + Virtual FRA Probe"]
     E["声明式 MNA 网表 / 03_user_plant.c<br/>template_mna / Boost / LLC / DAB + ABM"] --> F["Open-Core 内核 libsim_ys_core<br/>TR-BDF2 / POP / Sparse LU / .ckpt / 能量+Zeno V&V"]
     B --> D
@@ -214,7 +216,7 @@ flowchart TD
     F --> G["diagnosis.v1 (&lt;4 KB 因果诊断)<br/>+ 单文件 .wfs + 240 点 Virtual FRA"]
     G --> H{"AI 自动整定与双容差复验<br/>(--auto-design 3P3Z & --verify-convergence)"}
     H -->|失败| B
-    H -->|PASS| I["compare_bench.py 台架对标 + 离线签核 HTML<br/>统一工作台 (sim-ys workbench) & Scope (sim-ys scope)"]
+    H -->|PASS| I["compare_bench.py 台架对标 + 离线签核 HTML<br/>Scope (sim-ys scope)"]
 ```
 
 ### 实测示例：`48 V → 12 V` 同步 Buck 电压模式（`100 kHz`，`5 µs` ISR，`50 ns` 死区，`4 Ω → 2 Ω` 负载阶跃）
@@ -238,8 +240,7 @@ flowchart TD
 | 模块 | 关键能力 | 对应目录 / 入口 |
 | :--- | :--- | :--- |
 | **AI-First 契约与因果诊断 (`Physics Eye`)** | `sim_spec.v1` 规格校验（`locked_hardware` + 软硬断言）、`run_matrix.py` 并发工况矩阵、`diagnose_run.py` + `physics_eye.py` 输出 `< 4 KB` `diagnosis.v1`（物理事件链、双容差 `--verify-convergence`）与 `DspEventTrace` | [`user_config/sim_spec.schema.json`](user_config/sim_spec.schema.json)、[`tools/schemas/diagnosis.schema.json`](tools/schemas/diagnosis.schema.json)、[`tools/physics_eye.py`](tools/physics_eye.py)、[`tools/run_matrix.py`](tools/run_matrix.py)、[`peripherals/dsp_event_trace.h`](peripherals/dsp_event_trace.h) |
-| **原生 MCP Server、防呆体检与护栏** | 8 个 stdio JSON-RPC 原语：`sim_validate`、`sim_run`、`sim_run_matrix`、`sim_fra`、`sim_inspect_window`、`sim_compare`、`sim_pack_review`、`sim_compare_bench`；`physical_preflight` + 自愈式防呆报错 + `BudgetGuard` / `Doom-Loop Guard` | [`mcp/sim_ys_mcp/`](mcp/sim_ys_mcp/README.md)、[`tools/ai_tuning_demo.py`](tools/ai_tuning_demo.py) |
-| **统一桌面工作台与 Scope（含 Companion 模式）** | 收敛为 `sim-ys workbench`（建模/审图/TI Demo）+ `sim-ys scope`（双光标 `Δt, 1/Δt, Δy`、RMS/AVG/P2P/THD/FFT、CSV 叠加及 `--companion` 实时伴侣视图） | [`tools/open_workbench.py`](tools/open_workbench.py)、[`tools/open_scope.py`](tools/open_scope.py)、[`tools/compare_bench.py`](tools/compare_bench.py)、`scope/` |
+| **原生 MCP Server、防呆体检与护栏** | 8 个基础 stdio JSON-RPC 原语：`sim_validate`、`sim_run`、`sim_run_matrix`、`sim_fra`、`sim_inspect_window`、`sim_compare`、`sim_pack_review`、`sim_compare_bench`；`physical_preflight` + 自愈式防呆报错 + `BudgetGuard` / `Doom-Loop Guard` | [`mcp/sim_ys_mcp/`](mcp/sim_ys_mcp/README.md)、[`tools/ai_tuning_demo.py`](tools/ai_tuning_demo.py) |
 | **3D 磁件仿真与 Scope 双视图 A/B** | OpenMagnetics/MAS 七大家族磁芯 + STEP；`128³` 零混叠 `2n-FFT` + 分布气隙；3D-iGSE 分区铁损、PFC 50 Hz 36 相位积分、利兹线/铜箔 Dowell AC 铜损、双绕组耦合矩阵与 Scope `MagneticDock` 冻结 A/B 对比 | [`tools/magnetic_grid.py`](tools/magnetic_grid.py)、[`tools/magnetic_design.py`](tools/magnetic_design.py)、[`tools/magnetic_loss.py`](tools/magnetic_loss.py)、[`tools/run_magnetic_demo_cases.py`](tools/run_magnetic_demo_cases.py)、[`scope/waveform_scope/magnetic_view.py`](scope/waveform_scope/magnetic_view.py) |
 | **C2000 受限主机侧 SIL 与故障注入** | `mcu_adapters/` 提供 F28004x 与 F280039C 已声明外设子集的主机适配层（先用 `sim-ys preflight --device f280049c` 核查范围）；支持注入 ISR 抖动、ADC 卡死与 PWM 丢脉冲 | [`DC/MCU_PERIPHERAL_SIL.md`](DC/MCU_PERIPHERAL_SIL.md)、[`mcu_adapters/c2000_f28004x/`](mcu_adapters/c2000_f28004x/README.md)、[`peripherals/dsp_fault_inject.h`](peripherals/dsp_fault_inject.h) |
 | **零 ODE 声明式 MNA、SIL 插件与 SVG** | 无需手写 ODE：通过 `user_config/template_mna/` 与 `bin/mna_netlist_runner`（支持 `--ctrl-plugin` 挂 C 插件与 `voltage_ps_pi`）直接运行 Buck / Boost / LLC / DAB 网表并生成可读拓扑 SVG | [`user_config/template_mna/`](user_config/template_mna/README.md)、[`peripherals/dsp_circuit_bridge.h`](peripherals/dsp_circuit_bridge.h)、[`tools/render_mna_svg.py`](tools/render_mna_svg.py) |
@@ -248,72 +249,6 @@ flowchart TD
 | **240 点 Virtual FRA 与精确 $H(z)$** | C99 `3x3` 正交解调探头、饱和缩幅、相位解缠绕、`Fc/PM/GM/Ms/Mt`、控制器反嵌与 `3P3Z` 等单文件 `float32_t` C99 生成；精确 `SimDiscreteTf` | [`tools/fra_sweep.py`](tools/fra_sweep.py)、`control/`、`power_control_tools/` |
 | **统一 CLI、配置迁移与收敛排障** | `pyproject.toml` 一键安装 `sim-ys`（无需 `PYTHONPATH`）；`sim-ys preflight` 环境/容差体检、`sim-ys migrate` 统一转 `sim_spec.v1`、`sim-ys diagnose --explain-failure` 定位不收敛热节点 | [`pyproject.toml`](pyproject.toml)、[`tools/agent_preflight.py`](tools/agent_preflight.py)、[`tools/migrate_config.py`](tools/migrate_config.py) |
 | **连续 ABM / 逻辑与参考案例** | 运放/OTA/滞回比较器/ZCD/`TABLE/FREQ` 卷积、数字逻辑器件、Step-by-Step 模板、UCC28180 PFC 与 B2 插件 (`--ctrl-plugin`) | [`devices/`](devices/abm/abm_blocks.c)、[`DC/ANALOG_ABM.md`](DC/ANALOG_ABM.md)、[`user_config/projects/ucc28180_082511/`](user_config/projects/ucc28180_082511) |
-
----
-
-## 3. Open-Core 架构、平台支持与授权说明
-
-| 目标平台 | 当前支持状态 | 获取与运行方式 |
-| :--- | :--- | :--- |
-| **macOS Apple Silicon (`arm64`)** | **克隆即可直接运行** | 仓库已内置脱敏 `lib/libsim_ys_core.dylib`、`lib/libsim_ys_abm.a` 与 `bin/*`（含 `mna_netlist_runner`） |
-| **Windows 11 x64 (`x86_64`)** | **克隆即可直接运行（同步提供 Release 包）** | 仓库已随仓内置 MSVC 编译的 `lib/sim_ys_core.dll`、`lib/sim_ys_core.lib`、`lib/sim_ys_abm.lib` 与 `bin/*.exe`（亦可在 [Releases](https://github.com/yangshuai2022-star/PWR_SIM_YS/releases) 下载对应压缩包） |
-
-> **授权边界与企业内部评估说明（[LICENSE](LICENSE) / [CORE_BINARY_LICENSE.md](CORE_BINARY_LICENSE.md)）**：
-> - **免费使用（无需事先申请）**：个人学习、高校科研、开源教学，以及**企业工程师用于内部技术评估、可行性原型验证（PoC）与仿真精度基准测试（Benchmark）**（不纳入商业产品研发/交付流程或量产工具链）；
-> - **商业授权**：用于商业产品研发与交付、企业生产级工具链、付费服务/SaaS、对外咨询交付或商业二次分发前，须事先联系作者并获得书面授权；
-> - **严禁逆向**：严禁对 `sim_ys_core` 预编译库进行逆向工程、反编译或绕过 ABI 边界。
->
-> <details>
-> <summary>商业授权与企业评估联系模板（点击展开）</summary>
->
-> 发送至 Email `maileyang@qq.com` 或微信 `maileyang`：
-> - 公司 / 团队名称：
-> - 目标拓扑与应用场景（如 Buck/LLC/DAB/PFC 仿真、C2000 SIL、定制集成）：
-> - 使用人数与部署方式（单机 / 内网 CI）：
-> - 预期时间节点与需求简述：
->
-> </details>
-
----
-
-## 4. 环境安装与初始化（Setup）
-
-完整图文说明与常见报错排查见 [**安装配置指南 (`DC/SETUP_GUIDE.md`)**](DC/SETUP_GUIDE.md)。
-
-### macOS Apple Silicon (`arm64`)
-
-要求 **Python >= 3.10**（macOS 系统自带 `/usr/bin/python3` 为 3.9，缺少 `PySide6`/`scipy`，建议 `brew install python@3.12`）：
-
-```sh
-git clone https://github.com/yangshuai2022-star/PWR_SIM_YS.git
-cd PWR_SIM_YS
-
-# 一键创建 .venv、安装依赖与可编辑 sim-ys CLI、解除隔离属性并运行冒烟自检
-./setup_env.sh
-```
-
-<details>
-<summary>手动等价命令（如不使用 setup_env.sh）</summary>
-
-```sh
-python3.12 -m venv .venv
-.venv/bin/python -m pip install --upgrade pip
-.venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python -m pip install --no-build-isolation --no-deps -e .
-xattr -dr com.apple.quarantine lib bin
-```
-
-</details>
-
-### Windows 11 x64
-
-```powershell
-git clone https://github.com/yangshuai2022-star/PWR_SIM_YS.git
-cd PWR_SIM_YS
-# 预编译的 sim_ys_core.dll / sim_ys_core.lib / sim_ys_abm.lib 与 bin/*.exe 已随仓内置（亦可从 Releases 单独下载）
-# 运行一键环境配置（需要 Python >= 3.10；如需自行编译自定义 C 模型需安装 Visual Studio / Build Tools）
-.\setup_env.ps1
-```
 
 ---
 
@@ -371,8 +306,7 @@ cd PWR_SIM_YS
 # 2) 将旧配置 / MNA 网表 / Demo 一键转换为统一 sim_spec.v1
 .venv/bin/sim-ys migrate configs/boost_mna_netlist.json --out boost_spec.json
 
-# 3) 打开工作台 / Scope（加 --companion 启动实时 AI 验收伴侣视图）
-.venv/bin/sim-ys workbench --open
+# 3) 打开 Scope（加 --companion 启动实时 AI 验收伴侣视图）
 .venv/bin/sim-ys scope --companion
 ```
 
@@ -395,7 +329,7 @@ cmake --build build_out --parallel
 ```text
 PWR_SIM_YS/
 ├── pyproject.toml            # Python 打包定义与统一 CLI 入口 (sim-ys)
-├── mcp/sim_ys_mcp/           # 8 原语本地 stdio MCP Server、locked_hardware 防护与 BudgetGuard
+├── mcp/sim_ys_mcp/           # 15 个工具本地 stdio MCP Server、locked_hardware 防护与 BudgetGuard
 ├── user_config/              # sim_spec.schema.json、template_mna/、template_step_by_step/、demo_buck_48v12v & ucc28180_082511
 ├── mcu_adapters/             # C2000 F28004x / F280039C 受限主机侧 SIL 适配器与覆盖度清单
 ├── include/sim_ys/           # Open-Core 公开 C ABI 头文件（102 符号稳定契约）
@@ -431,18 +365,6 @@ PWR_SIM_YS/
 - [SIMPLIS 网表到可修改 C 模型：UCC28180 PFC (`DC/SIMPLIS_TO_C_UCC28180.md`)](DC/SIMPLIS_TO_C_UCC28180.md)
 - [AI Agent 决策树与操作规范 (`AGENTS.md`)](AGENTS.md) · [外设建模排障手册 (`DC/AGENT_WORKFLOW_GUIDE.md`)](DC/AGENT_WORKFLOW_GUIDE.md)
 - [开源外壳协议 (`LICENSE`)](LICENSE) · [闭源计算内核许可协议 (`CORE_BINARY_LICENSE.md`)](CORE_BINARY_LICENSE.md)
-
----
-
-## 8. 验证范围与工程边界
-
-- **当前已验证项**：
-  - Open-Core 四项安全与隔离门禁（符号白名单、二进制脱敏、源码零泄漏、隔离消费者 `pip install` + `sim-ys` CLI + `public_CMakeLists.txt` + 28 个公开 TI 参考仿真场景）全量通过；
-  - 可复现 V&V 基准（`sim-ys vv`）验证 TR-BDF2 能量守恒（RLC `0.0029%` / Buck `0.1015%`）、Buck VMC/PCMC 稳态与 50 ns 死区、MNA Boost 双容差漂移（`0.03 mV`）、LLC/DAB 与 Virtual FRA；
-  - 3D 磁件回归与三项目实测案例（Buck `PQ 35/35`、PFC `E 65/32/27`、800W LLC `PQ 40/40` 同心 vs 交错）均通过 44 项 `test_magnetic_*.py` 单元测试与双绕组互易零误差校核。
-- **未宣称项（明确边界）**：
-  - 仿真模型假设声明的集总参数（或显式给定的 `Coss`/`Ron`/ESR），3D 磁件求解器采用**线性各向同性磁导率静磁参考场**；**软件与模型测试通过不替代真实功率板/绕制磁件样机的高压隔离、LCR 实测漏感、非线性饱和、热设计、EMI/EMC 或示波器实测签核**；
-  - `user_config/template_mna/` 用于零 ODE 快速搭建常见拓扑，`user_config/template_step_by_step/` 用于手写 C 状态方程高自由度定制。
 
 ---
 

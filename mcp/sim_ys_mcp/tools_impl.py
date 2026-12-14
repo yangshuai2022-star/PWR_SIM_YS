@@ -750,3 +750,21 @@ TOOL_SCHEMAS = [
           ["kind", "sim_path", "bench_csv"], {"kind": {"type": "string", "enum": ["time", "bode"]},
           "sim_path": _STRING, "bench_csv": _STRING, "sim_signal": _STRING, "bench_col": _STRING}),
 ]
+
+
+# A trimmed public distribution may intentionally ship only the eight original tools.
+if (os.getenv("SIM_YS_DISABLE_SIL") != "1" and (ROOT / "tools/sil_service/contract.py").is_file()
+        and (ROOT / "tools/system_sil/project.py").is_file()):
+    try:
+        from tools.sil_service.contract import TOOLS as SIL_TOOLS
+    except ModuleNotFoundError as exc:
+        if exc.name != "jsonschema":
+            raise
+        print("System SIL disabled. Install sim-ys[mcp] for schema validation.", file=sys.stderr)
+    else:
+        TOOL_SCHEMAS.extend(SIL_TOOLS)
+
+
+def sil_call(name, args, cancel_event=None):
+    from tools.sil_service.service import call
+    return call(name, args, cancel_event)

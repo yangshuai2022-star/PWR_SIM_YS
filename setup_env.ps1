@@ -49,7 +49,7 @@ if (Test-Path "lib\sim_ys_core.dll") {
     Write-Host ""
     Write-Host "Setup complete! Next steps:"
     Write-Host "  .venv\Scripts\sim-ys.exe demo list"
-    Write-Host "  .venv\Scripts\sim-ys.exe workbench --open"
+    Write-Host "  .venv\Scripts\python.exe tools\run_r21_demo.py"
     Write-Host "  .venv\Scripts\sim-ys.exe scope --companion"
 } else {
     Write-Warning "lib\sim_ys_core.dll is not bundled in git source checkout yet."

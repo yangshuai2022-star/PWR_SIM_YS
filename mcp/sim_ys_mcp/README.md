@@ -1,37 +1,44 @@
 # SIM_YS MCP
 
-Run the local stdio server from the SIM_YS checkout with Python 3.10 or later
-and NumPy. Use a Python environment without a separate package named `mcp`
-so it can resolve this checkout's `mcp` namespace. The simulation tools use
-the existing C runner build workflow.
+Run the local stdio server from the extracted R21 folder with Python
+3.10 or later. Install the optional MCP dependencies and start the stable CLI
+entrypoint; no separate MCP SDK is required. The simulation tools use the
+existing C runner build workflow.
 Virtual FRA uses the repository's `power_control_tools` stack, which requires
 SciPy. The server accepts newline-delimited JSON-RPC and Content-Length frames.
 [MCP stdio specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
 
 ```sh
 cd /absolute/path/to/SIM_YS
-python3 -m mcp.sim_ys_mcp.server
+pip install -e '.[mcp]'
+sim-ys mcp
 ```
+
+With dependencies installed, this edition exposes 15 tools. The seven System SIL
+tools are `sim_capabilities`, `sim_project_inspect`, `sim_system_prepare`,
+`sim_system_run`, `sim_inspect_event`, `sim_system_explore` and `sim_system_handoff`.
+See [registration](../../DC/SYSTEM_SIL_R19.md) and [exploration](../../DC/SYSTEM_SIL_R20_R21.md).
+Set `SIM_YS_DISABLE_SIL=1` only for compatibility with the eight base tools.
 
 ## Client registration
 
-Replace the two absolute paths below with your checkout and Python interpreter.
-Use an interpreter from the same environment you use for the SIM_YS CLI tools.
+Replace the two absolute paths below with your checkout and the `sim-ys`
+executable in the environment where you installed `.[mcp]`.
 
 **Claude Code**. Run the registration command from your project.
 [Claude Code MCP setup](https://code.claude.com/docs/en/mcp)
 
 ```sh
-claude mcp add --env PYTHONPATH=/absolute/path/to/SIM_YS --transport stdio sim-ys \
-  -- /absolute/path/to/python3 -m mcp.sim_ys_mcp.server
+claude mcp add --transport stdio sim-ys \
+  -- /absolute/path/to/sim-ys mcp
 ```
 
 **Codex**. Add the entry to `~/.codex/config.toml`.
 
 ```toml
 [mcp_servers.sim-ys]
-command = "/absolute/path/to/python3"
-args = ["-m", "mcp.sim_ys_mcp.server"]
+command = "/absolute/path/to/sim-ys"
+args = ["mcp"]
 cwd = "/absolute/path/to/SIM_YS"
 tool_timeout_sec = 900
 ```
@@ -46,9 +53,9 @@ tool_timeout_sec = 900
 {
   "mcpServers": {
     "sim-ys": {
-      "command": "/absolute/path/to/python3",
-      "args": ["-m", "mcp.sim_ys_mcp.server"],
-      "env": {"PYTHONPATH": "/absolute/path/to/SIM_YS"}
+      "command": "/absolute/path/to/sim-ys",
+      "args": ["mcp"],
+      "cwd": "/absolute/path/to/SIM_YS"
     }
   }
 }

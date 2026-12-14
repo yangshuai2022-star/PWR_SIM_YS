@@ -1,0 +1,27 @@
+{
+  "sources":["supervisor.c"],
+  "headers":["supervisor.h"],
+  "bindings":{
+    "init":"Power_Init",
+    "trip":"Power_Trip",
+    "task":"Power_Task",
+    "task_args":["run","reset","trip_pin"],
+    "state":"Power_State",
+    "permit":"Power_Enabled",
+    "latched":"Power_Latched"
+  },
+  "states":{"0":"停机","1":"运行","2":"故障"},
+  "case":{
+    "vin":18, "peak_a":2.5, "max_step_ns":5000,
+    "noise_a":4, "pulse_ns":2347, "half_width_ns":5,
+    "task_ns":5000, "reset_ns":20000, "stop_ns":60000,
+    "restart_ns":80000, "end_ns":110000
+  },
+  "checks":[
+    [0,{"state":1,"permit":1}],
+    [5000,{"state":2,"latch":1,"gate":0}],
+    [20000,{"state":1,"latch":0}],
+    [60000,{"state":0,"gate":0}],
+    [80000,{"state":1,"permit":1}]
+  ]
+}

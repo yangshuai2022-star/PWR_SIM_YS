@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass, field
 import json
+import shlex
 from pathlib import Path
 import subprocess
 import sys
@@ -273,17 +274,15 @@ def find_project_artifacts(
 
 def build_mcp_snippets(repo_root: Path, python_exe: str | None = None) -> dict[str, str]:
     py = (python_exe or sys.executable).replace("\\", "/")
-    root_str = str(repo_root.resolve()).replace("\\", "/")
+    script = (repo_root.resolve() / "python/sim_ys/mcp_server.py").as_posix()
     return {
         "Claude Code": (
-            f"claude mcp add --env PYTHONPATH={root_str} --transport stdio sim-ys \\\n"
-            f"  -- {py} -m mcp.sim_ys_mcp.server"
+            f"claude mcp add --transport stdio sim-ys -- {shlex.quote(py)} {shlex.quote(script)}"
         ),
         "Codex (~/.codex/config.toml)": (
             "[mcp_servers.sim-ys]\n"
-            f'command = "{py}"\n'
-            'args = ["-m", "mcp.sim_ys_mcp.server"]\n'
-            f'cwd = "{root_str}"\n'
+            f"command = {json.dumps(py, ensure_ascii=False)}\n"
+            f"args = {json.dumps([script], ensure_ascii=False)}\n"
             "tool_timeout_sec = 900"
         ),
         "Cursor (.cursor/mcp.json)": json.dumps(
@@ -291,8 +290,7 @@ def build_mcp_snippets(repo_root: Path, python_exe: str | None = None) -> dict[s
                 "mcpServers": {
                     "sim-ys": {
                         "command": py,
-                        "args": ["-m", "mcp.sim_ys_mcp.server"],
-                        "env": {"PYTHONPATH": root_str},
+                        "args": [script],
                     }
                 }
             },
@@ -304,8 +302,7 @@ def build_mcp_snippets(repo_root: Path, python_exe: str | None = None) -> dict[s
                 "mcpServers": {
                     "sim-ys": {
                         "command": py,
-                        "args": ["-m", "mcp.sim_ys_mcp.server"],
-                        "env": {"PYTHONPATH": root_str},
+                        "args": [script],
                     }
                 }
             },
@@ -360,19 +357,25 @@ class McpConfigDialog(QtWidgets.QDialog):
         self._status.setText(f"已复制 {name} 配置")
 
     def _verify_mcp(self) -> None:
-        proc = subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                "from mcp.sim_ys_mcp import tools_impl as m; print('MCP_OK tools=' + str(len(m.TOOL_SCHEMAS)))",
-            ],
-            cwd=self._repo_root,
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        )
-        self._status.setText(proc.stdout.strip() if proc.returncode == 0 else f"失败: {proc.stderr.strip()}")
+        messages = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+             "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                        "clientInfo": {"name": "companion", "version": "1"}}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        ]
+        try:
+            proc = subprocess.run(
+                [sys.executable, str(self._repo_root / "python/sim_ys/mcp_server.py")],
+                input="".join(json.dumps(m) + "\n" for m in messages),
+                cwd=self._repo_root, capture_output=True, text=True, timeout=15, check=True,
+            )
+            replies = [json.loads(line) for line in proc.stdout.splitlines()]
+            names = {t["name"] for t in replies[-1]["result"]["tools"]}
+            self._status.setText(f"MCP_OK tools={len(names)}")
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError) as exc:
+            self._status.setText(f"连接失败 {exc}")
+
 
 
 class CompanionWindow(QtWidgets.QMainWindow):

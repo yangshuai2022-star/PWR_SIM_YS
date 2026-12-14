@@ -1,0 +1,19 @@
+{
+  "base_case": "first_run",
+  "strategy": "bracket",
+  "axes": [
+    {
+      "name": "pin_width",
+      "target": "pulse_width_ns",
+      "event_key": "pin",
+      "occurrence": 1,
+      "min": 500000,
+      "max": 1500000,
+      "coarse_step": 250000,
+      "tolerance": 5000
+    }
+  ],
+  "max_runs": 40,
+  "shrink": true,
+  "compare_selected": true
+}

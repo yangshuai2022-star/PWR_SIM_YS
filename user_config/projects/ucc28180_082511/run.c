@@ -47,7 +47,7 @@ int main(int argc,char **argv)
     int prev_gate=0;
     unsigned long edges=0;
     const double windows[][2]={{.78,.82},{.94,.98}};
-    struct Window { double length,vsum,vsq,isq,pin,high,ilpeak,energy_out; } stats[2]={{0},{0}};
+    struct Window { double length,vsum,vsq,isq,pin,high,ilpeak,energy_out; } stats[2]={0};
     const double rlo=11350, rhi=1.8e6;
     const double fb_alpha=-expm1(-dt/((rhi*rlo/(rhi+rlo))*100e-12));
     WfsWriter *w=wfs_writer_create("UCC28180 continuous behavioral reconstruction",3);

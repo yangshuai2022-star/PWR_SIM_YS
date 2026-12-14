@@ -1,24 +1,17 @@
-# PWR_SIM_YS
+# PWR_SIM_YS · System SIL R21 offline distribution
 
-[简体中文](README.md) | **English**
+**[Download R21 for offline distribution (ZIP, 5.6 MiB)](https://github.com/yangshuai2022-star/PWR_SIM_YS/raw/main/releases/PWR_SIM_YS_R21_2158ae2_Offline.zip)**　[简体中文](README.md)
 
-> **Platform update (2026-12-12)** This update includes the macOS Apple Silicon solver and executables, along with cross-platform source changes. The bundled Windows x64 DLL, LIB and EXE files remain at `4dccadd`. For reproducible Windows runs, use the [complete earlier snapshot](https://github.com/yangshuai2022-star/PWR_SIM_YS/tree/4dccadd) to keep tools and binaries in sync.
+SHA-256　`23e81f130c2ca06f5976486c1b0d02aa4ac5bdfa76789030fcc91b6b4420e7e7`
 
-> **AI-First Switching Power Supply & Digital Control Verification Engine (AI-First CAE · Release `v0.3.2`)**
-
-Unlike commercial GUI simulators built for human mouse clicks (PLECS / SIMPLIS / LTspice / Simulink), **PWR_SIM_YS** is engineered from the ground up as an **AI-Agent-native CAE kernel**: **text-contract driven (`sim_spec.v1`) + pure-C99 millisecond headless execution + causal structured `diagnosis.v1` JSON (`< 4 KB`) + 8-tool local `sim-ys-mcp` server + hardware-faithful DSP & bounded C2000 SIL adapters**. Engineers lock the topology, hardware bounds, and acceptance redlines; AI iterates on C99 control laws, runs concurrent scenario matrices and 240-pt Virtual FRA, diagnoses root causes, and delivers signed HTML + `.wfs` evidence for human Workbench/Scope sign-off.
-
-![Python](https://img.shields.io/badge/Python-%3E%3D3.10-blue)
-![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20arm64-black)
-![Windows](https://img.shields.io/badge/Windows%2011-x64%20(Ready)-0078D6)
-[![GitHub Release](https://img.shields.io/github/v/release/yangshuai2022-star/PWR_SIM_YS)](https://github.com/yangshuai2022-star/PWR_SIM_YS/releases/latest)
-![License](https://img.shields.io/badge/License-Open--Core%20Non--Commercial-orange)
-
-TR-BDF2 Stiff ODE · POP Steady-State · Sparse LU · MNA-DAE Netlists · Energy & Zeno V&V · Continuous ABM & Logic · DSP EventTrace & Fault Injection · C2000 F28004x/F280039C SIL · 240-pt Virtual FRA · Exact H(z) & C99 · 8-Tool `sim-ys-mcp` · Unified `sim-ys` CLI · 3D Magnetics (OpenMagnetics/MAS · 128³ · Dual-3D Scope) · macOS arm64 + Windows 11 x64
-
-**PWR_SIM_YS** is the Open-Core switching-level digital-control co-simulation workspace developed by **Yang Shuai (杨帅)**, author of [**power-design-toolkit**](https://github.com/yangshuai2022-star/power-design-toolkit).
-
----
+Extract the full folder and open [the local getting-started guide](DC/00_START_HERE.html).
+The public base is `733a47c` with generic System SIL features from `2158ae2`.
+The macOS arm64 build was exercised locally. Windows binaries remain at `4dccadd` and were checked statically.
+This archive does not bundle Python, wheels or a compiler. Use the extracted tree with an editable install.
+Set CC to GNU GCC and run `python tools/run_r21_demo.py` in the configured virtual environment.
+Open the reported index.html. The demo exercises all seven System SIL tools in addition to the eight available base tools.
+Use Scope for waveforms. The separate Workbench launcher is not included.
+Keep both [source](LICENSE) and [binary](CORE_BINARY_LICENSE.md) licenses.
 
 ## Runnable Reference Simulations
 
@@ -197,7 +190,7 @@ If Scope is installed, open the same WFS and choose **Waveform Measurements → 
 
 ```mermaid
 flowchart TD
-    A["sim_spec.v1 Contract<br/>(Scenarios + locked_hardware + Assertions)"] --> B["sim-ys-mcp (8 Tools + BudgetGuard)<br/>sim-ys run / tools/run_matrix.py"]
+    A["sim_spec.v1 Contract<br/>(Scenarios + locked_hardware + Assertions)"] --> B["sim-ys-mcp (15 Tools + BudgetGuard)<br/>sim-ys run / tools/run_matrix.py"]
     C["User C99 Control / Bounded C2000 SIL<br/>02_user_controller.h / --ctrl-plugin"] --> D["DSP Peripheral Layer (peripherals/)<br/>EventTrace + FaultInject + Virtual FRA Probe"]
     E["Declarative MNA Netlists / 03_user_plant.c<br/>template_mna / Boost / LLC / DAB + ABM"] --> F["Open-Core Kernel libsim_ys_core<br/>TR-BDF2 / POP / Sparse LU / .ckpt / Energy+Zeno V&V"]
     B --> D
@@ -205,7 +198,7 @@ flowchart TD
     F --> G["diagnosis.v1 (&lt;4 KB Causal Report)<br/>+ Single-File .wfs + 240-pt Virtual FRA"]
     G --> H{"AI Auto-Tuning & Dual-Tolerance Replay<br/>(--auto-design 3P3Z & --verify-convergence)"}
     H -->|FAIL| B
-    H -->|PASS| I["compare_bench.py + Offline Sign-Off HTML<br/>Unified Workbench (sim-ys workbench) & Scope (sim-ys scope)"]
+    H -->|PASS| I["compare_bench.py + Offline Sign-Off HTML<br/>Scope (sim-ys scope)"]
 ```
 
 ### Measured Example: `48 V -> 12 V` Synchronous Buck VMC (`100 kHz`, `5 µs` ISR, `50 ns` Deadband, `4 Ω -> 2 Ω` Load Step)
@@ -229,8 +222,7 @@ Verified end-to-end with [`user_config/projects/demo_buck_48v12v/`](user_config/
 | Module | Capabilities | Location / Entry Point |
 | :--- | :--- | :--- |
 | **AI-First Contracts & Causal `Physics Eye`** | `sim_spec.v1` schema checks (`locked_hardware`, hard/soft assertions), `run_matrix.py` concurrent scenario runner (supporting `user_config`, `mna_demo`, `ucc28180_c`), `diagnose_run.py` + `physics_eye.py` `< 4 KB` `diagnosis.v1` JSON, `--verify-convergence`, and `DspEventTrace` | [`user_config/sim_spec.schema.json`](user_config/sim_spec.schema.json), [`tools/schemas/diagnosis.schema.json`](tools/schemas/diagnosis.schema.json), [`tools/physics_eye.py`](tools/physics_eye.py), [`tools/run_matrix.py`](tools/run_matrix.py), [`peripherals/dsp_event_trace.h`](peripherals/dsp_event_trace.h) |
-| **Native MCP Server, Preflight & Guardrails** | 8 stdio JSON-RPC tools (`sim_validate`, `sim_run`, `sim_run_matrix`, `sim_fra`, `sim_inspect_window`, `sim_compare`, `sim_pack_review`, `sim_compare_bench`), `physical_preflight`, Poka-Yoke diagnostics & `BudgetGuard` / `Doom-Loop Guard` | [`mcp/sim_ys_mcp/`](mcp/sim_ys_mcp/README.md), [`tools/ai_tuning_demo.py`](tools/ai_tuning_demo.py) |
-| **Unified Workbench & Scope (with Companion Mode)** | Converged desktop entrypoints: `sim-ys workbench` (modeling/review/TI demos) + `sim-ys scope` (A/B cursors `Δt, 1/Δt, Δy`, RMS/AVG/P2P/THD/FFT, bench CSV overlay & `--companion` live sign-off view) | [`tools/open_workbench.py`](tools/open_workbench.py), [`tools/open_scope.py`](tools/open_scope.py), [`tools/compare_bench.py`](tools/compare_bench.py), `scope/` |
+| **Native MCP Server, Preflight & Guardrails** | 8 base stdio JSON-RPC tools (`sim_validate`, `sim_run`, `sim_run_matrix`, `sim_fra`, `sim_inspect_window`, `sim_compare`, `sim_pack_review`, `sim_compare_bench`), `physical_preflight`, Poka-Yoke diagnostics & `BudgetGuard` / `Doom-Loop Guard` | [`mcp/sim_ys_mcp/`](mcp/sim_ys_mcp/README.md), [`tools/ai_tuning_demo.py`](tools/ai_tuning_demo.py) |
 | **3D Magnetics & Dual-3D Scope A/B** | OpenMagnetics/MAS 7-family cores + STEP; `128³` zero-aliasing `2n-FFT` + distributed gaps; partitioned 3D-iGSE core loss, 50 Hz PFC line integration, Litz/Dowell AC copper loss, two-winding coupling & Scope `MagneticDock` freeze A/B compare | [`tools/magnetic_grid.py`](tools/magnetic_grid.py), [`tools/magnetic_design.py`](tools/magnetic_design.py), [`tools/magnetic_loss.py`](tools/magnetic_loss.py), [`tools/run_magnetic_demo_cases.py`](tools/run_magnetic_demo_cases.py), [`scope/waveform_scope/magnetic_view.py`](scope/waveform_scope/magnetic_view.py) |
 | **Bounded C2000 Host SIL & Fault Injection** | Host-side adapters for declared F28004x and F280039C peripheral subsets (verify coverage via `sim-ys preflight --device f280049c`); injectable ISR jitter, stuck ADC, and dropped PWM pulses | [`DC/MCU_PERIPHERAL_SIL.md`](DC/MCU_PERIPHERAL_SIL.md), [`mcu_adapters/c2000_f28004x/`](mcu_adapters/c2000_f28004x/README.md), [`peripherals/dsp_fault_inject.h`](peripherals/dsp_fault_inject.h) |
 | **Zero-ODE Declarative MNA, SIL Plugins & SVG** | Edit circuits in JSON without writing C ODEs: `user_config/template_mna/` + `bin/mna_netlist_runner` (supports `--ctrl-plugin`, `voltage_pi`, `voltage_pfm_pi`, `voltage_ps_pi`) and declarative SVG schematic rendering | [`user_config/template_mna/`](user_config/template_mna/README.md), [`peripherals/dsp_circuit_bridge.h`](peripherals/dsp_circuit_bridge.h), [`tools/render_mna_svg.py`](tools/render_mna_svg.py) |
@@ -239,72 +231,6 @@ Verified end-to-end with [`user_config/projects/demo_buck_48v12v/`](user_config/
 | **240-pt Virtual FRA & Exact $H(z)$** | Zero-`malloc` C99 `3x3` quadrature demodulator, auto back-off, phase unwrap, `Fc/PM/GM/Ms/Mt`, controller de-embedding & `3P3Z` C99 codegen; exact `SimDiscreteTf` | [`tools/fra_sweep.py`](tools/fra_sweep.py), `control/`, `power_control_tools/` |
 | **Unified CLI, Config Migration & Convergence Diagnostics** | `pyproject.toml` installs `sim-ys` with zero `PYTHONPATH`; `sim-ys preflight` audits environment/tolerances/MCU SIL, `sim-ys migrate` converts legacy/MNA/demo configs to `sim_spec.v1`, `sim-ys diagnose --explain-failure` pinpoints hot nodes on solver failure | [`pyproject.toml`](pyproject.toml), [`tools/agent_preflight.py`](tools/agent_preflight.py), [`tools/migrate_config.py`](tools/migrate_config.py) |
 | **Continuous ABM / Logic & Examples** | Op-amps, OTAs, hysteresis comparators, ZCDs, `TABLE/FREQ` convolution, digital logic primitives, Step-by-Step template, UCC28180 PFC, and B2 `--ctrl-plugin` | [`devices/`](devices/abm/abm_blocks.c), [`DC/ANALOG_ABM.md`](DC/ANALOG_ABM.md), [`user_config/projects/ucc28180_082511/`](user_config/projects/ucc28180_082511) |
-
----
-
-## 3. Open-Core Architecture, Platforms & Licensing
-
-| Platform | Status | How to Obtain & Run |
-| :--- | :--- | :--- |
-| **macOS Apple Silicon (`arm64`)** | **Clone & run out of the box** | Pre-built sanitized `lib/libsim_ys_core.dylib`, `lib/libsim_ys_abm.a`, and `bin/*` (including `mna_netlist_runner`) are bundled in the repo |
-| **Windows 11 x64 (`x86_64`)** | **Clone & run out of the box (and Release zip)** | Pre-built MSVC `lib/sim_ys_core.dll`, `lib/sim_ys_core.lib`, `lib/sim_ys_abm.lib`, and `bin/*.exe` are bundled in the repo (also in [Releases](https://github.com/yangshuai2022-star/PWR_SIM_YS/releases)) |
-
-> **Licensing & Enterprise Evaluation ([LICENSE](LICENSE) / [CORE_BINARY_LICENSE.md](CORE_BINARY_LICENSE.md))**:
-> - **Free (no prior approval required)**: personal study, academic research, university teaching, and **internal technical evaluation, feasibility prototyping (PoC), and accuracy benchmarking by enterprise engineers** (outside commercial product delivery or production toolchains);
-> - **Commercial authorization**: commercial product development/delivery, production enterprise toolchains/CI, paid SaaS/consulting deliverables, or commercial redistribution require prior written authorization from the author;
-> - **No reverse engineering**: reverse engineering, decompilation, or ABI bypassing of `sim_ys_core` is strictly prohibited.
->
-> <details>
-> <summary>Commercial Authorization & Enterprise Support Contact Template</summary>
->
-> Send to `maileyang@qq.com` (or WeChat `maileyang`):
-> - Organization / Team:
-> - Target topologies & use case (e.g. Buck/LLC/DAB/PFC simulation, C2000 SIL, custom integration):
-> - Seat count & deployment mode (workstation / internal CI):
-> - Target timeline & summary:
->
-> </details>
-
----
-
-## 4. Environment Setup
-
-See [**Setup & Troubleshooting Guide (`DC/SETUP_GUIDE.md`)**](DC/SETUP_GUIDE.md) for full details.
-
-### macOS Apple Silicon (`arm64`)
-
-Requires **Python >= 3.10** (note: macOS system `/usr/bin/python3` is 3.9 and lacks `PySide6`/`scipy`; install 3.12 via `brew install python@3.12` if needed):
-
-```sh
-git clone https://github.com/yangshuai2022-star/PWR_SIM_YS.git
-cd PWR_SIM_YS
-
-# Create .venv, install dependencies + editable sim-ys CLI, clear quarantine attributes, and run self-check
-./setup_env.sh
-```
-
-<details>
-<summary>Manual equivalent commands (without setup_env.sh)</summary>
-
-```sh
-python3.12 -m venv .venv
-.venv/bin/python -m pip install --upgrade pip
-.venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python -m pip install --no-build-isolation --no-deps -e .
-xattr -dr com.apple.quarantine lib bin
-```
-
-</details>
-
-### Windows 11 x64
-
-```powershell
-git clone https://github.com/yangshuai2022-star/PWR_SIM_YS.git
-cd PWR_SIM_YS
-# Prebuilt sim_ys_core.dll / sim_ys_core.lib / sim_ys_abm.lib and bin/*.exe are bundled in the repo
-# Initialize Python >= 3.10 environment and install sim-ys CLI
-.\setup_env.ps1
-```
 
 ---
 
@@ -363,7 +289,6 @@ cd PWR_SIM_YS
 .venv/bin/sim-ys migrate configs/boost_mna_netlist.json --out boost_spec.json
 
 # 3) Launch Workbench or Scope (add --companion for live AI sign-off view)
-.venv/bin/sim-ys workbench --open
 .venv/bin/sim-ys scope --companion
 ```
 
@@ -386,7 +311,7 @@ cmake --build build_out --parallel
 ```text
 PWR_SIM_YS/
 ├── pyproject.toml            # Python packaging & unified sim-ys CLI entrypoint
-├── mcp/sim_ys_mcp/           # 8-tool local stdio MCP server, locked_hardware guard & BudgetGuard rollback
+├── mcp/sim_ys_mcp/           # 15-tool local stdio MCP server, locked_hardware guard & BudgetGuard rollback
 ├── user_config/              # sim_spec.schema.json, template_mna/, template_step_by_step/, demo_buck_48v12v & ucc28180_082511
 ├── mcu_adapters/             # Bounded C2000 F28004x / F280039C host SIL adapters & coverage manifest
 ├── include/sim_ys/           # Public Open-Core C ABI headers (102 exported symbols)
@@ -414,7 +339,7 @@ PWR_SIM_YS/
 - [Reproducible V&V Accuracy & Runtime Baseline (`DC/VV_BENCHMARK.md`)](DC/VV_BENCHMARK.md)
 - [Runnable TI reference simulations (`DC/TI_REFERENCE_DEMOS.md`)](DC/TI_REFERENCE_DEMOS.md)
 - [Zero-ODE MNA Starter Template (`user_config/template_mna/README.md`)](user_config/template_mna/README.md)
-- [MCP Server Setup & 8-Tool Reference (`mcp/sim_ys_mcp/README.md`)](mcp/sim_ys_mcp/README.md)
+- [MCP Server Setup & 15-Tool Reference (`mcp/sim_ys_mcp/README.md`)](mcp/sim_ys_mcp/README.md)
 - [MCU Peripheral SIL Scope (`DC/MCU_PERIPHERAL_SIL.md`)](DC/MCU_PERIPHERAL_SIL.md) · [F28004x Adapter (`mcu_adapters/c2000_f28004x/README.md`)](mcu_adapters/c2000_f28004x/README.md)
 - [`sim_spec.v1` JSON Schema](user_config/sim_spec.schema.json) · [`diagnosis.v1` JSON Schema](tools/schemas/diagnosis.schema.json)
 - [Setup & Troubleshooting (`DC/SETUP_GUIDE.md`)](DC/SETUP_GUIDE.md) · [Step 1–4 Manual (`DC/USER_CONFIG_MANUAL.md`)](DC/USER_CONFIG_MANUAL.md)
@@ -422,18 +347,6 @@ PWR_SIM_YS/
 - [SIMPLIS Netlist to Modifiable C Circuit: UCC28180 PFC (`DC/SIMPLIS_TO_C_UCC28180.md`)](DC/SIMPLIS_TO_C_UCC28180.md)
 - [AI Agent Decision Tree & Rules (`AGENTS.md`)](AGENTS.md) · [Peripheral Modeling Guide (`DC/AGENT_WORKFLOW_GUIDE.md`)](DC/AGENT_WORKFLOW_GUIDE.md)
 - [Open-Shell License (`LICENSE`)](LICENSE) · [Core Binary License (`CORE_BINARY_LICENSE.md`)](CORE_BINARY_LICENSE.md)
-
----
-
-## 8. Verification Scope & Engineering Boundaries
-
-- **Verified**:
-  - All 4 Open-Core security and isolation gates pass (102-symbol allowlist, sanitized binaries, zero core solver sources in archive, isolated consumer `pip install` + `sim-ys` CLI + `public_CMakeLists.txt` + all 28 public TI reference scenarios);
-  - Reproducible V&V benchmark (`sim-ys vv`) verifies TR-BDF2 energy conservation (`0.0029%` RLC / `0.1015%` Buck), Buck VMC/PCMC regulation and 50 ns deadband, MNA Boost dual-tolerance drift (`0.03 mV`), LLC/DAB, and Virtual FRA;
-  - All 44 magnetic regression tests (`test_magnetic_*.py`) pass alongside verified Buck (`PQ 35/35`), PFC (`E 65/32/27`), and 800W LLC (`PQ 40/40` concentric vs interleaved, zero reciprocity error) demo cases.
-- **Explicit Boundaries**:
-  - Models assume declared lumped circuit parameters (plus explicit `Coss`/`Ron`/ESR), and 3D magnetics use a **linear isotropic permeability magnetostatic reference field**; **simulation PASS does not certify physical PCB/magnetic prototype layout, LCR leakage, nonlinear saturation, thermal margins, EMI/EMC, or high-voltage isolation**;
-  - Use `user_config/template_mna/` for zero-ODE JSON topologies and `user_config/template_step_by_step/` for custom C state-space models.
 
 ---
 

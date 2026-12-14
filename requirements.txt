@@ -2,3 +2,7 @@ numpy>=1.24
 scipy>=1.11
 PySide6>=6.6
 pyqtgraph>=0.13
+jsonschema>=4.18
+pycparser>=2.21
+setuptools>=77
+wheel

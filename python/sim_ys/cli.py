@@ -178,9 +178,8 @@ def main(argv: list[str] | None = None) -> int:
     if cmd in tool_map:
         return _run_tool(tool_map[cmd], rest)
     if cmd == "mcp":
-        repo = find_repo_root()
-        proc = subprocess.run([sys.executable, "-m", "mcp.sim_ys_mcp.server", *rest], env=_sub_env(repo))
-        return proc.returncode
+        from .mcp_server import main as serve
+        return serve()
     print(f"sim-ys: unknown command {cmd!r}\n\n{USAGE.strip()}", file=sys.stderr)
     return 2
 
