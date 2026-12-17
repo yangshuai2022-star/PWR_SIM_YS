@@ -1,0 +1,43 @@
+{
+  "model": "pfc_dab",
+  "sources": ["context_controller.c"],
+  "headers": ["context_controller.h", "board_hal.h"],
+  "include_dirs": ["."],
+  "defines": [],
+  "periods_ns": {"frame": 5000000, "system": 1000000, "pfc": 20000, "dab": 40000},
+  "context_adapter": {
+    "header": "context_controller.h",
+    "hal_header": "board_hal.h",
+    "context": {"type": "PowerNode", "object": "g_power_node"},
+    "clock": {"field": "g_power_node.now_us", "unit": "us"},
+    "init": {"function": "FirmwareStart"},
+    "receive": {"function": "FirmwareReceive", "args": ["context", "request", "reset", "us"]},
+    "callbacks": {
+      "register": "BoardRegister",
+      "type": "BoardCallback",
+      "channels": {"supervise": 3, "pfc": 5, "dab": 6, "trip": 9}
+    },
+    "samples": {
+      "bus_v": {"reader": "BoardReadBusCode", "c_type": "uint16_t", "unit": "V", "gain": 8.192, "offset": 0.0, "round": "nearest", "min": 0, "max": 4095},
+      "output_v": {"reader": "BoardReadOutputCode", "c_type": "uint16_t", "unit": "V", "gain": 64.0, "offset": 0.0, "round": "nearest", "min": 0, "max": 4095}
+    },
+    "outputs": {
+      "pfc_w": {"writer": "BoardWritePfcWatts", "c_type": "uint16_t", "unit": "W", "gain": 1.0, "offset": 0.0, "min": 0, "max": 5000},
+      "shift": {"writer": "BoardWriteShiftQ15", "c_type": "uint16_t", "unit": "q15", "gain": 0.000030517578125, "offset": 0.0, "min": 0, "max": 16384},
+      "pfc_enable": {"writer": "BoardSetPfcGate", "polarity": "active_high"},
+      "dab_enable": {"writer": "BoardSetDabGate", "polarity": "active_high"},
+      "block": {"writer": "BoardBlockGates"}
+    },
+    "reads": {
+      "system": "g_power_node.mode",
+      "stage": "g_power_node.step",
+      "fault": "g_power_node.fault",
+      "feed": "g_power_node.precharge",
+      "latched": "g_power_node.latched",
+      "reference_v": {"source": "g_power_node.target_code", "unit": "V", "gain": 0.015625, "offset": 0.0}
+    }
+  },
+  "names": {"2": "停机", "9": "预充", "17": "PFC 启动", "31": "DAB 软启动", "44": "运行", "91": "锁存故障"},
+  "edges": [[2,9],[9,17],[17,31],[31,44],[44,91],[31,91],[17,91],[9,91],[91,2],[44,2],[31,2],[17,2],[9,2],[2,91]],
+  "forbid": [{"latched": 1, "gate": 1}, {"pin": 1, "gate": 1}]
+}

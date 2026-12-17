@@ -41,8 +41,7 @@ Discover available tools via `tools/list`. Start with `sim_capabilities({})` whe
 Match the user's firmware alias and active build. On `OK`, use `data.intake.tool` and
 its prefilled arguments, supplying only the listed needs. Resolve missing prerequisites
 before proceeding. Distinguish static reachability, Host task dispatch and measured events.
-Trusted full-source checkouts provide `DC/SYSTEM_SIL_R19.md` and `sim-ys mcp` after
-`pip install -e '.[mcp]'`. The public edition has no System SIL backend.
+Both `SIM_YS` and `PWR_SIM_YS` provide `DC/SYSTEM_SIL_R19.md`, `tools/sil_service/`, `tools/system_sil/`, and `sim-ys mcp` after `pip install -e '.[mcp]'`.
 Use `SIM_YS_DISABLE_SIL=1` only to test the legacy route.
 
 | User Request / Task | Route & Mandatory Entry | Primary Command |

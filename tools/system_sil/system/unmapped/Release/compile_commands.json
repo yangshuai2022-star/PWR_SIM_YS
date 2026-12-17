@@ -1,0 +1,1 @@
+[{"directory":".","file":"board.c","arguments":["cc","-DREADY_CODE=2810","-DMASK_IRQ=0","-c","board.c"]}]
