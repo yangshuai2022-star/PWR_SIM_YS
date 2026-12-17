@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TI SDK 项目目录 · SIM_YS</title>
+<style>
+:root { color-scheme: light; --text:#192e36; --muted:#4d636b; --line:#d9e3e4; --paper:#f6f9f9; --accent:#08675f; --accent-light:#e7f5f1; --warning:#8c4a15; font:15px/1.55 system-ui,"PingFang SC","Microsoft YaHei",sans-serif; }
+* { box-sizing:border-box; } body { margin:0; color:var(--text); background:var(--paper); } h1,h2,p,dl,dd { margin:0; } h1 { font-size:clamp(1.8rem,4vw,2.75rem); letter-spacing:-.045em; line-height:1.14; } h2 { font-size:1.12rem; } p,small { color:var(--muted); } button,input,select { font:inherit; } button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible { outline:2px solid #12857a; outline-offset:3px; }
+.wrap { width:min(1320px,100% - 64px); margin-inline:auto; } .masthead { background:#fff; border-bottom:1px solid var(--line); } .masthead-inner,.brand,.toolbar,.actions { display:flex; align-items:center; flex-wrap:wrap; gap:10px; } .masthead-inner { min-height:66px; justify-content:space-between; } .brand { gap:13px; font-weight:700; } .wordmark { color:var(--accent); font:750 1.12rem ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; letter-spacing:-.085em; } .brand-name { border-inline-start:1px solid var(--line); color:var(--muted); font-weight:550; padding-inline-start:13px; }
+main { padding-block:32px 56px; } .hero { display:flex; justify-content:space-between; gap:16px; align-items:end; margin-bottom:26px; } .hero p { margin-top:8px; } .button,select,input { min-height:36px; border:1px solid #bacccc; border-radius:6px; padding:6px 10px; background:#fff; color:var(--text); } .button { display:inline-flex; align-items:center; justify-content:center; font-weight:630; text-decoration:none; cursor:pointer; } .button:hover { background:#f0f6f5; }
+.stack { display:grid; gap:16px; } .card { min-width:0; background:#fff; border:1px solid var(--line); border-radius:10px; } .card-head { padding:16px 19px; border-bottom:1px solid var(--line); } .card-head p { margin-top:3px; font-size:.91rem; } .filters { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; padding:16px 19px; } .filters label { display:grid; gap:4px; color:var(--muted); } .summary { padding:12px 19px; background:#f8fbfa; border-top:1px solid var(--line); color:var(--muted); } .notice { padding:12px 19px; border-left:3px solid #b57b33; background:#fff9ef; color:#735020; } .table-scroll { overflow:auto; } table { width:100%; border-collapse:collapse; font-size:.91rem; } th,td { text-align:start; padding:9px 15px; vertical-align:top; border-bottom:1px solid #eaf0ef; overflow-wrap:anywhere; } thead { color:var(--muted); background:#f7faf9; } code { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:.88em; } .empty { padding:18px 19px; color:var(--muted); } .facts { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; padding:16px 19px; } .fact { padding:9px 11px; border:1px solid var(--line); border-radius:6px; background:#f6faf9; } .fact dt { color:var(--muted); font-size:.81rem; } .fact dd { margin-top:2px; overflow-wrap:anywhere; } [hidden] { display:none!important; }
+@media (max-width:720px) { .wrap { width:calc(100% - 28px); } .masthead-inner { padding-block:9px; } .brand-name { display:none; } .hero { align-items:start; flex-wrap:wrap; } .filters { grid-template-columns:1fr; } }
+@media (min-width:900px) { .filters { grid-template-columns:repeat(4,minmax(0,1fr)); } }
+.demo-controls { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto; gap:12px; align-items:end; padding:16px 19px; } .demo-controls label { display:grid; gap:4px; } .demo-controls select { width:100%; } .demo-details { padding:0 19px 14px; } .demo-details a { margin-left:.6em; color:var(--accent); } .demo-result { border-top:1px solid var(--line); padding:14px 19px; } .demo-result .facts { padding:12px 0; } .demo-result .actions { margin-top:12px; } .demo-result ul { margin:10px 0 0; padding-inline-start:24px; } button:disabled { opacity:.65; cursor:wait; } @media (max-width:720px) { .demo-controls { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<header class="masthead"><div class="wrap masthead-inner">
+  <div class="brand"><span class="wordmark">SIM_YS</span><span class="brand-name">TI SDK 项目目录</span></div>
+  <div class="toolbar"><a class="button" href="/">返回模型工作台</a><a class="button" href="/customer-reviews/">客户模型送审</a></div>
+</div></header>
+<main class="wrap">
+  <header class="hero"><div><h1>TI DigitalPower SDK 项目目录</h1></div></header>
+  <section class="stack">
+    <article class="card">
+      <header class="card-head"><h2>可运行参考仿真</h2><p id="demo-status" role="status">正在读取参考模型。</p></header>
+      <div id="demo-controls" class="demo-controls" hidden>
+        <label for="demo-model">参考设计<select id="demo-model"></select></label>
+        <label for="demo-scenario">工况<select id="demo-scenario"></select></label>
+        <button type="button" class="button" id="demo-run">运行仿真</button>
+      </div>
+      <p id="demo-details" class="demo-details" hidden></p>
+      <div id="demo-result" class="demo-result" hidden>
+        <p id="demo-verdict" role="status"></p>
+        <dl id="demo-metrics" class="facts"></dl>
+        <ul id="demo-checks"></ul>
+        <div id="demo-artifacts" class="actions" hidden>
+          <button type="button" class="button" id="demo-scope">用 Scope 打开</button>
+          <a class="button" id="demo-wfs">下载本次 WFS</a>
+        </div>
+      </div>
+    </article>
+    <article class="card"><header class="card-head"><h2>目录范围与许可状态</h2><p id="catalog-status">正在读取目录。</p></header><dl id="catalog-facts" class="facts"></dl></article>
+    <article class="card"><header class="card-head"><h2>筛选项目</h2></header>
+      <div class="filters">
+        <label for="design-filter">TI 设计号<input id="design-filter" type="search" autocomplete="off" placeholder="例如 TIDM-DC-DC-BUCK"></label>
+        <label for="mcu-filter">目标 MCU<input id="mcu-filter" type="search" autocomplete="off" placeholder="例如 F280049C"></label>
+        <label for="topology-filter">拓扑或用途<select id="topology-filter"><option value="">全部</option></select></label>
+        <label for="control-filter">控制方式或已审阅模式<select id="control-filter"><option value="">全部，包括未记录</option></select></label>
+      </div>
+      <p id="filter-summary" class="summary"></p>
+    </article>
+    <article class="card"><header class="card-head"><h2>SDK CCS 工程</h2></header>
+      <div class="table-scroll"><table><thead><tr><th scope="col">TI 设计 / 工程</th><th scope="col">目标 MCU</th><th scope="col">拓扑与控制方式</th><th scope="col">SDK 源路径</th><th scope="col">实施状态</th></tr></thead><tbody id="projects"></tbody></table></div>
+      <p id="catalog-empty" class="empty" hidden></p>
+    </article>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const display = value => typeof value === "string" && value ? value : "未记录";
+const statusText = {
+  BLOCKED: "受阻", DISCOVERED: "已登记", NOT_REVIEWED: "待审查", UNCONFIRMED: "待确认",
+  UNCONFIRMED_FOR_HOST_SIMULATION: "待确认主机执行许可",
+  BLOCKED_PENDING_LICENSE_CONFIRMATION: "待确认再分发许可",
+  PER_SOLUTION_REVIEW_REQUIRED: "需逐工程核查",
+};
+const statusLabel = value => statusText[value] || display(value);
+const el = (tag, text, className) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (className) node.className = className; return node; };
+let catalog = null;
+let demos = [];
+let activeRun = null;
+
+async function demoRequest(url, body) {
+  const options = body === undefined ? {cache:"no-store"} : {
+    method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body),
+  };
+  const response = await fetch(url, options);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || `请求失败（${response.status}）`);
+  return data;
+}
+
+function resetDemoResult() {
+  activeRun = null;
+  $("demo-result").hidden = true;
+  $("demo-artifacts").hidden = true;
+  $("demo-metrics").replaceChildren();
+  $("demo-checks").replaceChildren();
+}
+
+function selectDemo() {
+  resetDemoResult();
+  const demo = demos.find(item => item.id === $("demo-model").value);
+  if (!demo) return;
+  $("demo-scenario").replaceChildren(...demo.scenarios.map(item => new Option(item.title, item.id)));
+  const reference = el("a", "TI 设计资料");
+  reference.href = demo.reference_url;
+  reference.target = "_blank";
+  reference.rel = "noopener noreferrer";
+  $("demo-details").replaceChildren(document.createTextNode(`${demo.fidelity} · 参考器件 ${demo.target_device}`), reference);
+}
+
+async function loadDemos() {
+  try {
+    ({demos} = await demoRequest("/api/ti-reference-demos"));
+    $("demo-status").textContent = `已安装 ${demos.length} 个按 TI 公开设计独立建模的 SIM_YS 案例。`;
+    if (!demos.length) return;
+    $("demo-model").replaceChildren(...demos.map(item => new Option(`${item.design_id} · ${item.title}`, item.id)));
+    selectDemo();
+    $("demo-controls").hidden = false;
+    $("demo-details").hidden = false;
+    if (catalog) render();
+  } catch (error) {
+    $("demo-status").textContent = error.message;
+  }
+}
+
+async function runSelectedDemo() {
+  resetDemoResult();
+  const controls = [$("demo-model"), $("demo-scenario"), $("demo-run")];
+  controls.forEach(control => { control.disabled = true; });
+  $("demo-result").hidden = false;
+  $("demo-verdict").textContent = "正在求解所选工况…";
+  try {
+    const result = await demoRequest("/api/ti-reference-runs", {
+      demo_id:$("demo-model").value, scenario_id:$("demo-scenario").value,
+    });
+    $("demo-verdict").textContent = result.status === "PASS"
+      ? `仿真验收通过 · ${result.run_id}`
+      : `仿真未通过 · ${result.error || result.run_id}`;
+    for (const [name, value] of Object.entries(result.metrics)) {
+      const row = el("div", undefined, "fact");
+      const label = value === null ? "未测量" : typeof value === "number" ? Number(value.toPrecision(6)) : String(value);
+      row.append(el("dt", name), el("dd", label));
+      $("demo-metrics").append(row);
+    }
+    for (const check of result.checks) {
+      const prefix = check.passed === true ? "通过 · " : check.passed === false ? "失败 · " : "";
+      $("demo-checks").append(el("li", `${prefix}${check.name || check.id || check.metric || String(check)}`));
+    }
+    if (result.wfs_path) {
+      activeRun = `/api/ti-reference-runs/${result.run_id}`;
+      $("demo-wfs").href = `${activeRun}/wfs`;
+      $("demo-artifacts").hidden = false;
+    }
+  } catch (error) {
+    $("demo-verdict").textContent = error.message;
+  } finally {
+    controls.forEach(control => { control.disabled = false; });
+  }
+}
+
+function normalized(value) { return display(value).toLocaleLowerCase("zh-CN"); }
+
+function facts(data) {
+  const rows = [
+    ["SDK 版本", display(data.sdk_version)],
+    ["CCS 工程声明", String(data.projects.length)],
+    ["附属 CCS 工程", String(data.in_place_ccs_project_count || 0)],
+    ["TI 原固件仿真已验收", String(data.counts.qualified_demos ?? "未记录")],
+  ];
+  $("catalog-facts").replaceChildren(...rows.map(([key, value]) => {
+    const row = el("div", undefined, "fact"); row.append(el("dt", key), el("dd", value)); return row;
+  }));
+}
+
+function render() {
+  const design = $("design-filter").value.trim().toLocaleLowerCase("zh-CN");
+  const mcu = $("mcu-filter").value.trim().toLocaleLowerCase("zh-CN");
+  const topology = $("topology-filter").value;
+  const control = $("control-filter").value;
+  const visible = catalog.projects.filter(project =>
+    (!design || normalized(project.design_id).includes(design)) &&
+    (!mcu || normalized(project.target_device).includes(mcu)) &&
+    (!topology || project.topology === topology) &&
+    (!control || display(project.control_mode) === control || project.modes_reviewed.includes(control))
+  );
+  $("filter-summary").textContent = `显示 ${visible.length} / ${catalog.projects.length} 个已盘点 CCS 工程。`;
+  $("projects").replaceChildren(...visible.map(project => {
+    const row = el("tr");
+    const projectCell = el("td"); projectCell.append(el("strong", display(project.design_id)), document.createElement("br"), el("code", display(project.project_name)));
+    const pathCell = el("td"); pathCell.append(el("code", display(project.solution_path)), document.createElement("br"), el("small", display(project.projectspec_path)));
+    const controlCell = el("td");
+    controlCell.append(el("div", display(project.topology)));
+    if (project.control_mode) controlCell.append(el("small", project.control_mode));
+    if (project.modes_reviewed.length) controlCell.append(el("small", `已审阅 ${project.modes_reviewed.join(" · ")}`));
+    const statusCell = el("td");
+    statusCell.append(el("div", statusLabel(project.implementation_status)), el("small", statusLabel(project.source_usage_status)));
+    const referenceModels = demos.filter(demo => demo.design_id === project.design_id);
+    if (referenceModels.length) statusCell.append(el("div", `独立仿真 ${referenceModels.length} 个`));
+    row.append(projectCell, el("td", display(project.target_device)), controlCell, pathCell, statusCell);
+    return row;
+  }));
+  $("catalog-empty").hidden = visible.length !== 0;
+  $("catalog-empty").textContent = "没有匹配的工程。控制方式未记录的项目可选择“全部，包括未记录”查看。";
+}
+
+async function load() {
+  try {
+    const response = await fetch("/api/ti-sdk-catalog", {cache:"no-store"});
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || `读取目录失败（${response.status}）`);
+    if (!Array.isArray(data.projects)) throw new Error("TI SDK 目录格式无效。");
+    catalog = data;
+    const topologies = [...new Set(data.projects.map(project => project.topology).filter(Boolean))].sort();
+    $("topology-filter").append(...topologies.map(value => new Option(value, value)));
+    const controls = [...new Set(data.projects.flatMap(project => [project.control_mode, ...project.modes_reviewed]).filter(value => typeof value === "string" && value))].sort();
+    $("control-filter").append(...controls.map(value => new Option(value, value)));
+    $("catalog-status").textContent = "CCS 工程、原固件许可与仿真验收记录。";
+    facts(data); render();
+  } catch (error) {
+    $("catalog-status").textContent = error.message;
+    $("catalog-empty").hidden = false;
+    $("catalog-empty").textContent = "模型工作台仍可正常使用。此发行包没有可显示的 TI SDK 目录。";
+  }
+}
+
+for (const id of ["design-filter", "mcu-filter", "topology-filter", "control-filter"]) {
+  $(id).addEventListener("input", () => { if (catalog) render(); });
+  $(id).addEventListener("change", () => { if (catalog) render(); });
+}
+$("demo-model").addEventListener("change", selectDemo);
+$("demo-scenario").addEventListener("change", resetDemoResult);
+$("demo-run").addEventListener("click", runSelectedDemo);
+$("demo-scope").addEventListener("click", async () => {
+  if (!activeRun) return;
+  try { await demoRequest(`${activeRun}/scope`, {}); }
+  catch (error) { $("demo-verdict").textContent = error.message; }
+});
+loadDemos();
+load();
+</script>
+</body>
+</html>

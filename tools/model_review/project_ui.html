@@ -1,0 +1,1019 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>模型工作台 · SIM_YS</title>
+<style>
+:root {
+  color-scheme: light;
+  --text: #192e36;
+  --muted: #4d636b;
+  --line: #d9e3e4;
+  --paper: #f6f9f9;
+  --accent: #08675f;
+  --accent-light: #e7f5f1;
+  --warning: #8c4a15;
+  --danger: #9c3129;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font: 15px/1.55 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; color: var(--text); background: var(--paper); }
+h1, h2, h3, p, figure, dl, dd { margin: 0; }
+h1 { font-size: clamp(1.8rem, 4vw, 2.75rem); line-height: 1.14; letter-spacing: -.045em; overflow-wrap: anywhere; }
+h2 { font-size: 1.15rem; line-height: 1.35; }
+h3 { font-size: 1rem; }
+p, small { color: var(--muted); }
+a { color: var(--accent); }
+button, input, select { font: inherit; }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focus-visible {
+  outline: 2px solid #12857a;
+  outline-offset: 3px;
+}
+button:disabled { cursor: default; opacity: .52; }
+.wrap { width: min(1320px, 100% - 64px); margin-inline: auto; }
+.masthead { background: #fff; border-bottom: 1px solid var(--line); }
+.masthead-inner { min-height: 66px; justify-content: space-between; }
+.masthead-inner, .brand, .toolbar, .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.toolbar select { max-width: min(320px, 62vw); }
+.brand { gap: 13px; font-weight: 700; }
+.wordmark { font: 750 1.12rem var(--mono); letter-spacing: -.085em; color: var(--accent); }
+.brand-name { border-inline-start: 1px solid var(--line); padding-inline-start: 13px; color: var(--muted); font-weight: 550; }
+main { padding-block: 32px 56px; }
+.hero { display: flex; justify-content: space-between; gap: 16px; align-items: end; margin-bottom: 26px; }
+.hero p { margin-top: 8px; }
+.revision { font: .77rem var(--mono); color: var(--muted); }
+.status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 11px;
+  color: var(--muted);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: .85rem;
+  white-space: nowrap;
+}
+.status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #88999b; }
+.status[data-status="confirmed"] { color: var(--accent); background: var(--accent-light); border-color: #bdded4; }
+.status[data-status="confirmed"]::before { background: #258a79; }
+.status[data-status="running"]::before { background: #b57827; }
+.status[data-status="error"]::before { background: var(--danger); }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid #c8d7d8; margin-bottom: 18px; }
+.tab {
+  min-height: 43px;
+  padding: 7px 16px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 650;
+  cursor: pointer;
+}
+.tab:hover:not(:disabled) { background: #eef4f3; }
+.tab[aria-current="page"] { color: var(--accent); border-bottom-color: var(--accent); }
+.card { min-width: 0; background: #fff; border: 1px solid var(--line); border-radius: 10px; }
+.card-head { padding: 16px 19px; border-bottom: 1px solid var(--line); }
+.card-head p { margin-top: 3px; font-size: .91rem; }
+.split { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.stack, .columns { display: grid; gap: 16px; }
+.columns { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+.button, select, input {
+  min-height: 36px;
+  border: 1px solid #bacccc;
+  border-radius: 6px;
+  padding: 6px 10px;
+  background: #fff;
+  color: var(--text);
+}
+.button { display: inline-flex; align-items: center; justify-content: center; font-weight: 630; text-decoration: none; cursor: pointer; white-space: nowrap; }
+.button:hover:not(:disabled) { background: #f0f6f5; }
+.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+.primary:hover:not(:disabled) { background: #07524c; }
+.button.small { min-height: 30px; padding: 4px 8px; font-size: .83rem; }
+.alert { margin-bottom: 16px; padding: 10px 14px; background: #fff4f0; border: 1px solid #e8bcb3; border-radius: 7px; color: var(--danger); white-space: pre-wrap; overflow-wrap: anywhere; }
+.strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(147px, 1fr)); gap: 11px 18px; padding: 12px 19px; background: #f8fbfa; border-bottom: 1px solid var(--line); }
+.strip dt { font-size: .83rem; color: var(--muted); }
+.strip dd { margin-top: 2px; font-weight: 650; }
+.diagram-scroll { overflow-x: auto; }
+.diagram-scroll svg { display: block; width: 100%; min-width: 790px; height: auto; }
+.diagram-scroll a:hover [data-element], .diagram-scroll a:focus-visible [data-element] { opacity: .76; }
+.legend { padding: 10px 19px; color: var(--muted); font-size: .86rem; border-top: 1px solid var(--line); }
+.footer { padding: 12px 19px; }
+.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 16px 19px; align-items: start; }
+fieldset { display: grid; align-content: start; margin: 0; min-width: 0; padding: 8px 13px 10px; border: 1px solid var(--line); border-radius: 6px; }
+legend { padding-inline: 5px; font-weight: 670; }
+.field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(105px, .72fr); gap: 8px; align-items: center; min-height: 50px; padding-block: 5px; border-bottom: 1px solid #edf1f1; }
+.field:last-child { border-bottom: 0; }
+.field label { overflow-wrap: anywhere; }
+.field label small { display: block; }
+.field input, .field select { min-width: 0; width: 100%; background: #fbfdfc; }
+.field input[type=number] { font-variant-numeric: tabular-nums; }
+.table-scroll { overflow: auto; }
+table { width: 100%; border-collapse: collapse; font-size: .91rem; }
+th, td { text-align: start; padding: 8px 15px; vertical-align: top; border-bottom: 1px solid #eaf0ef; overflow-wrap: anywhere; }
+thead { color: var(--muted); background: #f7faf9; }
+tbody tr:last-child td { border-bottom: 0; }
+code { font-family: var(--mono); font-size: .88em; overflow-wrap: anywhere; }
+.empty { padding: 17px 19px; }
+.source-list { display: grid; }
+.source-row { padding: 9px 15px; border-bottom: 1px solid #eaf0ef; min-width: 0; }
+.source-row:last-child { border-bottom: 0; }
+.source-row small { display: block; overflow-wrap: anywhere; }
+.source-path { color: var(--accent); }
+.source-row summary { cursor: pointer; }
+.source-row pre { margin: 7px 0 0; padding: 9px; max-height: 17rem; overflow: auto; background: #f5f8f8; border-radius: 5px; font-size: .82rem; }
+.result-data .table-scroll { margin-top: 14px; }
+#analysis-fields { grid-column: 1 / -1; }
+#analysis-fields .fact { margin-bottom: 6px; }
+#review-sweep { padding: 10px 19px 11px; background: #f6fbf8; border-bottom: 1px solid var(--line); }
+#review-sweep .facts { margin-top: 5px; }
+
+.analysis-routes { display: flex; flex-wrap: wrap; gap: 8px; }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-top: 12px; }
+.fact { background: #f6faf9; border: 1px solid var(--line); border-radius: 6px; padding: 9px 11px; }
+.fact dt { color: var(--muted); font-size: .81rem; }
+.fact dd { margin-top: 2px; overflow-wrap: anywhere; }
+.result-data { padding: 0 19px 15px; }
+.quality-note { margin-top: 13px; border-left: 3px solid #b57b33; padding: 8px 12px; background: #fff9ef; color: #735020; }
+.bode { width: 100%; height: auto; display: block; }
+dialog { width: min(430px, calc(100% - 32px)); padding: 0; border: 1px solid var(--line); border-radius: 10px; }
+dialog::backdrop { background: rgb(16 43 43 / 35%); }
+.dialog-body { display: grid; gap: 13px; padding: 16px 19px; }
+.dialog-body label { display: grid; gap: 4px; }
+.dialog-footer { display: flex; justify-content: end; gap: 7px; padding: 0 19px 16px; }
+@media (max-width: 720px) {
+  .wrap { width: calc(100% - 28px); }
+  .masthead-inner { padding-block: 9px; }
+  .brand-name { display: none; }
+  .columns, .form-grid { grid-template-columns: minmax(0, 1fr); }
+  .split, .hero { flex-wrap: wrap; }
+}
+</style>
+</head>
+<body>
+<header class="masthead">
+  <div class="wrap masthead-inner">
+    <div class="brand"><span class="wordmark">SIM_YS</span><span class="brand-name">模型工作台</span></div>
+    <div class="toolbar">
+      <a href="/customer-reviews/" class="button">客户模型送审</a>
+      <a href="/ti-sdk-catalog" class="button">TI SDK 项目目录</a>
+      <label for="project-select">项目</label>
+      <select id="project-select" disabled></select>
+      <input id="project-file" type="file" accept=".json,application/json" hidden>
+      <button id="import-project" class="button" type="button" disabled>导入项目 JSON</button>
+      <button id="new-project" class="button" type="button" disabled>从预设新建</button>
+    </div>
+  </div>
+</header>
+<main class="wrap">
+  <header class="hero">
+    <div><h1 id="project-title">模型工作台</h1><p id="project-subtitle"></p></div>
+    <div class="toolbar"><span id="revision" class="revision"></span><span id="status" class="status" role="status">正在读取项目</span></div>
+  </header>
+  <nav class="tabs" aria-label="工作台">
+    <button class="tab" type="button" data-view="review" aria-current="page">模型审查</button>
+    <button class="tab" type="button" data-view="edit" disabled>编辑参数</button>
+    <button class="tab" type="button" data-view="analysis" disabled>运行与结果</button>
+  </nav>
+  <div id="error" class="alert" role="alert" hidden></div>
+  <section id="review" class="stack">
+    <article class="card">
+      <header class="card-head split">
+        <h2>功率回路与数字控制</h2>
+        <div class="actions">
+          <a id="project-download" class="button" download hidden>导出项目</a>
+          <a id="diagram-download" class="button" download hidden>下载模型 SVG</a>
+          <button id="review-edit" class="button" type="button" disabled>修改参数</button>
+          <button id="confirm" class="button primary" type="button" disabled>确认模型</button>
+        </div>
+      </header>
+      <dl id="specs" class="strip" hidden></dl>
+      <div id="review-sweep" hidden><h3>本次 FRA 设置</h3><dl id="review-measurement" class="facts"></dl></div>
+      <p id="diagram-placeholder" class="empty" role="status">正在加载模型图。</p>
+      <figure id="diagram" class="diagram-scroll" aria-label="仿真功率电路与控制信号图" hidden></figure>
+      <p id="diagram-legend" class="legend" hidden>深色连线为功率网络，绿色连线为控制信号。同名端口电气相连。点击器件或控制模块可查看源码。</p>
+    </article>
+    <div class="columns">
+      <article class="card">
+        <header class="card-head"><h2>网络与端口</h2></header>
+        <div class="table-scroll">
+          <table><thead><tr><th scope="col">网络</th><th scope="col">连接端口</th></tr></thead><tbody id="wiring"></tbody></table>
+        </div>
+      </article>
+      <article class="card">
+        <header class="card-head"><h2>仿真模型与源码绑定</h2></header>
+        <div id="sources" class="source-list"></div>
+      </article>
+    </div>
+  </section>
+  <section id="edit" hidden>
+    <form id="edit-form" class="card">
+      <header class="card-head"><h2>项目参数</h2></header>
+      <div id="fields" class="form-grid"></div>
+      <footer class="footer split">
+        <p id="edit-status">保存后重新审查当前模型。</p>
+        <div class="actions">
+          <button id="edit-return" class="button" type="button">返回审查</button>
+          <button id="save" class="button primary" type="submit" disabled>保存并审查</button>
+        </div>
+      </footer>
+    </form>
+  </section>
+  <section id="analysis" class="stack" hidden>
+    <article class="card">
+      <header class="card-head"><h2>仿真分析</h2></header>
+      <div class="empty stack">
+        <div id="analysis-types" class="analysis-routes">
+          <button class="button" type="button" data-analysis="time">时域仿真</button>
+          <button class="button" type="button" data-analysis="fra">频域 FRA</button>
+        </div>
+        <div id="measurement-select" hidden>
+          <label for="measurement">FRA 测量对象</label>
+          <select id="measurement"></select>
+          <dl id="measurement-facts" class="facts"></dl>
+        </div>
+        <p id="analysis-status" role="status"></p>
+        <div class="actions">
+          <button id="run" class="button primary" type="button" disabled>运行仿真</button>
+        </div>
+      </div>
+    </article>
+    <article id="result" class="card" hidden>
+      <header class="card-head split">
+        <div><h2 id="result-title">本次结果</h2><p id="result-caption"></p></div>
+        <div id="result-actions" class="actions"></div>
+      </header>
+      <div id="result-body" class="result-data"></div>
+    </article>
+  </section>
+</main>
+<dialog id="create-dialog" aria-labelledby="create-title">
+  <form id="create-form">
+    <header class="card-head"><h2 id="create-title">从预设新建项目</h2></header>
+    <div class="dialog-body">
+      <label>项目名称<input id="create-name" required maxlength="100" autocomplete="off"></label>
+      <label>初始模型<select id="preset-select" required></select></label>
+      <p id="create-error" class="alert" role="alert" hidden></p>
+    </div>
+    <footer class="dialog-footer">
+      <button id="create-cancel" class="button" type="button">取消</button>
+      <button id="create-submit" class="button primary" type="submit">新建项目</button>
+    </footer>
+  </form>
+</dialog>
+<!--PROJECT_REVIEW_SNAPSHOT-->
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const clone = value => JSON.parse(JSON.stringify(value));
+const escapePart = encodeURIComponent;
+const format = value => typeof value === "number"
+  ? Intl.NumberFormat("zh-CN", {maximumSignificantDigits: 6, useGrouping: false}).format(value)
+  : value === null || value === undefined ? "—" : String(value);
+
+const topologies = {sync_buck: "同步 Buck", async_boost: "非同步 Boost"};
+const controls = {voltage: "电压模式", peak_current: "峰值电流模式"};
+const transfers = {
+  duty_to_vout: ["占空比 → 输出电压", "输出电压 Vout [V]", "ΔVout / ΔD [V/pu]"],
+  duty_to_il: ["占空比 → 电感电流", "电感电流 iL [A]，L1.p → L1.n", "ΔiL / ΔD [A/pu]"],
+  loop_gain: ["完整电压环环路增益", "", "−Δu（注入前）/ Δu（注入后）[无量纲]"],
+};
+const sweepFields = [
+  ["f_start_hz", "起始频率", "Hz"],
+  ["f_stop_hz", "终止频率", "Hz"],
+  ["points", "对数扫频点数", "", 1],
+  ["amplitude", "正弦扰动峰值", ""],
+  ["settle_cycles", "每点等待周期", "扰动周期", 1],
+  ["measure_cycles", "每点测量周期", "扰动周期", 1],
+];
+const metricLabels = {
+  point_count: "实测点数", f_start_hz: "起始频率 [Hz]", f_stop_hz: "终止频率 [Hz]",
+  fs_hz: "开关频率 [Hz]", load_ohm: "负载 [Ω]", crossover_hz: "交越频率 [Hz]",
+  phase_margin_deg: "相位裕量 [°]", gain_margin_db: "增益裕量 [dB]",
+  vout_mean_v: "稳态输出均值 [V]", vout_p2p_v: "稳态输出峰峰值 [V]",
+  switching_freq_hz: "实测开关频率 [Hz]", shoot_through_samples: "门极直通样本",
+  adc_overruns: "ADC 中断超时", step_h_min_s: "求解器最小步长 [s]",
+  newton_iters_max: "最大牛顿迭代次数", rejected_total: "求解器累计拒步",
+};
+let catalog = null;
+let state = null;
+let view = "review";
+let draft = null;
+let busy = false;
+let diagramKey = "";
+let diagramReady = false;
+let polling = 0;
+
+function el(tag, content, className) {
+  const item = document.createElement(tag);
+  if (content !== undefined) item.textContent = content;
+  if (className) item.className = className;
+  return item;
+}
+
+function notice(message = "") {
+  $("error").textContent = message;
+  $("error").hidden = !message;
+}
+
+function endpoint(id = state.id) {
+  return "/api/project/" + escapePart(id);
+}
+
+function versioned(path, current = state) {
+  return endpoint(current.id) + "/" + path + "?revision=" + escapePart(current.revision);
+}
+
+async function api(path, body) {
+  const response = await fetch(path, body === undefined ? {cache: "no-store"} : {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw Object.assign(new Error(data.error || `请求失败（${response.status}）`), {status: response.status});
+  return data;
+}
+
+function fillSelect(select, options, chosen) {
+  select.replaceChildren(...options.map(([value, label]) => new Option(label, value)));
+  if (chosen !== undefined) select.value = chosen;
+}
+
+function factList(target, pairs, boxes = true) {
+  target.replaceChildren(...pairs.map(([label, value]) => {
+    const row = el("div", undefined, boxes ? "fact" : undefined);
+    row.append(el("dt", label), el("dd", value));
+    return row;
+  }));
+}
+
+function referencesFor(project, transfer) {
+  const loop = transfer === "loop_gain";
+  const peak = project.control === "peak_current";
+  const loopSignal = peak ? "峰值电流指令 [A]" : "PWM 占空比指令 [pu]";
+  const feedback = project.control_graph.bindings;
+  const outputSignal = transfer === "duty_to_vout"
+    ? `${feedback.vout_p} 对 ${feedback.vout_n} [V]`
+    : `${feedback.current_element} 电流 [A]，p → n`;
+  return {
+    unit: loop && peak ? "A" : "pu",
+    injection: loop ? `电压 PI 输出的${loopSignal}` : "PWM 导通占空比 D [pu]",
+    observation: loop ? `${loopSignal}，分别读取注入前与注入后` : outputSignal,
+    ratio: transfers[transfer][2],
+    condition: loop
+      ? `电压反馈闭合，包含采样、控制、PWM 与功率级${peak ? "，峰值电流内环保持工作" : ""}`
+      : `闭环预热后，固定负载与稳态占空比${peak ? "，扫频期间停用 CBC 逐峰关断并保留锁存过流保护" : ""}`,
+  };
+}
+
+function measurementFacts(project) {
+  const a = project.analysis;
+  const r = referencesFor(project, a.transfer);
+  return [
+    ["测量对象", transfers[a.transfer][0]],
+    ["注入点", r.injection],
+    ["测量点", r.observation],
+    ["传递函数", r.ratio],
+    ["扫频条件", r.condition],
+    ["扰动与频带", `${format(a.amplitude)} ${r.unit} · ${format(a.f_start_hz)}–${format(a.f_stop_hz)} Hz · ${a.points} 点`],
+  ];
+}
+
+function selectView(next) {
+  view = next;
+  for (const tab of document.querySelectorAll("[data-view]")) {
+    if (tab.dataset.view === next) tab.setAttribute("aria-current", "page");
+    else tab.removeAttribute("aria-current");
+    $(tab.dataset.view).hidden = tab.dataset.view !== next;
+  }
+  if (state) {
+    if (next === "analysis") renderAnalysis();
+    else {
+      $("result").hidden = true;
+      $("result-body").replaceChildren();
+      $("result-actions").replaceChildren();
+    }
+  }
+}
+
+function renderCatalog() {
+  fillSelect($("project-select"), catalog.projects.map(item => [item.id, item.name]), state?.id);
+  fillSelect($("preset-select"), catalog.presets.map(item => [item.id, item.name]));
+  $("project-select").disabled = busy;
+  $("new-project").disabled = busy;
+}
+
+function renderStatus() {
+  const current = state;
+  const running = current?.status === "running";
+  const runningOrBusy = busy || running;
+  $("status").dataset.status = running ? "running" :
+    current?.status === "error" ? "error" : current?.confirmed ? "confirmed" : "draft";
+  $("status").textContent = running ? "仿真运行中" : current?.status === "error" ? "仿真失败" :
+    current?.confirmed ? "模型已确认" : current ? "待审查确认" : "正在读取项目";
+  $("project-select").disabled = !catalog || busy;
+  $("import-project").disabled = !catalog || busy;
+  $("new-project").disabled = !catalog || busy;
+  $("review-edit").disabled = !current || runningOrBusy;
+  $("confirm").disabled = !current || runningOrBusy || !diagramReady;
+  $("confirm").textContent = current?.confirmed ? "前往运行" : "确认模型";
+  document.querySelector('[data-view="edit"]').disabled = !current || runningOrBusy;
+  document.querySelector('[data-view="analysis"]').disabled = !current?.confirmed || busy;
+  $("save").disabled = !draft || runningOrBusy;
+  $("run").disabled = !current?.confirmed || runningOrBusy;
+  $("create-submit").disabled = busy;
+  for (const button of document.querySelectorAll("[data-analysis]")) button.disabled = runningOrBusy;
+  $("measurement").disabled = runningOrBusy;
+}
+
+function renderReview() {
+  const project = state.project;
+  const p = project.params;
+  const source = project.elements.find(part => part.type === "vdc");
+  const a = project.analysis;
+  const facts = [
+    ["输入直流", `${format(source.params.v)} V`],
+    ["输出目标", `${format(p.vref_v)} V`],
+    ["开关与采样", `${format(p.fs_khz)} kHz`],
+    ["控制模式", controls[project.control]],
+    ["分析类型", a.domain === "frequency" ? "频域 FRA" : `时域 · ${format(p.stop_ms)} ms`],
+  ];
+  factList($("specs"), facts, false);
+  $("specs").hidden = false;
+  $("review-sweep").hidden = a.domain !== "frequency";
+  if (a.domain === "frequency") factList($("review-measurement"), measurementFacts(project));
+
+  const nets = new Map();
+  function pin(name, net) {
+    if (net == null) return;
+    if (!nets.has(net)) nets.set(net, []);
+    nets.get(net).push(name);
+  }
+  for (const part of project.elements) {
+    for (const [terminal, net] of Object.entries(part.pins)) pin(`${part.id}.${terminal}`, net);
+  }
+  const bindings = project.control_graph.bindings;
+  pin("电压采样.+", bindings.vout_p);
+  pin("电压采样.−", bindings.vout_n);
+  pin("PWM0.A_H", bindings.pwm_a);
+  pin("PWM0.A_L", bindings.pwm_b);
+  $("wiring").replaceChildren(...[...nets].map(([net, ports]) => {
+    const row = el("tr");
+    const left = el("th");
+    left.scope = "row";
+    left.append(el("code", net));
+    row.append(left, el("td", ports.join(" · ")));
+    return row;
+  }));
+  const sense = el("tr");
+  const senseKey = el("th", "电流采样");
+  senseKey.scope = "row";
+  sense.append(senseKey, el("td", `${bindings.current_element}.i（p → n）`));
+  $("wiring").append(sense);
+
+  const uses = {};
+  for (const [component, name] of Object.entries(state.component_sources || {})) {
+    (uses[name] ||= []).push(component);
+  }
+  for (const control of project.control_graph.nodes) {
+    (uses[control.fn] ||= []).push(control.label);
+  }
+  const rows = Object.entries(state.sources || {}).map(([name, source]) => {
+    const details = el("details", undefined, "source-row");
+    details.id = "source-" + name.replace(/[^A-Za-z0-9_-]/g, "-");
+    const summary = el("summary");
+    summary.append(el("code", name + "()"));
+    if (uses[name]) summary.append(document.createTextNode(" · " + uses[name].join("、")));
+    details.append(summary);
+    if (source.path) {
+      details.append(el("small", `${source.path}:${source.line}`, "source-path"));
+      if (source.excerpt) details.append(el("pre", source.excerpt));
+    } else {
+      details.append(el("small", "未定位到此源码入口。"));
+    }
+    return details;
+  });
+  $("sources").replaceChildren(...rows);
+  $("project-download").href = endpoint() + "/export.json";
+  $("project-download").download = `${state.id}.json`;
+  $("project-download").hidden = false;
+}
+
+async function renderDiagram(current) {
+  const key = current.id + ":" + current.revision;
+  if (diagramKey === key && diagramReady) return;
+  diagramKey = key;
+  diagramReady = false;
+  $("diagram").hidden = true;
+  $("diagram").replaceChildren();
+  $("diagram-legend").hidden = true;
+  $("diagram-download").hidden = true;
+  $("diagram-placeholder").hidden = false;
+  $("diagram-placeholder").textContent = "正在加载模型图。";
+  renderStatus();
+  try {
+    const url = versioned("diagram.svg", current);
+    const response = await fetch(url, {cache: "no-store"});
+    if (!response.ok) throw new Error("读取模型图失败。");
+    const doc = new DOMParser().parseFromString(await response.text(), "image/svg+xml");
+    if (doc.documentElement.localName !== "svg") throw new Error("模型图格式无效。");
+    if (diagramKey !== key) return;
+    $("diagram").replaceChildren(document.importNode(doc.documentElement, true));
+    $("diagram-download").href = url;
+    $("diagram-download").download = `${current.id}-model.svg`;
+    $("diagram").hidden = false;
+    $("diagram-placeholder").hidden = true;
+    $("diagram-legend").hidden = false;
+    $("diagram-download").hidden = false;
+    diagramReady = true;
+  } catch (error) {
+    if (diagramKey === key) {
+      const retry = el("button", "重新加载", "button small");
+      retry.type = "button";
+      retry.addEventListener("click", () => renderDiagram(current));
+      $("diagram-placeholder").replaceChildren(document.createTextNode(error.message + " "), retry);
+    }
+  } finally {
+    renderStatus();
+  }
+}
+
+function fieldset(title) {
+  const set = el("fieldset");
+  set.append(el("legend", title));
+  return set;
+}
+
+function field(label, unit, input) {
+  const row = el("div", undefined, "field");
+  const name = el("label", label);
+  name.htmlFor = input.id;
+  if (unit) name.append(el("small", unit));
+  row.append(name, input);
+  return row;
+}
+
+function setAt(path, value) {
+  let location = draft;
+  for (const key of path.slice(0, -1)) location = location[key];
+  location[path[path.length - 1]] = value;
+}
+
+function getAt(path) {
+  return path.reduce((value, key) => value[key], draft);
+}
+
+function numeric(path, label, unit, step = "any") {
+  const input = el("input");
+  input.id = "field-" + path.join("-");
+  input.type = "number";
+  input.min = "0";
+  input.required = true;
+  input.step = step;
+  const value = getAt(path);
+  input.value = value == null ? "" : String(value);
+  input.addEventListener("input", () => {
+    setAt(path, input.value === "" ? null : input.valueAsNumber);
+    $("edit-status").textContent = "参数有修改。保存后重新审查。";
+  });
+  return field(label, unit, input);
+}
+
+function choice(id, label, options, selected, change) {
+  const select = el("select");
+  select.id = id;
+  fillSelect(select, options, selected);
+  select.addEventListener("change", () => change(select.value));
+  return field(label, "", select);
+}
+
+function setTransfer(project, transfer) {
+  const unit = referencesFor(project, transfer).unit;
+  const changed = referencesFor(project, project.analysis.transfer).unit !== unit;
+  if (changed) project.analysis.amplitude = unit === "A" ? 0.2 : 0.005;
+  project.analysis.transfer = transfer;
+  return changed;
+}
+
+function renderFields() {
+  const sets = new Map();
+  for (const descriptor of state.fields) {
+    const group = descriptor.path[0] === "params" ? "控制与仿真规格"
+      : `${getAt(["elements", descriptor.path[1], "id"])} · 功率器件`;
+    if (!sets.has(group)) sets.set(group, fieldset(group));
+    sets.get(group).append(numeric(descriptor.path, descriptor.label.split(" · ").pop(), descriptor.unit));
+  }
+  const analysis = fieldset("分析设置");
+  analysis.id = "analysis-fields";
+  analysis.append(choice("edit-domain", "分析类型", [["time", "时域仿真"], ["frequency", "频域 FRA"]],
+    draft.analysis.domain, value => {
+      draft.analysis.domain = value;
+      $("edit-status").textContent = "分析类型有修改。保存后重新审查。";
+      renderFields();
+      $("edit-domain").focus();
+    }));
+  if (draft.analysis.domain === "frequency") {
+    analysis.append(choice("edit-transfer", "注入与测量", Object.entries(transfers).map(([key, row]) => [key, row[0]]),
+      draft.analysis.transfer, value => {
+        const changedUnit = setTransfer(draft, value);
+        $("edit-status").textContent = changedUnit
+          ? `注入单位已切换，扰动峰值设为 ${draft.analysis.amplitude} ${referencesFor(draft, value).unit}。请核对后保存。`
+          : "FRA 测量对象有修改。保存后重新审查。";
+        renderFields();
+        $("edit-transfer").focus();
+      }));
+    for (const [key, label, unit, step] of sweepFields) {
+      analysis.append(numeric(["analysis", key], label,
+        key === "amplitude" ? referencesFor(draft, draft.analysis.transfer).unit : unit, step));
+    }
+  }
+  $("fields").replaceChildren(analysis, ...sets.values());
+}
+
+function beginEdit(domain, transfer) {
+  if (!state || busy || state.status === "running") return;
+  draft = clone(state.project);
+  $("edit-status").textContent = "保存后重新审查当前模型。";
+  if (domain !== undefined) draft.analysis.domain = domain;
+  if (transfer !== undefined) {
+    const changedUnit = setTransfer(draft, transfer);
+    if (changedUnit) {
+      $("edit-status").textContent = `扰动峰值已设为 ${draft.analysis.amplitude} ${referencesFor(draft, transfer).unit}，请核对后保存。`;
+    }
+  }
+  notice();
+  renderFields();
+  selectView("edit");
+  renderStatus();
+  if (domain !== undefined) $(transfer !== undefined ? "edit-transfer" : "edit-domain").focus();
+}
+
+const timeMetricLabels = {
+  mean_v: "稳态输出均值 [V]", ripple_v: "稳态输出峰峰值 [V]", peak_v: "全程输出峰值 [V]",
+  il_mean_a: "电感电流均值 [A]", il_p2p_a: "电感电流峰峰值 [A]",
+  duty_h_mean: "PWM0.A_H 平均占空比 [pu]", deadtime_red_ns: "实测 RED [ns]",
+  deadtime_fed_ns: "实测 FED [ns]", effective_dead_ns: "量化死区 [ns]",
+  window_start_ms: "测量窗起点 [ms]", window_stop_ms: "测量窗终点 [ms]",
+  ost_latched: "OST 锁存", step_count: "求解器步数",
+};
+const checkLabels = {
+  vout_within_1_percent: "输出均值在目标 ±1% 内",
+  pulse_frequency_matches_timebase: "开关频率与 PWM 时基一致",
+  adc_interrupts_without_overrun: "ADC 中断已运行且无超时",
+  no_ost: "无 OST 锁存", no_gate_overlap: "互补门极无直通",
+  red_matches_timebase: "RED 死区与时基一致", fed_matches_timebase: "FED 死区与时基一致",
+  cbc_cuts_gate_pulses: "CBC 实际关断门极脉冲",
+};
+
+function table(rows, headings) {
+  const scroller = el("div", undefined, "table-scroll");
+  const body = el("tbody");
+  const header = el("thead");
+  const group = el("tr");
+  for (const name of headings) {
+    const cell = el("th", name);
+    cell.scope = "col";
+    group.append(cell);
+  }
+  header.append(group);
+  for (const [label, value] of rows) {
+    const row = el("tr");
+    const key = el("th", label);
+    key.scope = "row";
+    row.append(key, el("td", value));
+    body.append(row);
+  }
+  const table = el("table");
+  table.append(header, body);
+  scroller.append(table);
+  return scroller;
+}
+
+function addDownload(target, result, key, name) {
+  const file = result.artifacts?.[key];
+  if (!file) return;
+  const anchor = el("a", name, "button");
+  anchor.href = versioned("artifacts/" + key);
+  anchor.download = file;
+  target.append(anchor);
+}
+
+function artifactFacts(target, values) {
+  if (!values.length) return;
+  const dl = el("dl", undefined, "facts");
+  factList(dl, values);
+  target.append(dl);
+}
+
+function displayValue(value) {
+  if (typeof value === "boolean") return value ? "是" : "否";
+  return format(value);
+}
+
+function renderResult() {
+  const target = $("result-body");
+  const actions = $("result-actions");
+  target.replaceChildren();
+  actions.replaceChildren();
+  const result = state.result;
+  $("result").hidden = !result || state.status === "running";
+  if ($("result").hidden) return;
+  const frequency = result.domain === "frequency";
+  $("result-title").textContent = frequency ? result.label || "FRA 测量结果" : "时域仿真结果";
+  $("result-caption").textContent = frequency ? result.method || "" :
+    (result.passed ? "时域验收通过。波形保存在本次 WFS。" : "部分时域检查未通过。可在示波器中查看本次 WFS。");
+  if (frequency) {
+    if (result.quality?.summary) target.append(el("p", result.quality.summary, "quality-note"));
+    addDownload(actions, result, "bode", "下载 Bode SVG");
+    addDownload(actions, result, "csv", "下载测量 CSV");
+  }
+  if (frequency ? result.artifacts?.csv : result.artifacts?.wfs) {
+    const scope = el("button", frequency ? "在示波器查看 Bode" : "打开示波器", "button primary");
+    scope.type = "button";
+    scope.id = "open-scope";
+    scope.addEventListener("click", async () => {
+      const current = state;
+      scope.disabled = true;
+      notice();
+      try {
+        await api(endpoint(current.id) + "/scope", {revision: current.revision});
+        if (current.id === state.id && current.revision === state.revision) {
+          $("result-caption").textContent = frequency ? "已将本次扫频送到 Bode 示波器。" : "已将本次 WFS 送到示波器。";
+        }
+      } catch (error) {
+        notice(error.message);
+      } finally {
+        scope.disabled = false;
+      }
+    });
+    actions.append(scope);
+    if (!frequency) addDownload(actions, result, "wfs", "下载 WFS");
+  }
+  addDownload(actions, result, "analysis", "下载分析 JSON");
+
+  const metrics = result.metrics || {};
+  const solverHealth = metrics.solver_health || {};
+  const keys = Object.keys(metrics).filter(key => metrics[key] === null || typeof metrics[key] !== "object");
+  const tuples = keys.map(key => [metricLabels[key] || timeMetricLabels[key] || key, displayValue(metrics[key])]);
+  if (frequency) {
+    const band = result.stability?.band_hz;
+    const bandFact = band ? [["裕量估算频段", `${format(band[0])}–${format(band[1])} Hz`]] : [];
+    const facts = [
+      ["测量比", result.ratio || referencesFor(state.project, state.project.analysis.transfer).ratio],
+      ["幅值基准", result.gain_reference || "dB"],
+      ...bandFact,
+      ...tuples,
+    ];
+    artifactFacts(target, facts);
+    if (result.artifacts?.bode) {
+      const image = el("img", undefined, "bode");
+      image.src = versioned("artifacts/bode");
+      image.alt = "本次实际扫频数据的 Bode 图，含频率、增益和相位";
+      target.append(image);
+    }
+    return;
+  }
+  artifactFacts(target, tuples);
+  if (Object.keys(solverHealth).length) {
+    target.append(table(Object.entries(solverHealth).map(([key, value]) =>
+      [metricLabels[key] || key, displayValue(value)]), ["求解器检查", "实测值"]));
+  }
+  if (result.checks) {
+    target.append(table(Object.entries(result.checks).map(([key, pass]) =>
+      [checkLabels[key] || key, pass ? "通过" : "未通过"]), ["工况检查", "结果"]));
+  }
+  if (result.calls) {
+    target.append(table(Object.entries(result.calls).map(([key, value]) => [key, format(value)]),
+      ["源码入口与事件", "本次次数"]));
+  }
+}
+
+function renderAnalysis() {
+  const p = state.project;
+  const frequency = p.analysis.domain === "frequency";
+  for (const button of document.querySelectorAll("[data-analysis]")) {
+    const selected = (button.dataset.analysis === "fra") === frequency;
+    button.setAttribute("aria-pressed", selected);
+    button.classList.toggle("primary", selected);
+  }
+  fillSelect($("measurement"), Object.entries(transfers).map(([key, row]) => [key, row[0]]), p.analysis.transfer);
+  $("measurement-select").hidden = !frequency;
+  if (frequency) factList($("measurement-facts"), measurementFacts(p).slice(1));
+  $("analysis-status").textContent = state.status === "running"
+    ? (frequency ? "正在逐点运行 C99 开关模型并提取频率响应。" : "正在运行 C99 开关模型并分析 WFS。")
+    : state.error || (state.result ? "当前版本已有结果，可重新运行。" : "已确认本次模型与分析设置。");
+  $("run").textContent = frequency ? "运行 FRA 扫频" : "运行时域仿真";
+  renderResult();
+}
+
+function poll() {
+  clearTimeout(polling);
+  if (state?.status !== "running") return;
+  const id = state.id;
+  polling = setTimeout(async () => {
+    try {
+      const next = await api(endpoint(id));
+      if (state?.id === id) acceptState(next);
+    } catch (error) {
+      if (state?.id === id) {
+        notice(`查询仿真状态失败，将重试。\n${error.message}`);
+        poll();
+      }
+    }
+  }, 1200);
+}
+
+function acceptState(next) {
+  const changed = !state || next.id !== state.id || next.revision !== state.revision;
+  state = next;
+  $("project-title").textContent = next.project.name;
+  const subtitle = `${topologies[next.project.topology]} · ${controls[next.project.control]}`;
+  $("project-subtitle").textContent = subtitle;
+  $("project-subtitle").hidden = subtitle === next.project.name;
+  $("revision").textContent = next.revision.slice(0, 12);
+  $("revision").title = next.revision;
+  document.title = `${next.project.name} · SIM_YS`;
+  if (changed) {
+    renderReview();
+    renderDiagram(next);
+  }
+  if (view === "analysis") {
+    if (next.confirmed) renderAnalysis();
+    else selectView("review");
+  }
+  renderStatus();
+  poll();
+}
+
+function activate(next) {
+  draft = null;
+  selectView("review");
+  acceptState(next);
+  $("project-select").value = next.id;
+  history.replaceState(null, "", "#project=" + escapePart(next.id));
+}
+
+async function loadProject(id) {
+  busy = true;
+  renderStatus();
+  notice();
+  try {
+    activate(await api(endpoint(id)));
+  } catch (error) {
+    notice(error.message);
+    if (state) $("project-select").value = state.id;
+  } finally {
+    busy = false;
+    renderStatus();
+  }
+}
+
+async function perform(action) {
+  if (!state || busy) return;
+  const current = state;
+  busy = true;
+  notice();
+  renderStatus();
+  try {
+    const data = {revision: current.revision};
+    if (action === "save") data.project = draft;
+    const next = await api(endpoint(current.id) + "/" + action, data);
+    acceptState(next);
+    if (action === "save") {
+      draft = null;
+      selectView("review");
+    } else {
+      selectView("analysis");
+    }
+  } catch (error) {
+    if (error.status === 409) {
+      try {
+        const next = await api(endpoint(current.id));
+        if (next.revision !== current.revision) {
+          activate(next);
+          notice("该工程已更新。请在当前版本上重新核对并确认模型。");
+          return;
+        }
+        acceptState(next);
+      } catch {
+        // Keep the initial error available when refresh fails.
+      }
+    }
+    notice(error.message);
+  } finally {
+    busy = false;
+    renderStatus();
+  }
+}
+
+for (const tab of document.querySelectorAll("[data-view]")) {
+  tab.addEventListener("click", () => {
+    if (tab.dataset.view === view) return;
+    notice();
+    if (tab.dataset.view === "edit") beginEdit();
+    else selectView(tab.dataset.view);
+  });
+}
+$("project-select").addEventListener("change", event => loadProject(event.target.value));
+$("review-edit").addEventListener("click", () => beginEdit());
+$("edit-return").addEventListener("click", () => {
+  notice();
+  selectView("review");
+});
+$("edit-form").addEventListener("submit", event => {
+  event.preventDefault();
+  perform("save");
+});
+$("confirm").addEventListener("click", () => {
+  if (state.confirmed) selectView("analysis");
+  else perform("confirm");
+});
+$("run").addEventListener("click", () => perform("run"));
+for (const button of document.querySelectorAll("[data-analysis]")) {
+  button.addEventListener("click", () => {
+    const domain = button.dataset.analysis === "fra" ? "frequency" : "time";
+    if (domain !== state.project.analysis.domain) beginEdit(domain);
+  });
+}
+$("measurement").addEventListener("change", event => beginEdit("frequency", event.target.value));
+$("diagram").addEventListener("click", event => {
+  const anchor = event.target.closest("a[data-function]");
+  if (!anchor) return;
+  event.preventDefault();
+  const source = $("source-" + anchor.dataset.function.replace(/[^A-Za-z0-9_-]/g, "-"));
+  if (source) {
+    source.open = true;
+    source.scrollIntoView({block: "nearest"});
+    source.querySelector("summary").focus({preventScroll: true});
+  }
+});
+$("new-project").addEventListener("click", () => {
+  $("create-name").value = "";
+  $("create-error").hidden = true;
+  $("create-dialog").showModal();
+});
+
+function addProject(next) {
+  catalog.projects.push({
+    id: next.id, name: next.project.name, topology: next.project.topology, control: next.project.control,
+  });
+  renderCatalog();
+  activate(next);
+}
+
+$("import-project").addEventListener("click", () => $("project-file").click());
+$("project-file").addEventListener("change", async event => {
+  const input = event.target;
+  const file = input.files[0];
+  input.value = "";
+  if (!file) return;
+  busy = true;
+  renderStatus();
+  notice();
+  try {
+    const project = JSON.parse(await file.text());
+    addProject(await api("/api/projects", {project}));
+  } catch (error) {
+    notice("导入失败。\n" + error.message);
+  } finally {
+    busy = false;
+    renderStatus();
+  }
+});
+
+$("create-cancel").addEventListener("click", () => $("create-dialog").close());
+$("create-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  busy = true;
+  renderStatus();
+  $("create-error").hidden = true;
+  try {
+    const next = await api("/api/projects", {preset: $("preset-select").value, name: $("create-name").value});
+    $("create-dialog").close();
+    addProject(next);
+  } catch (error) {
+    $("create-error").textContent = error.message;
+    $("create-error").hidden = false;
+  } finally {
+    busy = false;
+    renderStatus();
+  }
+});
+
+(async () => {
+  try {
+    catalog = await api("/api/projects");
+    renderCatalog();
+    const requested = new URLSearchParams(location.hash.slice(1)).get("project");
+    const id = catalog.projects.some(project => project.id === requested) ? requested : catalog.default_id;
+    await loadProject(id);
+  } catch (error) {
+    notice(error.message);
+  }
+})();
+</script>
+</body>
+</html>

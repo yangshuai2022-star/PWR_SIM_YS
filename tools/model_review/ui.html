@@ -1,0 +1,1125 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>同步 Buck 仿真审图 · SIM_YS</title>
+<style>
+:root {
+  color-scheme: light;
+  --ink: #152838;
+  --muted: #506475;
+  --subtle: #f2f6f8;
+  --line: #d7e1e7;
+  --accent: #096b63;
+  --accent-wash: #eaf6f2;
+  --error: #a32d24;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --shadow: 0 1px 2px rgb(20 42 54 / .05), 0 8px 30px rgb(20 42 54 / .04);
+  font: 15px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; color: var(--ink); background: #f7f9fa; }
+h1, h2, h3, p, figure, dl, dd { margin: 0; }
+h1 { font-size: clamp(1.8rem, 4vw, 2.65rem); line-height: 1.18; letter-spacing: -.04em; }
+h2 { font-size: 1.27rem; line-height: 1.35; }
+h2[tabindex="-1"]:focus-visible { outline: none; }
+h3 { font-size: 1rem; }
+p, small { color: var(--muted); }
+a { color: var(--accent); }
+button, input, select { font: inherit; }
+button, a { touch-action: manipulation; }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focus-visible {
+  outline: 2px solid #138c81;
+  outline-offset: 3px;
+}
+button:disabled { cursor: default; opacity: .48; }
+.wrap { width: min(1440px, 100% - 48px); margin-inline: auto; }
+.masthead { background: white; border-bottom: 1px solid var(--line); }
+.masthead-inner { min-height: 62px; display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.brand, .toolbar, .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.brand { gap: 12px; font-weight: 720; letter-spacing: -.015em; }
+.toolbar { gap: 6px; }
+.revision { color: var(--muted); font: .78rem var(--mono); font-variant-numeric: tabular-nums; }
+main { padding-block: 30px 55px; }
+.hero { display: flex; justify-content: space-between; align-items: end; gap: 16px; margin-bottom: 24px; }
+.hero p { margin-top: 8px; }
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 3px 12px;
+  background: white;
+  color: var(--muted);
+  font-size: .86rem;
+  white-space: nowrap;
+}
+.status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #778c9b; }
+.status[data-kind="ok"] { border-color: #c6e3d9; background: var(--accent-wash); color: var(--accent); }
+.status[data-kind="ok"]::before { background: #197a6d; }
+.status[data-kind="running"]::before { background: #b47716; animation: pulse 1.1s ease-in-out infinite alternate; }
+.status[data-kind="error"]::before { background: var(--error); }
+@keyframes pulse { to { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .status::before { animation: none !important; } }
+.steps {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 4px;
+  background: #ecf1f4;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 4px;
+  margin-bottom: 18px;
+}
+.step {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: center;
+  min-height: 46px;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  cursor: pointer;
+  font-weight: 650;
+}
+.step:hover { background: rgb(255 255 255 / .65); }
+.step[aria-current="step"] { background: white; color: var(--accent); border-color: var(--line); box-shadow: var(--shadow); }
+.step span:first-child {
+  display: grid;
+  place-items: center;
+  width: 23px;
+  height: 23px;
+  background: #dfe8ed;
+  color: #425b6c;
+  border-radius: 50%;
+  font: 600 .78rem var(--mono);
+}
+.step[aria-current="step"] span:first-child { background: var(--accent); color: white; }
+.card {
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.card-head { padding: 18px 22px; border-bottom: 1px solid var(--line); }
+.card-head p { margin-top: 5px; }
+.layout-head, .flow-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+.flow-actions { padding: 16px 22px; }
+.section-stack, .group-grid, .review-grid { display: grid; gap: 16px; }
+.group-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 18px; }
+.review-grid { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); }
+.review-grid > .section-stack { align-content: start; }
+.group { min-width: 0; margin: 0; border: 1px solid var(--line); border-radius: 9px; padding: 5px 16px 10px; }
+.group legend { padding: 0 6px; font-weight: 720; }
+.fields { display: grid; gap: 0; }
+.field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(8rem, .78fr);
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding-block: 7px;
+  border-bottom: 1px solid #eaf0f3;
+}
+.field:last-child { border-bottom: 0; }
+.field label { overflow-wrap: anywhere; }
+.field label small { display: block; line-height: 1.35; margin-top: 2px; }
+.input-unit { position: relative; min-width: 0; }
+.input-unit input, .input-unit select {
+  color: var(--ink);
+  background: #fbfcfd;
+  border: 1px solid #bdcbd4;
+  border-radius: 6px;
+  min-height: 36px;
+  padding: 6px 9px;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+.input-unit select:disabled, .input-unit input:disabled { color: var(--muted); background: #f1f5f7; opacity: 1; }
+.input-unit input[type="number"] { appearance: textfield; }
+.input-unit input::-webkit-inner-spin-button, .input-unit input::-webkit-outer-spin-button { appearance: none; }
+.input-unit input.with-unit { padding-inline-end: var(--unit-width, 46px); }
+.unit { position: absolute; top: 50%; right: 9px; transform: translateY(-50%); color: var(--muted); font-size: .82rem; pointer-events: none; }
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 13px;
+  min-height: 38px;
+  border: 1px solid #c0d0da;
+  border-radius: 7px;
+  background: white;
+  color: var(--ink);
+  font-weight: 650;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.button:hover:not(:disabled) { background: #edf4f6; }
+.button.primary { background: var(--accent); border-color: var(--accent); color: white; }
+.button.primary:hover:not(:disabled) { background: #075952; }
+.button.quiet { min-height: 32px; padding: 3px 8px; border-color: transparent; color: var(--accent); font-size: .87rem; }
+.notice {
+  padding: 10px 15px;
+  margin-bottom: 16px;
+  border: 1px solid #e2b6b0;
+  border-radius: 8px;
+  background: #fff4f1;
+  color: var(--error);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.diagram-viewport { overflow-x: auto; scrollbar-color: #b8cbd3 #edf2f5; }
+.diagram-viewport svg { display: block; width: 100%; min-width: 890px; height: auto; }
+.diagram-viewport [data-function] { cursor: pointer; }
+.diagram-viewport [data-function]:hover, .diagram-viewport [data-function]:focus-visible {
+  outline: 2px solid #138c81;
+  outline-offset: 3px;
+}
+.review-specs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 10px 16px;
+  padding: 13px 22px;
+  border-bottom: 1px solid var(--line);
+  background: #f8fafb;
+}
+.review-specs dt { color: var(--muted); font-size: .84rem; }
+.review-specs dd { margin-top: 1px; font-weight: 650; }
+.empty { padding: 20px 22px; color: var(--muted); }
+.diagram-placeholder { display: flex; align-items: center; gap: 9px; }
+.wiring-scroll { overflow: auto; }
+table { width: 100%; border-collapse: collapse; font-size: .92rem; }
+th, td { padding: 9px 18px; border-bottom: 1px solid #e7edf0; text-align: left; vertical-align: top; }
+th { color: var(--muted); background: #f8fafb; font-weight: 650; }
+tbody tr:last-child td { border-bottom: 0; }
+td.numeric, th.numeric { text-align: right; font-variant-numeric: tabular-nums; }
+td code { overflow-wrap: anywhere; }
+.source-list { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 7px; padding: 15px 18px; }
+.source-link {
+  display: inline-block;
+  max-width: 100%;
+  padding: 4px 7px;
+  border: 1px solid #d8e3e8;
+  border-radius: 5px;
+  color: var(--accent);
+  background: #f6fafb;
+  font: .81rem/1.4 var(--mono);
+  overflow-wrap: anywhere;
+  text-align: left;
+  cursor: pointer;
+}
+.source-link:hover { background: var(--accent-wash); }
+.fixed-settings { padding: 10px 18px 13px; }
+.fixed-settings > div { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; border-bottom: 1px solid #e7edf0; }
+.fixed-settings > div:last-child { border-bottom: 0; }
+.fixed-settings dt { color: var(--muted); }
+.fixed-settings dd { font-variant-numeric: tabular-nums; text-align: end; }
+.metrics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+.metric { padding: 14px 16px; }
+.metric dt { color: var(--muted); font-size: .87rem; }
+.metric dd { margin-top: 3px; font-size: 1.25rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.metric dd small { padding-inline-start: 4px; font-weight: 500; font-size: .83rem; }
+.result-summary { padding: 10px 15px; }
+.scope-command { display: block; margin-top: 7px; overflow-wrap: anywhere; }
+.scope-status { padding: 12px 22px; color: var(--accent); }
+.pass, .fail { font-weight: 680; }
+.pass { color: var(--accent); }
+.fail { color: var(--error); }
+dialog {
+  width: min(820px, 100% - 28px);
+  max-height: 88vh;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--ink);
+  box-shadow: 0 18px 72px rgb(20 38 50 / .22);
+}
+dialog::backdrop { background: rgb(19 38 51 / .34); }
+.source-header { padding: 16px 20px; }
+.source-header h2 { font-family: var(--mono); font-size: 1.04rem; overflow-wrap: anywhere; }
+.source-meta { padding: 10px 20px; border-block: 1px solid var(--line); display: flex; gap: 8px 20px; flex-wrap: wrap; }
+.source-meta code { color: var(--accent); overflow-wrap: anywhere; }
+.source-binding { margin: 0; padding: 10px 20px; }
+pre { margin: 0; padding: 14px 20px 20px; background: #f4f7fa; overflow: auto; font: .9rem/1.55 var(--mono); tab-size: 4; }
+@media (min-width: 1200px) {
+  .group-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 900px) {
+  .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 710px) {
+  .wrap { width: calc(100% - 24px); }
+  .masthead-inner { min-height: 53px; }
+  .brand { gap: 7px; }
+  .revision { display: none; }
+  main { padding-top: 20px; }
+  .hero { align-items: start; flex-direction: column; margin-bottom: 15px; gap: 9px; }
+  .step { font-size: .82rem; gap: 5px; }
+  .step span:first-child { width: 18px; height: 18px; font-size: .68rem; }
+  .group-grid, .review-grid { grid-template-columns: 1fr; }
+  .card-head, .flow-actions { padding-inline: 14px; }
+  .review-specs { padding-inline: 14px; }
+  .layout-head, .flow-actions { align-items: start; flex-direction: column; gap: 9px; }
+  .source-header { flex-direction: row; }
+  .group-grid { padding: 12px; }
+  .diagram-viewport svg { min-width: 830px; }
+  th, td { padding-inline: 10px; }
+}
+@media (max-width: 465px) {
+  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+</style>
+</head>
+<body>
+<header class="masthead">
+  <div class="wrap masthead-inner">
+    <div class="brand">SIM_YS</div>
+    <div class="toolbar">
+      <span id="revision" class="revision"></span>
+      <input id="profile-file" type="file" accept=".json,application/json" hidden>
+      <button id="config-import" class="button quiet" type="button" hidden>导入配置</button>
+      <a id="config-download" class="button quiet" href="/api/export" download="buck-review.json" hidden>下载配置 JSON</a>
+    </div>
+  </div>
+</header>
+<main class="wrap">
+  <header class="hero">
+    <div>
+      <h1>同步 Buck 仿真审图</h1>
+      <p id="spec-summary">功率回路、模型参数与控制接线</p>
+    </div>
+    <div id="status" class="status" role="status">正在读取配置</div>
+  </header>
+  <nav class="steps" aria-label="审图步骤">
+    <button class="step" type="button" data-step="review" aria-current="step"><span aria-hidden="true">1</span><span>确认模型</span></button>
+    <button id="results-step" class="step" type="button" data-step="results" disabled><span aria-hidden="true">2</span><span>运行与结果</span></button>
+  </nav>
+  <div id="notice" class="notice" role="alert" hidden></div>
+
+  <section id="parameters" aria-labelledby="parameters-title" hidden>
+    <form id="settings" class="card">
+      <div class="card-head">
+        <h2 id="parameters-title">拓扑、规格与模型参数</h2>
+        <p id="parameters-description">以本次工况填写输入、输出、器件和数字控制参数。</p>
+      </div>
+      <div id="fields" class="group-grid"></div>
+      <div class="flow-actions">
+        <p id="draft-status">读取当前配置后即可编辑。</p>
+        <div class="actions">
+          <button id="return-review" class="button" type="button">返回审图</button>
+          <button id="save" class="button primary" type="submit" disabled>保存并审图</button>
+        </div>
+      </div>
+    </form>
+  </section>
+
+  <section id="review" class="section-stack" aria-labelledby="review-title">
+    <div class="card">
+      <div class="card-head layout-head">
+        <div>
+          <h2 id="review-title">功率回路与数字控制接线</h2>
+          <p>核对本次仿真的参数与接线。点击函数可查看绑定与源码。</p>
+        </div>
+        <div class="actions">
+          <button id="edit-parameters" class="button" type="button" disabled>修改参数</button>
+          <a id="svg-download" class="button" download="buck-review.svg" hidden>下载 SVG</a>
+        </div>
+      </div>
+      <dl id="review-specs" class="review-specs" hidden></dl>
+      <div id="diagram-state" class="empty diagram-placeholder">
+        <span id="diagram-message" role="status">接线图加载中。</span>
+        <button id="diagram-retry" class="button quiet" type="button" hidden>重新读取</button>
+      </div>
+      <figure id="diagram" class="diagram-viewport" aria-label="接线图" hidden></figure>
+    </div>
+    <div class="review-grid">
+      <section class="card" aria-labelledby="wiring-title">
+        <div class="card-head"><h2 id="wiring-title">接线表</h2></div>
+        <div class="wiring-scroll">
+          <table>
+            <thead><tr><th scope="col">网络</th><th scope="col">连接端口</th></tr></thead>
+            <tbody id="wiring"></tbody>
+          </table>
+        </div>
+      </section>
+      <div class="section-stack">
+        <section class="card" aria-labelledby="references-title">
+          <div class="card-head"><h2 id="references-title">源码入口</h2></div>
+          <div id="references" class="source-list"></div>
+        </section>
+        <section id="fixed-card" class="card" aria-labelledby="fixed-title" hidden>
+          <div class="card-head"><h2 id="fixed-title">模型固定设置</h2></div>
+          <dl id="fixed-settings" class="fixed-settings"></dl>
+        </section>
+      </div>
+    </div>
+    <div class="flow-actions card">
+      <p id="review-status">核对各器件端口、信号网络及控制入口。</p>
+      <div class="actions">
+        <button id="confirm" class="button primary" type="button" disabled>确认模型并继续</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="results" class="section-stack" aria-labelledby="results-title" hidden>
+    <div class="card">
+      <div class="card-head layout-head">
+        <div>
+          <h2 id="results-title">运行与结果</h2>
+          <p id="run-status" aria-live="polite">完成审图确认后即可运行。</p>
+        </div>
+        <div class="actions">
+          <button id="open-scope" class="button primary" type="button" hidden>打开示波器</button>
+          <a id="wave-download" class="button" href="/artifacts/waveform" download hidden>下载 WFS</a>
+          <a id="analysis-download" class="button" href="/artifacts/analysis" download hidden>下载分析 JSON</a>
+          <a id="report-download" class="button" href="/report.html" download hidden>下载离线报告</a>
+          <button id="run" class="button primary" type="button" disabled>运行仿真</button>
+        </div>
+      </div>
+      <p id="result-empty" class="empty">运行后在此查看验收指标和函数调用次数。</p>
+      <p id="scope-status" class="scope-status" role="status" hidden></p>
+      <aside id="offline-scope" class="empty" hidden>
+        <p>在 SIM_YS 项目根目录运行以下命令，用示波器打开本次仿真的 WFS。请填写 WFS 的实际路径。</p>
+        <code id="scope-command" class="scope-command"></code>
+      </aside>
+    </div>
+    <p id="measurement-window" class="card result-summary" hidden></p>
+    <dl id="metrics" class="metrics" hidden></dl>
+    <p id="solver-health" class="card result-summary" hidden></p>
+    <section id="checks-card" class="card" aria-labelledby="checks-title" hidden>
+      <div class="card-head"><h2 id="checks-title">工况检查</h2></div>
+      <div class="wiring-scroll">
+        <table>
+          <thead><tr><th scope="col">检查项</th><th scope="col">仿真值</th><th scope="col">目标</th><th scope="col">结果</th></tr></thead>
+          <tbody id="checks"></tbody>
+        </table>
+      </div>
+    </section>
+    <section id="calls-card" class="card" aria-labelledby="calls-title" hidden>
+      <div class="card-head"><h2 id="calls-title">本次函数入口调用次数</h2></div>
+      <table>
+        <thead><tr><th scope="col">C 函数</th><th scope="col" class="numeric">次数</th></tr></thead>
+        <tbody id="calls"></tbody>
+      </table>
+    </section>
+  </section>
+</main>
+<dialog id="source-dialog" aria-labelledby="source-title">
+  <div class="source-header layout-head">
+    <h2 id="source-title"></h2>
+    <form method="dialog"><button class="button quiet">关闭</button></form>
+  </div>
+  <div class="source-meta">
+    <code id="source-location"></code>
+    <span id="source-count" hidden></span>
+  </div>
+  <p id="source-binding" class="source-binding" hidden></p>
+  <pre id="source-excerpt"></pre>
+</dialog>
+
+<!--MODEL_REVIEW_SNAPSHOT-->
+<script>
+(() => {
+  "use strict";
+
+  const byId = id => document.getElementById(id);
+  const form = byId("settings");
+  const diagram = byId("diagram");
+  const draft = new Map();
+  const inputs = new Map();
+  const snapshot = byId("snapshot");
+  const format = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 9 });
+  const scientific = new Intl.NumberFormat("zh-CN", { notation: "scientific", maximumFractionDigits: 6 });
+  const metricNumber = new Intl.NumberFormat("zh-CN", { maximumSignificantDigits: 7 });
+  let state;
+  let busy = false;
+  let openingScope = false;
+  let section = "review";
+  let diagramRequest;
+  let diagramKey;
+  let poll;
+
+  function node(tag, className, text) {
+    const element = document.createElement(tag);
+    if (className) element.className = className;
+    if (text !== undefined) element.textContent = text;
+    return element;
+  }
+
+  function present(value) {
+    if (value === undefined || value === null) return "—";
+    if (typeof value === "boolean") return value ? "是" : "否";
+    if (typeof value !== "number") return String(value);
+    if (value !== 0 && Math.abs(value) < 1e-6) return scientific.format(value);
+    return format.format(value);
+  }
+
+  function showNotice(message = "", reveal = false) {
+    byId("notice").textContent = message;
+    byId("notice").hidden = !message;
+    if (message && reveal) byId("notice").scrollIntoView({ block: "nearest" });
+  }
+
+  function selectStep(next, reveal = false) {
+    section = next;
+    for (const name of ["parameters", "review", "results"]) byId(name).hidden = name !== next;
+    for (const step of document.querySelectorAll("[data-step]")) {
+      const selected = step.dataset.step === (next === "parameters" ? "review" : next);
+      if (selected) step.setAttribute("aria-current", "step");
+      else step.removeAttribute("aria-current");
+    }
+    if (next === "review" && state && !snapshot) void updateDiagram();
+    if (reveal) {
+      const heading = byId(next).querySelector("h2");
+      heading.tabIndex = -1;
+      heading.focus();
+    }
+  }
+
+  function getValue(input) {
+    if (input.type === "number") return input.value === "" ? "" : input.valueAsNumber;
+    return input.value;
+  }
+
+  function normalizeOptions(options) {
+    return options.map(option => typeof option === "object" ? option : { value: option, label: option });
+  }
+
+  function updateConditionalFields() {
+    const algorithm = Array.from(inputs.values()).find(({ field }) =>
+      field.options?.some(option => String(option.value ?? option).toLowerCase().includes("2p2z"))
+    )?.input.value;
+    const showPi = !algorithm || /(^|_)pi($|_)/i.test(algorithm);
+    for (const [key, { line }] of inputs) {
+      if (/^(pi_|kp$|ki$)/i.test(key)) line.hidden = !showPi;
+    }
+  }
+
+  function renderFields() {
+    inputs.clear();
+    const container = byId("fields");
+    container.replaceChildren();
+    const groups = new Map();
+    for (const field of state.fields) {
+      if (!groups.has(field.group)) {
+        const group = node("fieldset", "group");
+        const fields = node("div", "fields");
+        group.append(node("legend", null, field.group), fields);
+        container.append(group);
+        groups.set(field.group, fields);
+      }
+      const line = node("div", "field");
+      const value = draft.has(field.key) ? draft.get(field.key) : state.config[field.key];
+      const input = node(field.options ? "select" : "input");
+      if (field.options) {
+        for (const option of normalizeOptions(field.options)) {
+          input.add(new Option(option.label, option.value));
+        }
+      } else {
+        input.type = typeof state.config[field.key] === "string" ? "text" : "number";
+        if (input.type === "number") {
+          if (field.min != null) input.min = field.min;
+          if (field.max != null) input.max = field.max;
+          input.step = field.step ?? "any";
+        }
+      }
+      input.id = "setting-" + field.key;
+      input.name = field.key;
+      input.required = true;
+      input.value = value ?? "";
+      const label = node("label", null, field.label);
+      label.htmlFor = input.id;
+      if (field.help) label.append(node("small", null, field.help));
+      const valueBox = node("div", "input-unit");
+      valueBox.append(input);
+      if (field.unit && !field.options) {
+        const unit = node("span", "unit", field.unit);
+        unit.id = input.id + "-unit";
+        input.classList.add("with-unit");
+        input.style.setProperty("--unit-width", Math.max(2.75, field.unit.length * .48 + 1.05) + "rem");
+        input.setAttribute("aria-describedby", unit.id);
+        valueBox.append(unit);
+      }
+      line.append(label, valueBox);
+      groups.get(field.group).append(line);
+      inputs.set(field.key, { field, line, input });
+    }
+    updateConditionalFields();
+  }
+
+  form.addEventListener("input", event => {
+    const entry = inputs.get(event.target.name);
+    if (!entry) return;
+    const value = getValue(entry.input);
+    if (value === state.config[entry.field.key]) draft.delete(entry.field.key);
+    else draft.set(entry.field.key, value);
+    updateConditionalFields();
+    renderControls();
+  });
+
+  function downloadLink(anchor, url) {
+    anchor.hidden = !url;
+    if (url) anchor.href = url;
+    else anchor.removeAttribute("href");
+  }
+
+  function blobUrl(text, type) {
+    return URL.createObjectURL(new Blob([text], { type }));
+  }
+
+  function sourceButton(name, fromResults = false) {
+    const button = node("button", "source-link", name);
+    button.type = "button";
+    button.addEventListener("click", () => openSource(name, fromResults));
+    return button;
+  }
+
+  function modelBinding(name) {
+    const config = state.config;
+    const bindings = {
+      main: "算例装配入口。这里为上下管赋值，并把功率模型、ADC、PWM、中断与求解器连接起来。",
+      mosfet_params: "分别把 QH 和 QL 的 RDS(on)、Coss 和体二极管 Vf 写入器件模型。",
+      sim_mosfet_channel_g: "根据该管门极的开关状态选择沟道电导，并加上并联泄放支路的电导。",
+      sim_mosfet_body_current: "根据漏源电压和体二极管参数计算反并联支路电流。",
+      sim_mosfet_body_guard: "检测漏源电压经过体二极管导通拐点的事件。",
+      eval_vout: "由电感电流、电容内部电压、串联 ESR 和负载电阻求输出端电压。",
+      dsp_pwm_config: "配置 PWM0 的计数模式、周期、互补死区和采样触发。",
+      dsp_adc_config_soc: "配置 SOC0 输出电压与 SOC1 电感电流的信号来源、采集窗和转换延时。",
+      plant_rhs_jac: "功率级状态方程 · DspPlantInterface.eval_rhs_jac",
+      plant_signals: "功率级信号发布 · DspPlantInterface.eval_signals",
+      plant_guards: "功率级开关事件判据 · DspPlantInterface.eval_plant_guards",
+      plant_mode: "功率级模式 · DspPlantInterface.eval_mode",
+      dsp_adc_bind_int: "ADCINT0 由 SOC1 完成触发，绑定 fast_adc_isr。",
+      dsp_adc_read_phys: "SOC0 反馈输出电压，SOC1 反馈电感电流。",
+      fast_adc_isr: "ADCINT0 控制回调 · 执行延时 " + present(config.isr_us) + " µs",
+      USER_CTRL_Run: config.controller === "2p2z" ? "已选电压环 · 2P2Z · 100 kHz 模板" : "备用电压环 · 2P2Z",
+      sim_pi_step: config.controller === "pi"
+        ? "已选电压环 · Kp " + present(config.kp) + " pu/V · Ki " + present(config.ki) + " pu/(V·s)"
+        : "备用电压环 · 离散 PI",
+      dsp_pwm_set_pcmd: "PWM0 占空比命令 · 限幅 " + present(config.duty_min) + "–" + present(config.duty_max) + " pu",
+      on_sample: "波形采样回调 · DspSimLogHooks.on_sample",
+      on_diag: "求解器诊断回调 · DspSimLogHooks.on_diag"
+    };
+    return bindings[name] || "";
+  }
+
+  function openSource(name, fromResults = false) {
+    const source = state.sources?.[name];
+    byId("source-title").textContent = name;
+    byId("source-location").textContent = source ? source.path + (source.line ? " · L" + source.line : "") : "未提供源码位置";
+    const count = byId("source-count");
+    count.hidden = !fromResults;
+    count.textContent = fromResults ? present(state.result?.calls?.[name]) + " 次调用" : "";
+    const binding = byId("source-binding");
+    binding.textContent = fromResults ? "" : modelBinding(name);
+    binding.hidden = !binding.textContent;
+    byId("source-excerpt").textContent = source?.excerpt || "暂无源码片段。";
+    byId("source-dialog").showModal();
+  }
+
+  function renderReview() {
+    const { config, fields } = state;
+    const controller = fields.find(field => field.key === "controller");
+    const controllerLabel = controller?.options.find(option => option.value === config.controller)?.label ?? config.controller;
+    const load = present(config.r_start_ohm) + " Ω";
+    const loadChanges = config.r_start_ohm !== config.r_end_ohm && config.step_ms < config.stop_ms;
+    const specifications = [
+      ["电压环", controllerLabel],
+      ["输出滤波", present(config.l_uh) + " µH · " + present(config.c_uf) + " µF"],
+      ["负载", loadChanges ? load + " → " + present(config.r_end_ohm) + " Ω" : load],
+      ["仿真时长", present(config.stop_ms) + " ms"]
+    ].map(([label, value]) => {
+      const item = node("div");
+      item.append(node("dt", null, label), node("dd", null, value));
+      return item;
+    });
+    byId("review-specs").replaceChildren(...specifications);
+    byId("review-specs").hidden = false;
+
+    const rows = state.wiring.map(({ net, ports }) => {
+      const row = node("tr");
+      const left = node("td");
+      left.append(node("code", null, net));
+      row.append(left, node("td", null, Array.isArray(ports) ? ports.join(" · ") : ports));
+      return row;
+    });
+    byId("wiring").replaceChildren(...rows);
+    const inactive = config.controller === "pi" ? ["USER_CTRL_Run", "USER_CTRL_Reset"] : ["sim_pi_step", "sim_pi_init"];
+    const activeSources = Object.keys(state.sources).filter(name => !inactive.includes(name));
+    byId("references").replaceChildren(...activeSources.map(name => sourceButton(name)));
+    const settings = (state.fixed ?? []).map(({ label, value, unit }) => {
+      const row = node("div");
+      row.append(node("dt", null, label), node("dd", null, present(value) + (unit ? " " + unit : "")));
+      return row;
+    });
+    byId("fixed-settings").replaceChildren(...settings);
+    byId("fixed-card").hidden = !settings.length;
+  }
+
+  function installDiagram(svg) {
+    for (const target of svg.querySelectorAll("[data-function]")) {
+      target.setAttribute("tabindex", "0");
+      target.setAttribute("role", "button");
+    }
+    diagram.replaceChildren(svg);
+    diagram.hidden = false;
+    byId("diagram-state").hidden = true;
+  }
+
+  diagram.addEventListener("click", event => {
+    const target = event.target.closest?.("[data-function]");
+    if (!target) return;
+    event.preventDefault();
+    openSource(target.dataset.function);
+  });
+  diagram.addEventListener("keydown", event => {
+    if (event.key === " " || event.key === "Enter") {
+      const target = event.target.closest?.("[data-function]");
+      if (target) {
+        event.preventDefault();
+        openSource(target.dataset.function);
+      }
+    }
+  });
+
+  async function updateDiagram() {
+    const key = state.revision;
+    if (key === diagramKey || key === diagramRequest) return;
+    diagramRequest = key;
+    diagram.hidden = true;
+    byId("diagram-state").hidden = false;
+    byId("diagram-message").textContent = "接线图加载中。";
+    byId("diagram-retry").hidden = true;
+    downloadLink(byId("svg-download"), null);
+    try {
+      const url = "/diagram.svg?revision=" + encodeURIComponent(state.revision);
+      const response = await fetch(url, { cache: "no-store" });
+      if (!response.ok) throw new Error("接线图读取失败（HTTP " + response.status + "）。");
+      const source = await response.text();
+      const parsed = new DOMParser().parseFromString(source, "image/svg+xml");
+      if (key !== state.revision) return;
+      if (parsed.documentElement.localName !== "svg") throw new Error("接线图格式错误。");
+      installDiagram(document.importNode(parsed.documentElement, true));
+      downloadLink(byId("svg-download"), url);
+      diagramKey = key;
+    } catch (error) {
+      if (key === state.revision) {
+        byId("diagram-message").textContent = error.message;
+        byId("diagram-retry").hidden = false;
+      }
+    } finally {
+      if (diagramRequest === key) diagramRequest = null;
+      renderControls();
+    }
+  }
+
+  byId("diagram-retry").addEventListener("click", async () => {
+    try {
+      acceptState(await api("/api/state"));
+    } catch (error) {
+      showNotice(error.message, true);
+    }
+  });
+
+  const metricDefinitions = {
+    mean_v: ["输出电压均值", "V"],
+    ripple_v: ["输出电压峰峰值", "V"],
+    min_v: ["输出电压最小值", "V"],
+    max_v: ["输出电压最大值", "V"],
+    peak_v: ["全程输出电压峰值", "V"],
+    switching_freq_hz: ["开关频率", "Hz"],
+    duty_h_mean: ["高侧平均占空比", "pu"],
+    deadtime_red_ns: ["最小 RED 死区", "ns"],
+    deadtime_fed_ns: ["最小 FED 死区", "ns"],
+    shoot_through_samples: ["门极重叠样本", "个"],
+    overruns: ["ADC ISR 超时", "次"],
+    ost: ["一次性过流锁存", ""]
+  };
+
+  function resultRows(result) {
+    const metrics = result.metrics ?? {};
+    const window = byId("measurement-window");
+    window.hidden = !Number.isFinite(metrics.window_start_ms) || !Number.isFinite(metrics.window_stop_ms);
+    window.textContent = "输出均值与峰峰值统计窗口 " + present(metrics.window_start_ms) + "–" + present(metrics.window_stop_ms) + " ms";
+
+    const health = metrics.solver_health ?? {};
+    const solver = byId("solver-health");
+    const solverValues = [
+      [health.step_h_min_s, "最小步长", "s"],
+      [health.newton_iters_max, "最大 Newton 迭代", "次"],
+      [health.rejected_total, "拒绝步数", "步"]
+    ].filter(([value]) => value != null);
+    solver.hidden = !solverValues.length;
+    solver.textContent = solverValues.map(([value, label, unit]) => label + " " + present(value) + " " + unit).join("  ·  ");
+
+    const cards = Object.entries(metricDefinitions).flatMap(([key, [label, unit]]) => {
+      const value = metrics[key];
+      if (value == null) return [];
+      const card = node("div", "card metric");
+      const formatted = typeof value === "number" && (value === 0 || Math.abs(value) >= 1e-6)
+        ? metricNumber.format(value) : present(value);
+      const number = node("dd", null, formatted);
+      if (typeof value === "number") number.title = String(value);
+      if (unit) number.append(node("small", null, unit));
+      card.append(node("dt", null, label), number);
+      return [card];
+    });
+    byId("metrics").replaceChildren(...cards);
+    byId("metrics").hidden = !cards.length;
+
+    const checks = (result.checks ?? []).map(check => {
+      const row = node("tr");
+      row.append(
+        node("td", null, check.label),
+        node("td", null, present(check.value)),
+        node("td", null, present(check.expected)),
+        node("td", check.passed ? "pass" : "fail", check.passed ? "通过" : "未通过")
+      );
+      return row;
+    });
+    byId("checks").replaceChildren(...checks);
+    byId("checks-card").hidden = !checks.length;
+
+    const calls = Object.entries(result.calls ?? {}).map(([name, count]) => {
+      const row = node("tr");
+      const nameCell = node("td");
+      nameCell.append(sourceButton(name, true));
+      row.append(nameCell, node("td", "numeric", present(count)));
+      return row;
+    });
+    byId("calls").replaceChildren(...calls);
+    byId("calls-card").hidden = !calls.length;
+  }
+
+  function renderResult() {
+    const result = state.result;
+    byId("result-empty").hidden = !!result;
+    if (!result) {
+      byId("measurement-window").hidden = true;
+      byId("metrics").hidden = true;
+      byId("solver-health").hidden = true;
+      byId("checks-card").hidden = true;
+      byId("calls-card").hidden = true;
+    } else {
+      resultRows(result);
+    }
+    const artifactsHidden = !result || !!snapshot || state.status === "running";
+    byId("open-scope").hidden = artifactsHidden;
+    byId("wave-download").hidden = artifactsHidden;
+    byId("analysis-download").hidden = artifactsHidden;
+    byId("report-download").hidden = artifactsHidden;
+    byId("offline-scope").hidden = !snapshot || !result;
+    if (snapshot && result) {
+      const archived = result.wfs_path || "waveform.wfs";
+      const path = /^(\/|[A-Za-z]:[\\/])/.test(archived) ? archived : archived.split(/[\\/]/).pop();
+      byId("scope-command").textContent = "python3 tools/open_scope.py '" + path.replaceAll("'", "'\"'\"'") + "'";
+    }
+  }
+
+  function renderControls() {
+    if (!state) return;
+    const dirty = draft.size > 0;
+    const running = state.status === "running";
+    const locked = !!snapshot || busy || running;
+    const example = state.confirmation?.via === "reference-demo";
+    const ready = diagramKey === state.revision;
+    const canViewResults = snapshot ? !!state.result : state.confirmed && !dirty && ready;
+    const status = byId("status");
+
+    status.dataset.kind = "";
+    if (snapshot) {
+      status.textContent = example ? "参考示例 · 离线报告" : "离线快照";
+    } else if (running) {
+      status.dataset.kind = "running";
+      status.textContent = "仿真运行中";
+    } else if (dirty) {
+      status.textContent = "有待保存的参数";
+    } else if (state.status === "error") {
+      status.dataset.kind = "error";
+      status.textContent = "运行失败";
+    } else if (state.result?.passed === false) {
+      status.dataset.kind = "error";
+      status.textContent = "工况检查未通过";
+    } else if (state.result || state.confirmed) {
+      status.dataset.kind = "ok";
+      status.textContent = state.result ? "本次运行已完成" : "模型已确认";
+    } else {
+      status.textContent = "待确认模型";
+    }
+
+    for (const { input, field, line } of inputs.values()) {
+      input.disabled = locked || line.hidden || field.readonly === true;
+    }
+    byId("config-import").disabled = locked;
+    byId("edit-parameters").disabled = !snapshot && locked;
+    byId("edit-parameters").textContent = snapshot ? "查看全部参数" : "修改参数";
+    byId("parameters-description").hidden = !!snapshot;
+    byId("return-review").disabled = busy;
+    byId("save").disabled = locked;
+    byId("save").hidden = !!snapshot;
+    byId("save").textContent = dirty ? "保存并审图" : "返回审图";
+    byId("return-review").hidden = !snapshot && !dirty;
+    byId("draft-status").textContent = snapshot ? "这些参数来自快照所记录的工况。"
+      : dirty ? "参数已修改。保存后请重新确认接线图。"
+      : "当前配置已保存。";
+    byId("results-step").disabled = !canViewResults;
+    byId("confirm").disabled = snapshot ? !canViewResults : locked || dirty || !ready;
+    byId("confirm").hidden = !!snapshot && !state.result;
+    byId("confirm").textContent = snapshot || state.result ? "查看运行结果"
+      : state.confirmed ? "前往运行"
+      : "确认模型并继续";
+    byId("review-status").textContent = snapshot ? "此图对应快照工况。"
+      : dirty ? "图中是已保存的模型。请保存修改后再确认。"
+      : example ? "参考示例流程已自动确认模型。"
+      : state.confirmed ? "当前版本的模型已确认。"
+      : "核对参数、端口与接线后确认本次仿真的模型。";
+    byId("run").disabled = locked || !canViewResults;
+    byId("run").hidden = !!snapshot;
+    byId("run").textContent = running ? "运行中…" : state.result ? "重新运行" : "运行仿真";
+    byId("run").classList.toggle("primary", !state.result);
+    byId("open-scope").disabled = locked || openingScope || !canViewResults;
+    byId("open-scope").textContent = openingScope ? "正在打开示波器…" : "打开示波器";
+    byId("run-status").textContent = snapshot ? (example ? "此结果由参考示例流程生成，接线由示例流程自动确认。"
+      : state.result ? "此处显示快照包含的仿真结果。" : "快照生成时尚未运行仿真。")
+      : running ? "正在生成 WFS 并统计 C 函数调用。"
+      : dirty ? "保存参数并重新确认模型后即可运行。"
+      : !state.confirmed ? "确认本次仿真的模型后即可运行。"
+      : state.status === "error" ? "仿真运行失败，可查看错误信息后重试。"
+      : state.result?.passed === false ? "下方检查表列出了本次仿真未通过的指标。"
+      : state.result ? "可在示波器中查看本次仿真的波形。"
+      : "模型已确认，可以运行仿真。";
+  }
+
+  function renderSummary() {
+    const { config } = state;
+    const pieces = [];
+    for (const [label, keys, unit] of [
+      ["输入", ["vin_v", "v_in_v"], "V"],
+      ["参考输出", ["vref_v", "v_out_v", "vout_v"], "V"],
+      ["开关", ["fs_khz", "fsw_khz", "switching_khz", "pwm_khz", "fsw_hz", "pwm_frequency_hz", "switching_freq_hz"], "kHz"]
+    ]) {
+      const key = keys.find(candidate => Number.isFinite(config[candidate]));
+      if (key) pieces.push(label + " " + present(key.endsWith("_hz") ? config[key] / 1000 : config[key]) + " " + unit);
+    }
+    byId("spec-summary").textContent = pieces.length ? pieces.join("  ·  ") : "功率回路、模型参数与控制接线";
+    const revision = byId("revision");
+    revision.textContent = state.revision.slice(0, 10);
+    revision.title = state.revision;
+  }
+
+  function acceptState(next) {
+    const revisionChanged = !state || state.revision !== next.revision;
+    state = next;
+    if (revisionChanged) {
+      renderFields();
+      renderReview();
+      renderSummary();
+    }
+    renderResult();
+    renderControls();
+    if (!snapshot) {
+      byId("config-import").hidden = false;
+      byId("config-download").hidden = false;
+      if (section === "results" && !state.confirmed) selectStep("review");
+      void updateDiagram();
+      if (state.status === "running" && !poll) poll = setTimeout(checkRun, 900);
+    }
+  }
+
+  async function api(path, body) {
+    const options = { cache: "no-store" };
+    if (body !== undefined) {
+      options.method = "POST";
+      options.headers = { "Content-Type": "application/json" };
+      options.body = JSON.stringify(body);
+    }
+    const response = await fetch(path, options);
+    let payload;
+    try {
+      payload = await response.json();
+    } catch {
+      throw new Error("服务返回了无法读取的响应（HTTP " + response.status + "）。");
+    }
+    if (!response.ok) {
+      const error = new Error(payload.error || "请求失败（HTTP " + response.status + "）。");
+      error.status = response.status;
+      throw error;
+    }
+    return payload;
+  }
+
+  async function checkRun() {
+    poll = null;
+    try {
+      const next = await api("/api/state");
+      acceptState(next);
+      showNotice(next.status === "error" ? next.error || "仿真运行失败。" : "");
+    } catch (error) {
+      showNotice("暂时无法读取运行状态。正在重试。\n" + error.message);
+      poll = setTimeout(checkRun, 1800);
+    }
+  }
+
+  async function perform(action, data, nextStep) {
+    if (busy || snapshot) return;
+    busy = true;
+    byId("scope-status").hidden = true;
+    showNotice();
+    renderControls();
+    try {
+      const next = await api("/api/" + action, { revision: state.revision, ...data });
+      if (action === "save") draft.clear();
+      acceptState(next);
+      if (nextStep) selectStep(nextStep, true);
+      if (next.status === "error") showNotice(next.error || "仿真运行失败。");
+    } catch (error) {
+      if (error.status === 409) {
+        try {
+          acceptState(await api("/api/state"));
+          if (draft.size) {
+            renderFields();
+            selectStep("parameters");
+          }
+          showNotice(error.message + (draft.size ? "\n已保留你修改的参数。请核对当前配置并重新保存。" : "\n已刷新当前配置。请核对后重试。"), true);
+        } catch (refreshError) {
+          showNotice(error.message + "\n无法刷新当前配置。你的修改仍在页面中。\n" + refreshError.message, true);
+        }
+      } else {
+        showNotice(error.message, true);
+      }
+    } finally {
+      busy = false;
+      renderControls();
+    }
+  }
+
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    if (!state || busy || snapshot) return;
+    if (draft.size) {
+      const config = { ...state.config };
+      for (const [key, value] of draft) {
+        const { field, line } = inputs.get(key);
+        if (!line.hidden || validImportedValue(field, value)) config[key] = value;
+      }
+      void perform("save", { config }, "review");
+    } else {
+      selectStep("review", true);
+    }
+  });
+
+  function validImportedValue(field, value) {
+    if (field.options) return normalizeOptions(field.options).some(option => option.value === value);
+    if (typeof state.config[field.key] === "string") return typeof value === "string";
+    return Number.isFinite(value) && (field.min == null || value >= field.min) && (field.max == null || value <= field.max);
+  }
+
+  byId("config-import").addEventListener("click", () => byId("profile-file").click());
+  byId("profile-file").addEventListener("change", async event => {
+    const input = event.target;
+    const file = input.files[0];
+    input.value = "";
+    if (!file || busy || snapshot) return;
+    try {
+      const data = JSON.parse(await file.text());
+      const config = data?.config ?? data;
+      if (!config || Array.isArray(config) || typeof config !== "object" ||
+          Object.keys(config).length !== state.fields.length ||
+          (data?.schema && data.schema !== state.schema)) {
+        throw new Error("配置文件与当前模型的字段不匹配。");
+      }
+      for (const field of state.fields) {
+        if (!validImportedValue(field, config[field.key])) {
+          throw new Error("配置文件中的「" + field.label + "」无效。");
+        }
+      }
+      draft.clear();
+      for (const field of state.fields) {
+        const value = config[field.key];
+        if (value !== state.config[field.key]) draft.set(field.key, value);
+      }
+      showNotice();
+      renderFields();
+      renderControls();
+      selectStep("parameters", true);
+    } catch (error) {
+      showNotice("无法导入配置。\n" + error.message, true);
+    }
+  });
+
+  byId("edit-parameters").addEventListener("click", () => selectStep("parameters", true));
+  byId("return-review").addEventListener("click", () => selectStep("review", true));
+  byId("confirm").addEventListener("click", () => {
+    if (snapshot || state.confirmed) selectStep("results", true);
+    else void perform("confirm", {}, "results");
+  });
+  byId("run").addEventListener("click", () => void perform("run"));
+  byId("open-scope").addEventListener("click", async () => {
+    openingScope = true;
+    const status = byId("scope-status");
+    status.hidden = true;
+    showNotice();
+    renderControls();
+    try {
+      const response = await api("/api/scope", { revision: state.revision });
+      if (!response.opened) throw new Error("示波器未能打开本次 WFS。");
+      status.textContent = "已在示波器中打开本次 WFS。";
+      status.hidden = false;
+    } catch (error) {
+      showNotice(error.message, true);
+    } finally {
+      openingScope = false;
+      renderControls();
+    }
+  });
+  for (const button of document.querySelectorAll("[data-step]")) {
+    button.addEventListener("click", () => selectStep(button.dataset.step));
+  }
+  window.addEventListener("beforeunload", event => {
+    if (draft.size) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+  });
+
+  async function initialize() {
+    try {
+      if (snapshot) {
+        const data = JSON.parse(snapshot.textContent);
+        acceptState(data);
+        const frozen = byId("frozen-diagram").content.querySelector("svg");
+        if (!frozen) throw new Error("快照缺少接线图。");
+        installDiagram(frozen.cloneNode(true));
+        downloadLink(byId("svg-download"), blobUrl(new XMLSerializer().serializeToString(frozen), "image/svg+xml"));
+        const { schema, revision, config, wiring } = data;
+        downloadLink(byId("config-download"), blobUrl(JSON.stringify({ schema, revision, config, wiring }, null, 2) + "\n", "application/json"));
+      } else {
+        acceptState(await api("/api/state"));
+        if (state.status === "error") showNotice(state.error || "仿真运行失败。");
+      }
+    } catch (error) {
+      byId("status").dataset.kind = "error";
+      byId("status").textContent = "读取失败";
+      showNotice(error.message);
+    }
+  }
+
+  void initialize();
+})();
+</script>
+</body>
+</html>

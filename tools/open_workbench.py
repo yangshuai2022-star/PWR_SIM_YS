@@ -7,7 +7,9 @@ import sys
 import webbrowser
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+_TOOLS_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(_TOOLS_DIR.parent))
+sys.path.insert(0, str(_TOOLS_DIR))
 
 from model_review.project_store import ProjectLibrary
 from model_review.projects import ROOT

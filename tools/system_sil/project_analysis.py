@@ -21,6 +21,44 @@ STUBS = """typedef int int8_t,int16_t,int32_t,int64_t,uint8_t,uint16_t,uint32_t,
 uintptr_t,intptr_t,size_t,ptrdiff_t,FILE,__clock_t,clock_t,time_t,va_list,intmax_t,uintmax_t;"""
 
 
+def _collapse_builtin_call(text, name, replacement):
+    """Replace balanced ``name(...)`` GCC extensions that pycparser cannot parse."""
+    needle = name + '('
+    out = []
+    i = 0
+    n = len(text)
+    while i < n:
+        pos = text.find(needle, i)
+        if pos < 0:
+            out.append(text[i:])
+            break
+        if pos > 0 and (text[pos - 1].isalnum() or text[pos - 1] == '_'):
+            out.append(text[i:pos + len(needle)])
+            i = pos + len(needle)
+            continue
+        out.append(text[i:pos])
+        j = pos + len(needle)
+        depth = 1
+        while j < n and depth > 0:
+            ch = text[j]
+            if ch == '(':
+                depth += 1
+            elif ch == ')':
+                depth -= 1
+            j += 1
+        out.append(replacement)
+        i = j
+    return ''.join(out)
+
+
+def _sanitize_gcc_extensions(line):
+    if '__builtin_choose_expr' in line:
+        line = _collapse_builtin_call(line, '__builtin_choose_expr', '1')
+    if '__builtin_types_compatible_p' in line:
+        line = _collapse_builtin_call(line, '__builtin_types_compatible_p', '1')
+    return line
+
+
 def digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -49,7 +87,7 @@ def prepare(text, root, cwd):
                     source = label
                 lines.append('#line '+n+' "'+label+'"')
         elif not skip:
-            lines.append(line)
+            lines.append(_sanitize_gcc_extensions(line))
     return source,'\n'.join(lines)
 
 
