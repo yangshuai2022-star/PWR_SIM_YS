@@ -55,6 +55,9 @@ SIM_YS_API int SIM_YS_CALL wfs_writer_append_u8(WfsWriter *w, int ch_id, uint8_t
 SIM_YS_API int SIM_YS_CALL wfs_writer_add_page(WfsWriter *w, const WfsPageDesc *page);
 SIM_YS_API int SIM_YS_CALL wfs_writer_add_attachment_mem(
     WfsWriter *w, const char *name, const void *data, size_t len);
+SIM_YS_API void SIM_YS_CALL wfs_writer_set_memory_budget(WfsWriter *w, size_t max_bytes);
+SIM_YS_API size_t SIM_YS_CALL wfs_writer_mem_bytes(const WfsWriter *w);
+SIM_YS_API int SIM_YS_CALL wfs_writer_is_spilled(const WfsWriter *w);
 SIM_YS_API int SIM_YS_CALL wfs_writer_finish(WfsWriter *w, const char *output_path);
 SIM_YS_API void SIM_YS_CALL wfs_writer_destroy(WfsWriter *w);
 

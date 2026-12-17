@@ -256,6 +256,9 @@ def analyze_wfs(
     steady_pct: float = 20.0,
     gate_pairs: list[tuple[str, str]] | None = None,
     channels_filter: set[str] | None = None,
+    zvs_spec: dict | None = None,
+    acdc_spec: dict | None = None,
+    cap_spec: dict | None = None,
 ) -> dict:
     manifest, axes, signals = _load_wfs(path)
     entries = {e["id"]: e for e in manifest["signals"]}
@@ -322,7 +325,65 @@ def analyze_wfs(
     if "diag/lu_refreshed" in signals:
         solver_health["lu_refresh_count"] = int(np.sum(signals["diag/lu_refreshed"] != 0))
 
-    return {
+    power_audits: dict = {}
+    if zvs_spec or acdc_spec or cap_spec:
+        from tools.power_audits import (
+            audit_acdc_line_cycle,
+            audit_bus_capacitor_ripple,
+            audit_zvs_switching,
+        )
+
+        if zvs_spec:
+            h_id = zvs_spec["pwm_h"]
+            vsw_id = zvs_spec["v_sw"]
+            isw_id = zvs_spec["i_sw"]
+            l_id = zvs_spec.get("pwm_l")
+            t_z = axes[entries[h_id]["axis"]]
+            m_z = _window_mask(t_z, t_start, t_stop, steady_pct)
+            power_audits["zvs"] = audit_zvs_switching(
+                t_z[m_z],
+                signals[h_id][m_z],
+                signals[vsw_id][m_z],
+                signals[isw_id][m_z],
+                v_bus_v=float(zvs_spec["v_bus_v"]),
+                pwm_l=signals[l_id][m_z] if (l_id and l_id in signals) else None,
+                coss_eff_f=zvs_spec.get("coss_eff_f"),
+                zvs_v_thresh_frac=float(zvs_spec.get("zvs_v_thresh_frac", 0.05)),
+                zvs_current_sign=int(zvs_spec.get("zvs_current_sign", -1)),
+            ).as_dict()
+
+        if acdc_spec:
+            vac_id = acdc_spec["v_ac"]
+            iac_id = acdc_spec["i_ac"]
+            t_a = axes[entries[vac_id]["axis"]]
+            m_a = _window_mask(t_a, t_start, t_stop, steady_pct)
+            vb_id = acdc_spec.get("v_bus")
+            vp_id = acdc_spec.get("v_bus_pos")
+            vn_id = acdc_spec.get("v_bus_neg")
+            power_audits["acdc"] = audit_acdc_line_cycle(
+                t_a[m_a],
+                signals[vac_id][m_a],
+                signals[iac_id][m_a],
+                line_freq_hz=float(acdc_spec.get("line_freq_hz", 50.0)),
+                v_bus=signals[vb_id][m_a] if (vb_id and vb_id in signals) else None,
+                v_bus_pos=signals[vp_id][m_a] if (vp_id and vp_id in signals) else None,
+                v_bus_neg=signals[vn_id][m_a] if (vn_id and vn_id in signals) else None,
+            ).as_dict()
+
+        if cap_spec:
+            ic_id = cap_spec["i_cap"]
+            t_c = axes[entries[ic_id]["axis"]]
+            m_c = _window_mask(t_c, t_start, t_stop, steady_pct)
+            power_audits["bus_capacitor"] = audit_bus_capacitor_ripple(
+                t_c[m_c],
+                signals[ic_id][m_c],
+                f_split_hz=float(cap_spec.get("f_split_hz", 2000.0)),
+                esr_lf_ohm=float(cap_spec.get("esr_lf_ohm", 0.08)),
+                esr_hf_ohm=float(cap_spec.get("esr_hf_ohm", 0.04)),
+                r_th_c_per_w=cap_spec.get("r_th_c_per_w"),
+            ).as_dict()
+
+    result = {
         "file": str(path),
         "label": manifest.get("label", ""),
         "time_start_s": float(min(axis_starts)),
@@ -332,6 +393,9 @@ def analyze_wfs(
         "gate_pairs": gate_reports,
         "solver_health": solver_health,
     }
+    if power_audits:
+        result["power_audits"] = power_audits
+    return result
 
 
 def _print_text_report(rep: dict) -> None:
@@ -367,6 +431,40 @@ def _print_text_report(rep: dict) -> None:
         )
 
 
+    if rep.get("power_audits"):
+        pa = rep["power_audits"]
+        print("\n[Power Audits]")
+        if "zvs" in pa:
+            z = pa["zvs"]
+            margin = f"{z['zvs_charge_margin_pct']:.1f}%" if z["zvs_charge_margin_pct"] is not None else "n/a"
+            print(
+                f"  ZVS: regime={z['regime']}, ratio={z['zvs_achieved_ratio']*100:.1f}% "
+                f"({z['zvs_achieved_edges']}/{z['edges_analyzed']}), "
+                f"Vds_on_mean={z['v_ds_turn_on_mean_v']:.2f} V, charge_margin={margin}"
+            )
+        if "acdc" in pa:
+            a = pa["acdc"]
+            np_str = (
+                f", Vienna_NP_max={a['vienna_neutral_imbalance_max_v']:.2f} V"
+                if a["vienna_neutral_imbalance_max_v"] is not None
+                else ""
+            )
+            print(
+                f"  AC-DC ({a['line_freq_hz']:.0f} Hz, {a['cycles_analyzed']} cyc): "
+                f"PF={a['power_factor']:.4f}, DPF={a['displacement_pf']:.4f}, "
+                f"iTHD={a['i_thd_pct']:.2f}%, h3={a['harmonics_pct'].get('h3_pct', 0.0):.2f}%, "
+                f"h5={a['harmonics_pct'].get('h5_pct', 0.0):.2f}%{np_str}"
+            )
+        if "bus_capacitor" in pa:
+            c = pa["bus_capacitor"]
+            dt_str = f", dT={c['delta_t_c']:.1f} C" if c["delta_t_c"] is not None else ""
+            print(
+                f"  Bus Cap: I_tot={c['i_total_rms_a']:.2f} A "
+                f"(LF={c['i_lf_rms_a']:.2f} A, HF={c['i_hf_rms_a']:.2f} A), "
+                f"loss={c['total_loss_w']:.2f} W{dt_str}"
+            )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Analyze SIM_YS .wfs waveform archives headlessly.")
     parser.add_argument("wfs_path", type=Path, help="Path to .wfs archive")
@@ -378,6 +476,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--gate-pair", action="append", default=[],
                         help="Complementary gate pair H_ID,L_ID (repeatable)")
     parser.add_argument("--channels", type=str, default="", help="Comma-separated channel IDs to include")
+    parser.add_argument("--zvs-json", type=str, default="", help="JSON spec for DC-DC ZVS audit")
+    parser.add_argument("--acdc-json", type=str, default="", help="JSON spec for AC-DC line-cycle/Vienna audit")
+    parser.add_argument("--cap-json", type=str, default="", help="JSON spec for bus capacitor LF/HF ripple audit")
     args = parser.parse_args(argv)
 
     pairs: list[tuple[str, str]] = []
@@ -396,6 +497,9 @@ def main(argv: list[str] | None = None) -> int:
         steady_pct=args.steady_pct,
         gate_pairs=pairs or None,
         channels_filter=ch_filter,
+        zvs_spec=json.loads(args.zvs_json) if args.zvs_json else None,
+        acdc_spec=json.loads(args.acdc_json) if args.acdc_json else None,
+        cap_spec=json.loads(args.cap_json) if args.cap_json else None,
     )
     if args.json:
         print(json.dumps(report, indent=2, ensure_ascii=False))

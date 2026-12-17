@@ -20,12 +20,23 @@ enum {
     SIM_F280039C_ADCBRESULT_BASE = 0x00000b20u,
     SIM_F280039C_ADCCRESULT_BASE = 0x00000b40u,
     SIM_F280039C_CMPSS1_BASE = 0x00005c80u,
+    SIM_F280039C_CPUTIMER0_BASE = 0x00000c00u,
+    SIM_F280039C_CPUTIMER1_BASE = 0x00000c08u,
+    SIM_F280039C_CPUTIMER2_BASE = 0x00000c10u,
     SIM_F280039C_TRIGGER_EPWM5_SOCA = 13u,
     SIM_F280039C_ADCINT1 = 0u,
     SIM_F280039C_XBAR_TRIP4 = 4u,
     SIM_F280039C_XBAR_MUX0 = 0u,
     SIM_F280039C_DCAEVT1 = 1u
 };
+
+#define SIM_F280039C_DINT()                    dsp_cpu_dint_active()
+#define SIM_F280039C_EINT()                    dsp_cpu_eint_active()
+#define SIM_F280039C_IER_ENABLE(mask)          dsp_cpu_enable_ier_active((uint16_t)(mask))
+#define SIM_F280039C_IER_DISABLE(mask)         dsp_cpu_disable_ier_active((uint16_t)(mask))
+#define SIM_F280039C_SHARED_READ(id, tag)      dsp_shared_read_active((uint32_t)(id), (tag))
+#define SIM_F280039C_SHARED_WRITE(id, tag)     dsp_shared_write_active((uint32_t)(id), (tag))
+#define SIM_F280039C_FLIGHT_TRIGGER(code, tag) dsp_flight_recorder_trigger_active((uint32_t)(code), (tag))
 
 typedef enum {
     SIM_F280039C_OK = 0,
@@ -40,7 +51,8 @@ typedef enum {
     SIM_F280039C_ERROR_NATIVE_CONFIG,
     SIM_F280039C_ERROR_IRQ_STATE,
     SIM_F280039C_ERROR_TRIP_CONFIG,
-    SIM_F280039C_ERROR_TRIP_ACTIVE
+    SIM_F280039C_ERROR_TRIP_ACTIVE,
+    SIM_F280039C_ERROR_TIMER_BASE
 } SimF280039cError;
 
 typedef struct {
@@ -76,6 +88,15 @@ typedef struct {
     uint8_t route_enabled;
 } SimF280039cCmpssTrip;
 
+typedef struct {
+    uint32_t timer_base;
+    uint32_t period_counts;
+    uint16_t prescaler_counts;
+    double isr_exec_delay_s;
+    uint8_t pie_priority;
+    uint16_t ier_bit;
+} SimF280039cTimerIsrConfig;
+
 typedef void (*SimF280039cIsr)(void *user);
 
 typedef struct {
@@ -83,6 +104,9 @@ typedef struct {
     SimF280039cPwmAdcRoute route;
     SimF280039cIsr isr;
     void *isr_user;
+    SimF280039cIsr timer_isr[3];
+    void *timer_user[3];
+    uint8_t timer_configured[3];
     double sysclk_hz;
     uint32_t native_pwm;
     uint32_t native_soc;
@@ -101,6 +125,13 @@ int sim_f280039c_configure_route(SimF280039cContext *ctx,
                                  const SimF280039cPwmAdcRoute *route,
                                  SimF280039cIsr isr, void *isr_user);
 int sim_f280039c_apply(SimF280039cContext *ctx);
+int sim_f280039c_enable_pie_preemption(SimF280039cContext *ctx,
+                                       int enable, int auto_nest_eint,
+                                       uint8_t adc_pie_priority,
+                                       uint16_t adc_ier_bit);
+int sim_f280039c_configure_timer_isr(SimF280039cContext *ctx,
+                                     const SimF280039cTimerIsrConfig *cfg,
+                                     SimF280039cIsr isr, void *isr_user);
 SimF280039cCmpssTrip sim_f280039c_default_cmpss1_trip(void);
 int sim_f280039c_configure_cmpss_trip(SimF280039cContext *ctx,
                                       const SimF280039cCmpssTrip *trip);

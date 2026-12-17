@@ -8,6 +8,13 @@ from .discretize import discretize_transfer_function
 from .filters import design_iir_filter, design_fir_filter, design_moving_average, design_dc_blocker
 from .analysis import analyze_digital_filter, ControlResponseAnalysis
 from .codegen import export_c99_filter, verify_c99_filter, render_c99_single_file, C99Verification
+from .loop_audit import (
+    TimingBudget, PhaseBudgetEntry, PhaseBudgetResult, compute_phase_budget,
+    ADCMagnitudeCheck, assess_adc_magnitude, boost_input_current_peak_bound,
+    SamplingRatioResult, assess_sampling_ratio,
+    PlantCorrelationResult, correlate_plant_responses,
+)
+from .sil_plugin_codegen import SilPluginArtifact, render_sil_plugin_c99, compile_sil_plugin
 from .fra import (
     FRAMeasurement, FRAMeasurementKind, FRASourceFormat,
     load_fra_file, analyze_loop_response, deembed_controller,

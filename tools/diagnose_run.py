@@ -243,9 +243,11 @@ def _solver_trust(health: dict, overruns: int, overlap: int, notes: list[str],
     zeno = vv.get("zeno_events")
     energy = vv.get("energy_residual_pct")
     status = "OK"
-    # A short remainder step at an event is common. Escalate tiny steps with repeated rejection.
+    # A short remainder step at an event is common. Escalate tiny steps only when
+    # rejection is sustained; a 10-35% global retry rate with event remainders is
+    # normal for adaptive switching runs and is reported as DEGRADED instead.
     if ("step_h_min_s" in health and (not _finite(step) or step <= 0)
-            or accepted and (reject_ratio >= 1 or (step <= 1e-14 and reject_ratio >= 0.1))):
+            or accepted and (reject_ratio >= 1 or (step <= 1e-14 and reject_ratio >= 0.35))):
         status = "UNTRUSTED"
         notes.append("Invalid steps or sustained solver rejection.")
     elif (not accepted or step <= 1e-14 or (reject_ratio >= 0.1 and not converged) or iterations >= 128

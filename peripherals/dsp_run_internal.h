@@ -11,7 +11,15 @@ static inline void dsp_begin_fresh_queue(DspSubsystem *dsp)
     memset(dsp->commit_pool, 0, sizeof(dsp->commit_pool));
     for (size_t i = 0; i < DSP_MAX_ADC_INTS; ++i) dsp->adc_ints[i].active_commit_slot = -1;
     for (size_t i = 0; i < DSP_MAX_TIMERS; ++i) dsp->timers[i].active_commit_slot = -1;
+    for (size_t i = 0; i < DSP_MAX_MODULATORS; ++i) dsp->tz_ints[i].active_commit_slot = -1;
     for (size_t i = 0; i < DSP_MAX_ADC_SOC; ++i) dsp->adc_socs[i].busy = 0;
+    dsp->pie.pending_mask = 0u;
+    dsp->pie.depth = 0u;
+    dsp->pie.in_callback_depth = 0u;
+    dsp->pie.active_vec = -1;
+    dsp->pie.intm = dsp->pie.base_intm;
+    dsp->pie.ier = dsp->pie.base_ier;
+    dsp->pie_dirty = 0;
 }
 
 static inline int dsp_queue_timer(SimEventQueue *eq, double start, double period,

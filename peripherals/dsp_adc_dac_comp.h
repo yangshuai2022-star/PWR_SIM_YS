@@ -30,6 +30,8 @@ typedef struct {
     int active_commit_slot;
     uint64_t overrun_count;
     uint64_t isr_count;
+    uint8_t priority;
+    uint16_t ier_bit;
 } DspAdcIntState;
 
 typedef struct {

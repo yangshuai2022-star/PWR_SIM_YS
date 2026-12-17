@@ -50,6 +50,12 @@ def detect_c_compiler() -> CCompiler:
             msvc = bool(names & {"cl", "cl.exe", "clang-cl", "clang-cl.exe"})
             return CCompiler((str(Path(executable).absolute()), *command[1:]), system, msvc)
 
+    # Developer checkouts bundle w64devkit; use it when the shell PATH does not.
+    bundled = (Path(__file__).resolve().parents[1] / ".deps" / "w64devkit" /
+               "w64devkit" / "bin" / ("gcc.exe" if windows else "gcc"))
+    if bundled.is_file():
+        return CCompiler((str(bundled.absolute()),), system, False)
+
     install = {
         "Windows": "Open a Visual Studio Developer Command Prompt, or install Zig, LLVM, or MinGW-w64.",
         "Darwin": "Install Xcode Command Line Tools (xcode-select --install), LLVM, or Zig.",

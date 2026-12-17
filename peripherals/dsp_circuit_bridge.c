@@ -5,7 +5,9 @@
 #include "dsp_run_internal.h"
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 enum {
     BR_EV_CLS_MOD_ZRO = 1,
@@ -239,6 +241,16 @@ int dsp_ckt_probe_mod_duty(DspCircuitBridge *br, const char *id, const char *lab
     return add_probe(br, DSP_PROBE_MOD_DUTY, id, label, "pu", "Control", (int)mod_ch, 0);
 }
 
+int dsp_ckt_probe_pie_depth(DspCircuitBridge *br, const char *id, const char *label)
+{
+    return add_probe(br, DSP_PROBE_PIE_DEPTH, id, label, "lvl", "PIE", 0, 0);
+}
+
+int dsp_ckt_probe_pie_active_vec(DspCircuitBridge *br, const char *id, const char *label)
+{
+    return add_probe(br, DSP_PROBE_PIE_ACTIVE_VEC, id, label, "vec", "PIE", 0, 0);
+}
+
 /* ---- Signal Bus Refresh & Comparator Guard Adapter ---- */
 
 static void eval_sig_bus_from_vec(const DspCircuitBridge *br, const double *y_vec,
@@ -294,10 +306,23 @@ typedef struct {
     uint64_t next_sample_idx;
     double t_stop;
     int sample_grid_active;
+    int enable_logging;
+    int has_pie_probes;
     int edge_log_pending;
     double last_log_t;
     int has_logged;
 } BridgeRunState;
+
+static int bridge_has_pie_probes(const DspCircuitBridge *br)
+{
+    for (size_t i = 0u; i < br->num_probes; ++i) {
+        if (br->probes[i].kind == DSP_PROBE_PIE_DEPTH ||
+            br->probes[i].kind == DSP_PROBE_PIE_ACTIVE_VEC) {
+            return 1;
+        }
+    }
+    return 0;
+}
 
 static uint64_t compute_mod_gate_tag(const DspSubsystem *dsp)
 {
@@ -316,6 +341,9 @@ static uint64_t compute_mod_gate_tag(const DspSubsystem *dsp)
 static void emit_bridge_sample(BridgeRunState *rs, double t_now, int use_interp)
 {
     DspCircuitBridge *br = rs->br;
+    if (!rs->enable_logging) {
+        return;
+    }
     if (rs->has_logged && t_now <= rs->last_log_t) {
         return;
     }
@@ -369,6 +397,12 @@ static void emit_bridge_sample(BridgeRunState *rs, double t_now, int use_interp)
         case DSP_PROBE_MOD_DUTY:
             value = dsp_mod_get_active_duty(br->dsp, (uint32_t)p->arg0);
             break;
+        case DSP_PROBE_PIE_DEPTH:
+            value = (double)dsp_pie_get_depth(br->dsp);
+            break;
+        case DSP_PROBE_PIE_ACTIVE_VEC:
+            value = (double)dsp_pie_get_active_vector(br->dsp);
+            break;
         }
         values[i] = value;
         if (rs->wfs != NULL && p->wfs_ch >= 0) {
@@ -385,6 +419,9 @@ static void emit_bridge_sample(BridgeRunState *rs, double t_now, int use_interp)
 static void bridge_diag_cb(void *ctx, const SimStepDiag *d)
 {
     BridgeRunState *rs = (BridgeRunState *)ctx;
+    if (!rs->enable_logging) {
+        return;
+    }
     if (rs->sample_grid_active) {
         while (rs->next_sample_t < d->time_s - 1e-14 &&
                rs->next_sample_t <= rs->t_stop + 1e-14) {
@@ -422,17 +459,6 @@ static void bridge_diag_cb(void *ctx, const SimStepDiag *d)
     }
 }
 
-/* Reuse DspSubsystem exact peripheral mechanics via a thin DspPlantInterface adapter
-   Wait: DspPlantInterface expects explicit ODE (eval_rhs_jac), whereas SimCircuit is an
-   autonomous Index-1 DAE stepper (sim_ys_ckt_advance)!
-   Let's drive SimEventQueue + DspSubsystem peripheral events directly alongside sim_ys_ckt_advance!
-   Wait: look how clean it is to mirror dsp_subsystem's exact event loop on SimEventQueue, OR
-   expose a 20-line peripheral event dispatcher in dsp_subsystem!
-   Let's check: all fields of struct DspSubsystem are PUBLIC in dsp_subsystem.h, and all
-   modulator/deadband/adc/dac/comp functions (dsp_mod_begin_cycle, dsp_db_set_raw,
-   dsp_adc_quantize_soc, dsp_dac_write_v, dsp_comp_eval, etc.) are PUBLIC in
-   dsp_modulator.h, dsp_deadband.h, and dsp_adc_dac_comp.h! */
-
 static void br_sched_db(DspSubsystem *dsp, uint32_t mod_id, int leg, double next_t)
 {
     if (dsp->eq == NULL) return;
@@ -445,6 +471,13 @@ static void br_sched_db(DspSubsystem *dsp, uint32_t mod_id, int leg, double next
 }
 
 static void br_eval_comps(DspSubsystem *dsp, double t_now);
+
+static void br_trace_comp_rise(DspSubsystem *dsp, uint32_t cmp_id, double t_now, const char *tag)
+{
+    dsp->event_trace.stats.comp_trips++;
+    dsp_event_trace_record(&dsp->event_trace, t_now, DSP_TRACE_COMP_TRIP,
+                           cmp_id, 1.0, 1.0, tag);
+}
 
 static void br_on_hs_on(DspSubsystem *dsp, uint32_t mod_id, double t_now)
 {
@@ -460,7 +493,11 @@ static void br_on_hs_on(DspSubsystem *dsp, uint32_t mod_id, double t_now)
         if (cmp->configured && cmp->cfg.bind_leb_mod_id == (int)mod_id &&
             cmp->cfg.leb_s > 0.0) {
             double leb_end = -1.0;
+            int prev_out = cmp->out_state;
             dsp_comp_start_leb(cmp, t_now, &leb_end);
+            if (!prev_out && cmp->out_state) {
+                br_trace_comp_rise(dsp, c, t_now, "leb_inverted");
+            }
             if (dsp->eq != NULL) {
                 sim_ys_eq_cancel_kind(dsp->eq, br_encode_kind(BR_EV_CLS_COMP_DELAY, c));
                 sim_ys_eq_cancel_kind(dsp->eq, br_encode_kind(BR_EV_CLS_COMP_LEB_END, c));
@@ -644,6 +681,16 @@ static void br_reschedule_post_prd_edges(DspSubsystem *dsp, uint32_t mod_id,
     }
 }
 
+static void br_trace_cbc_latch(DspSubsystem *dsp, uint32_t mod_id, double t_now,
+                               uint32_t flag, const char *tag)
+{
+    if ((dsp->mods[mod_id].tz_flags & flag) == 0u) {
+        dsp->event_trace.stats.cbc_trips++;
+        dsp_event_trace_record(&dsp->event_trace, t_now, DSP_TRACE_TZ_CBC,
+                               mod_id, (double)flag, 0.0, tag);
+    }
+}
+
 static void br_apply_xbar(DspSubsystem *dsp, uint32_t mod_id,
                           DspXbarAction act, double t_now)
 {
@@ -651,6 +698,7 @@ static void br_apply_xbar(DspSubsystem *dsp, uint32_t mod_id,
     DspModulator *m = &dsp->mods[mod_id];
     switch (act) {
     case DSP_ACT_PRE_DB_CBC_RESET:
+        br_trace_cbc_latch(dsp, mod_id, t_now, DSP_TZ_CBC_PRE, "pre_db_reset");
         m->cbc_pre_latched = 1;
         m->tz_flags |= DSP_TZ_CBC_PRE;
         if (dsp->eq != NULL) sim_ys_eq_cancel_kind(dsp->eq, br_encode_kind(BR_EV_CLS_MOD_ON_A, mod_id));
@@ -661,6 +709,7 @@ static void br_apply_xbar(DspSubsystem *dsp, uint32_t mod_id,
         }
         break;
     case DSP_ACT_PRE_DB_CBC_SET:
+        br_trace_cbc_latch(dsp, mod_id, t_now, DSP_TZ_CBC_PRE, "pre_db_set");
         m->cbc_pre_latched = 1;
         m->tz_flags |= DSP_TZ_CBC_PRE;
         if (dsp->eq != NULL) sim_ys_eq_cancel_kind(dsp->eq, br_encode_kind(BR_EV_CLS_MOD_OFF_A, mod_id));
@@ -675,6 +724,7 @@ static void br_apply_xbar(DspSubsystem *dsp, uint32_t mod_id,
         }
         break;
     case DSP_ACT_POST_DB_CBC_OFF:
+        br_trace_cbc_latch(dsp, mod_id, t_now, DSP_TZ_CBC_POST, "post_db_off");
         m->cbc_post_latched = 1;
         m->tz_flags |= DSP_TZ_CBC_POST;
         br_update_post_off(dsp, mod_id, t_now);
@@ -683,14 +733,12 @@ static void br_apply_xbar(DspSubsystem *dsp, uint32_t mod_id,
         if (!m->ost_latched) {
             m->ost_latched = 1;
             m->tz_flags |= DSP_TZ_OST;
+            dsp->event_trace.stats.ost_trips++;
+            dsp_event_trace_record(&dsp->event_trace, t_now, DSP_TRACE_TZ_OST,
+                                   mod_id, DSP_TZ_OST, 0.0, "xbar");
             br_update_post_off(dsp, mod_id, t_now);
             if (dsp->tz_ints[mod_id].bound && dsp->tz_ints[mod_id].cb != NULL) {
-                int pin = dsp->in_isr;
-                double pd = dsp->active_exec_delay_s;
-                int ps = dsp->active_slot_idx;
-                dsp->in_isr = 1; dsp->active_exec_delay_s = 0.0; dsp->active_slot_idx = -1;
-                dsp->tz_ints[mod_id].cb(dsp, mod_id, t_now, dsp->tz_ints[mod_id].ctx);
-                dsp->in_isr = pin; dsp->active_exec_delay_s = pd; dsp->active_slot_idx = ps;
+                dsp_pie_dispatch_tz_int(dsp, mod_id, t_now);
             }
         }
         break;
@@ -703,6 +751,9 @@ static void br_apply_xbar(DspSubsystem *dsp, uint32_t mod_id,
 static void br_dispatch_comp(DspSubsystem *dsp, uint32_t cmp_id,
                              int prev_out, int new_out, double t_now)
 {
+    if (!prev_out && new_out) {
+        br_trace_comp_rise(dsp, cmp_id, t_now, "output_rise");
+    }
     for (size_t r = 0; r < dsp->num_xbar_rules; ++r) {
         const DspXbarRule *rule = &dsp->xbar_rules[r];
         if (rule->comp_id != cmp_id) continue;
@@ -733,87 +784,6 @@ static void br_eval_comps(DspSubsystem *dsp, double t_now)
     }
 }
 
-static void br_apply_write(DspSubsystem *dsp, const DspPendingWrite *w, double t_now)
-{
-    /* Execute staged register write immediately outside ISR context */
-    int prev_in = dsp->in_isr;
-    dsp->in_isr = 0;
-    dsp->now_s = t_now;
-    switch (w->kind) {
-    case DSP_WRITE_PWM_PCMD: dsp_pwm_set_pcmd(dsp, w->id, w->d0); break;
-    case DSP_WRITE_PFM_PCMD: dsp_pfm_set_pcmd(dsp, w->id, w->d0); break;
-    case DSP_WRITE_PFM_DUTY: dsp_pfm_set_duty(dsp, w->id, w->d0); break;
-    case DSP_WRITE_PS_PCMD:  dsp_ps_set_pcmd(dsp, w->id, w->d0); break;
-    case DSP_WRITE_PS_DUTY:  dsp_ps_set_duty(dsp, w->id, w->d0, w->d1); break;
-    case DSP_WRITE_MOD_DB_A: dsp_mod_set_deadband(dsp, w->id, w->u0, w->u1); break;
-    case DSP_WRITE_MOD_DB_B: dsp_mod_set_leg_b_deadband(dsp, w->id, w->u0, w->u1); break;
-    case DSP_WRITE_MOD_ENABLE: dsp_mod_set_enable(dsp, w->id, w->i0); break;
-    case DSP_WRITE_DAC_V:    dsp_dac_set_v(dsp, w->id, w->d0); break;
-    case DSP_WRITE_DAC_SLOPE: dsp_dac_set_slope(dsp, w->id, w->d0); break;
-    case DSP_WRITE_TZ_CLEAR_OST: dsp_tz_clear_ost(dsp, w->id); break;
-    case DSP_WRITE_TZ_FORCE_OST: dsp_tz_force_ost(dsp, w->id); break;
-    default: break;
-    }
-    dsp->in_isr = prev_in;
-}
-
-static void br_invoke_isr(DspSubsystem *dsp, int owner_type, uint32_t owner_id,
-                          double exec_delay_s, DspIsrCallback cb, void *ctx,
-                          int *slot_ptr, uint64_t *ovr_ptr, uint64_t *cnt_ptr, double t_now)
-{
-    if (cb == NULL) return;
-    (*cnt_ptr)++;
-    int slot = -1;
-    if (exec_delay_s > 0.0 && dsp->eq != NULL) {
-        if (*slot_ptr >= 0) {
-            (*ovr_ptr)++;
-            dsp->event_trace.stats.isr_overruns++;
-            dsp_event_trace_record(&dsp->event_trace, t_now, DSP_TRACE_ISR_OVERRUN,
-                                   owner_id, (double)*ovr_ptr, 0.0,
-                                   owner_type == DSP_FAULT_ADC_INT ? "adc_int" : "timer");
-        }
-        for (int i = 0; i < DSP_MAX_PENDING_COMMITS; ++i) {
-            if (!dsp->commit_pool[i].used) {
-                memset(&dsp->commit_pool[i], 0, sizeof(dsp->commit_pool[i]));
-                dsp->commit_pool[i].used = 1;
-                dsp->commit_pool[i].owner_type = owner_type;
-                dsp->commit_pool[i].owner_id = owner_id;
-                slot = i;
-                *slot_ptr = i;
-                break;
-            }
-        }
-        if (slot < 0) {
-            dsp->fault_state.isr_schedule_failed = 1;
-            return;
-        }
-    }
-    int pin = dsp->in_isr;
-    double pd = dsp->active_exec_delay_s;
-    int ps = dsp->active_slot_idx;
-    dsp->in_isr = 1;
-    dsp->active_exec_delay_s = (slot >= 0) ? exec_delay_s : 0.0;
-    dsp->active_slot_idx = slot;
-    cb(dsp, owner_id, t_now, ctx);
-    dsp->in_isr = pin;
-    dsp->active_exec_delay_s = pd;
-    dsp->active_slot_idx = ps;
-
-    if (slot >= 0) {
-        if (dsp->commit_pool[slot].count > 0u) {
-            if (!sim_ys_eq_push_time(dsp->eq, t_now + exec_delay_s, SIM_PRIO_CTRL_ISR,
-                                     br_encode_kind(BR_EV_CLS_ISR_COMMIT, (uint32_t)slot), slot, NULL)) {
-                dsp->fault_state.isr_schedule_failed = 1;
-                dsp->commit_pool[slot].used = 0;
-                if (*slot_ptr == slot) *slot_ptr = -1;
-            }
-        } else {
-            dsp->commit_pool[slot].used = 0;
-            if (*slot_ptr == slot) *slot_ptr = -1;
-        }
-    }
-}
-
 static void br_complete_soc(DspSubsystem *dsp, uint32_t soc_id, double t_now)
 {
     DspAdcSocState *soc = &dsp->adc_socs[soc_id];
@@ -823,8 +793,7 @@ static void br_complete_soc(DspSubsystem *dsp, uint32_t soc_id, double t_now)
     for (uint32_t i = 0; i < DSP_MAX_ADC_INTS; ++i) {
         DspAdcIntState *ai = &dsp->adc_ints[i];
         if (ai->bound && ai->eoc_soc == soc_id && ai->cb != NULL) {
-            br_invoke_isr(dsp, 0, i, ai->exec_delay_s, ai->cb, ai->ctx,
-                          &ai->active_commit_slot, &ai->overrun_count, &ai->isr_count, t_now);
+            dsp_pie_dispatch_adc_int(dsp, i, t_now);
         }
     }
 }
@@ -880,7 +849,7 @@ static void br_trig_socs(DspSubsystem *dsp, DspAdcTrigType trig_type,
     }
 }
 
-static int init_bridge_wfs(BridgeRunState *rs, const char *title, double t_stop)
+static int init_bridge_wfs(BridgeRunState *rs, const char *title, double t_start, double t_stop)
 {
     DspCircuitBridge *br = rs->br;
     rs->wfs = wfs_writer_create((title && title[0]) ? title : "SIM_YS MNA-DAE Simulation", 1);
@@ -895,7 +864,8 @@ static int init_bridge_wfs(BridgeRunState *rs, const char *title, double t_stop)
     for (size_t i = 0; i < br->num_probes; ++i) {
         DspCktProbe *p = &br->probes[i];
         int is_step = (p->kind == DSP_PROBE_MOD_PIN || p->kind == DSP_PROBE_ADC_PHYS ||
-                       p->kind == DSP_PROBE_MOD_DUTY) ? 1 : 0;
+                       p->kind == DSP_PROBE_MOD_DUTY || p->kind == DSP_PROBE_PIE_DEPTH ||
+                       p->kind == DSP_PROBE_PIE_ACTIVE_VEC) ? 1 : 0;
         int is_bool = (p->kind == DSP_PROBE_MOD_PIN) ? 1 : 0;
         WfsDtype vtype = is_bool ? WFS_U8 : WFS_F64;
         WfsChannelDesc cd = {
@@ -922,7 +892,7 @@ static int init_bridge_wfs(BridgeRunState *rs, const char *title, double t_stop)
 
     if (ov_cnt > 0u) {
         WfsPageDesc pg = {.title = "1. Overview", .columns = 1, .has_bounds = 1,
-                          .start_s = 0.0, .stop_s = t_stop, .pane_count = ov_cnt};
+                          .start_s = t_start, .stop_s = t_stop, .pane_count = ov_cnt};
         for (size_t k = 0; k < ov_cnt; ++k) {
             pg.pane_signals[k] = &ov_sigs[k];
             pg.pane_signal_counts[k] = 1u;
@@ -939,13 +909,174 @@ static int init_bridge_wfs(BridgeRunState *rs, const char *title, double t_stop)
     return 1;
 }
 
-int dsp_ckt_sim_run(DspCircuitBridge *br, double t0, double t_stop,
-                    const char *wfs_title, const char *wfs_out)
+static int dispatch_one_bridge_event(BridgeRunState *rs, SimEventQueue *eq,
+                                     const SimEvent *ev, uint64_t step_epoch)
 {
-    if (br == NULL || br->dsp == NULL || br->ckt == NULL ||
-        !isfinite(t0) || !isfinite(t_stop) || t_stop < t0) {
+    DspCircuitBridge *br = rs->br;
+    DspSubsystem *dsp = br->dsp;
+    SimCircuit *ckt = br->ckt;
+    double t_now = ev->time_s;
+    dsp->now_s = t_now;
+    dsp->gate_dirty = 0;
+    dsp->pie_dirty = 0;
+    eval_sig_bus_from_vec(br, NULL, t_now, dsp->sig_bus);
+
+    uint32_t cls = br_kind_class(ev->kind);
+    uint32_t id = (uint32_t)ev->arg;
+    switch (cls) {
+    case BR_EV_CLS_MOD_ZRO:
+        if (id < DSP_MAX_MODULATORS && dsp->mods[id].configured &&
+            dsp->mods[id].phase_pending) {
+            dsp->mods[id].phase_pending = 0;
+            dsp->mods[id].total_counts = (uint64_t)llround(t_now * dsp->clk_hz);
+            br_start_cycle(dsp, id, t_now, 1, 1, 1);
+        } else {
+            br_start_cycle(dsp, id, t_now, 1, 0, 1);
+        }
+        break;
+    case BR_EV_CLS_MOD_PRD:
+        if (id < DSP_MAX_MODULATORS && dsp->mods[id].configured) {
+            if (dsp->mods[id].load_mode == DSP_LOAD_PRD) {
+                dsp_mod_commit_shadow(&dsp->mods[id], dsp->clk_hz);
+                br_update_post_off(dsp, id, t_now);
+                br_reschedule_post_prd_edges(dsp, id, t_now);
+            }
+            br_eval_comps(dsp, t_now);
+        }
+        break;
+    case BR_EV_CLS_MOD_ON_A:
+        if (id < DSP_MAX_MODULATORS && !dsp->mods[id].cbc_pre_latched) {
+            br_apply_leg_raw(dsp, id, 0, 1, t_now);
+            br_eval_comps(dsp, t_now);
+        }
+        break;
+    case BR_EV_CLS_MOD_OFF_A:
+        if (id < DSP_MAX_MODULATORS && !dsp->mods[id].cbc_pre_latched) {
+            br_apply_leg_raw(dsp, id, 0, 0, t_now);
+        }
+        break;
+    case BR_EV_CLS_MOD_ON_B:
+        if (id < DSP_MAX_MODULATORS && !dsp->mods[id].cbc_pre_latched) {
+            br_apply_leg_raw(dsp, id, 1, 1, t_now);
+        }
+        break;
+    case BR_EV_CLS_MOD_OFF_B:
+        if (id < DSP_MAX_MODULATORS && !dsp->mods[id].cbc_pre_latched) {
+            br_apply_leg_raw(dsp, id, 1, 0, t_now);
+        }
+        break;
+    case BR_EV_CLS_MOD_DB_A:
+        if (id < DSP_MAX_MODULATORS && dsp->mods[id].configured) {
+            int prev_h = dsp->mods[id].leg_a.out_h;
+            double nt = -1.0;
+            if (dsp_db_step_timer(&dsp->mods[id].leg_a, t_now, &nt)) dsp->gate_dirty = 1;
+            if (nt >= 0.0) sim_ys_eq_push_time(eq, nt, SIM_PRIO_PWM_EDGE,
+                                               br_encode_kind(BR_EV_CLS_MOD_DB_A, id), (int32_t)id, NULL);
+            if (!prev_h && dsp->mods[id].leg_a.out_h) {
+                br_on_hs_on(dsp, id, t_now);
+                br_eval_comps(dsp, t_now);
+            }
+        }
+        break;
+    case BR_EV_CLS_MOD_DB_B:
+        if (id < DSP_MAX_MODULATORS && dsp->mods[id].configured) {
+            double nt = -1.0;
+            if (dsp_db_step_timer(&dsp->mods[id].leg_b, t_now, &nt)) dsp->gate_dirty = 1;
+            if (nt >= 0.0) sim_ys_eq_push_time(eq, nt, SIM_PRIO_PWM_EDGE,
+                                               br_encode_kind(BR_EV_CLS_MOD_DB_B, id), (int32_t)id, NULL);
+        }
+        break;
+    case BR_EV_CLS_MOD_SOCA:
+        br_trig_socs(dsp, DSP_ADC_TRIG_MOD_SOCA, id, t_now);
+        break;
+    case BR_EV_CLS_MOD_SOCB:
+        br_trig_socs(dsp, DSP_ADC_TRIG_MOD_SOCB, id, t_now);
+        break;
+    case BR_EV_CLS_ADC_HOLD:
+        if (id < DSP_MAX_ADC_SOC && dsp->adc_socs[id].configured) {
+            dsp->adc_socs[id].held_v = dsp->sig_bus[dsp->adc_socs[id].cfg.sig_id];
+            if (dsp->adc_socs[id].cfg.conv_delay_s <= 0.0) br_complete_soc(dsp, id, t_now);
+            else if (!sim_ys_eq_push_time(eq, t_now + dsp->adc_socs[id].cfg.conv_delay_s,
+                                          SIM_PRIO_ADC_SAMPLE,
+                                          br_encode_kind(BR_EV_CLS_ADC_EOC, id),
+                                          (int32_t)id, NULL)) {
+                br_record_adc_schedule_failure(dsp, id, t_now, "eoc");
+            }
+        }
+        break;
+    case BR_EV_CLS_ADC_EOC:
+        if (id < DSP_MAX_ADC_SOC && dsp->adc_socs[id].configured) br_complete_soc(dsp, id, t_now);
+        break;
+    case BR_EV_CLS_ISR_COMMIT:
+        dsp_pie_complete_commit_slot(dsp, id, t_now);
+        break;
+    case BR_EV_CLS_TIMER:
+        if (id < DSP_MAX_TIMERS && dsp->timers[id].configured) {
+            DspTimerState *tm = &dsp->timers[id];
+            br_trig_socs(dsp, DSP_ADC_TRIG_TIMER, id, t_now);
+            dsp_pie_dispatch_timer_int(dsp, id, t_now);
+            if (ev->period_ticks <= 0) {
+                if (!dsp_queue_timer(eq, t_now, tm->period_s, ev->kind, ev->arg)) return 0;
+            }
+        }
+        break;
+    case BR_EV_CLS_DAC_SETTLE:
+        if (id < DSP_MAX_DACS && dsp_dac_apply_settle(&dsp->dacs[id], t_now)) br_eval_comps(dsp, t_now);
+        break;
+    case BR_EV_CLS_COMP_DELAY:
+        if (id < DSP_MAX_COMPS && dsp->comps[id].configured) {
+            int prev = dsp->comps[id].out_state;
+            if (dsp_comp_apply_delayed(&dsp->comps[id], t_now)) {
+                br_dispatch_comp(dsp, id, prev, dsp->comps[id].out_state, t_now);
+            }
+        }
+        break;
+    case BR_EV_CLS_COMP_LEB_END:
+        br_eval_comps(dsp, t_now);
+        break;
+    case BR_EV_CLS_LOG_SAMPLE:
+        emit_bridge_sample(rs, t_now, 0);
+        break;
+    case BR_EV_CLS_LOG_EDGE:
+        rs->edge_log_pending = 0;
+        emit_bridge_sample(rs, t_now, 0);
+        break;
+    default:
+        break;
+    }
+
+    if (ev->period_ticks > 0 && ev->tick >= 0) {
+        if (ev->tick > INT64_MAX - ev->period_ticks ||
+            !sim_ys_eq_push_tick(eq, ev->tick + ev->period_ticks, ev->period_ticks,
+                                 ev->priority, ev->kind, ev->arg, ev->user_ctx)) {
+            return 0;
+        }
+    }
+
+    int log_edge = rs->enable_logging && br->log_on_edges && !rs->edge_log_pending &&
+                   cls != BR_EV_CLS_LOG_SAMPLE && cls != BR_EV_CLS_LOG_EDGE &&
+                   (dsp->gate_dirty || (rs->has_pie_probes && dsp->pie_dirty));
+    if (log_edge) {
+        rs->edge_log_pending = 1;
+        sim_ys_eq_push_time(eq, t_now, SIM_PRIO_SAMPLE_LOG,
+                            br_encode_kind(BR_EV_CLS_LOG_EDGE, 0u), 0, NULL);
+    }
+
+    if (dsp->gate_dirty) {
+        uint64_t tag = (step_epoch << 40u) | compute_mod_gate_tag(dsp);
+        if (!sim_ys_ckt_invalidate(ckt, tag, 0.0)) {
+            return 0;
+        }
+    }
+    if (dsp->fault_state.isr_schedule_failed) {
         return 0;
     }
+    return 1;
+}
+
+static int prepare_bridge_compile_and_queue(DspCircuitBridge *br, double t0,
+                                            SimEventQueue **eq_out)
+{
     DspSubsystem *dsp = br->dsp;
     SimCircuit *ckt = br->ckt;
     dsp->now_s = t0;
@@ -971,7 +1102,19 @@ int dsp_ckt_sim_run(DspCircuitBridge *br, double t0, double t_stop,
     for (uint32_t m = 0; m < DSP_MAX_MODULATORS; ++m) {
         if (dsp->mods[m].configured) {
             dsp->mods[m].total_counts = (uint64_t)llround(t0 * dsp->clk_hz);
-            br_start_cycle(dsp, m, t0, 1, 1, 1);
+            DspModulator *mod = &dsp->mods[m];
+            if (mod->type == DSP_MOD_PWM && mod->phase_shift > 0.0) {
+                mod->phase_pending = 1;
+                mod->cycle_start_s = t0;
+                mod->cycle_len_s = (double)mod->active_cycle_counts / dsp->clk_hz;
+                double phase_t = t0 + mod->phase_shift * mod->cycle_len_s;
+                if (!sim_ys_eq_push_time(dsp->eq, phase_t, SIM_PRIO_PWM_EDGE,
+                                         br_encode_kind(BR_EV_CLS_MOD_ZRO, m), (int32_t)m, NULL)) {
+                    dsp->fault_state.isr_schedule_failed = 1;
+                }
+            } else {
+                br_start_cycle(dsp, m, t0, 1, 1, 1);
+            }
         }
     }
     for (uint32_t t = 0; t < DSP_MAX_TIMERS; ++t) {
@@ -998,6 +1141,24 @@ int dsp_ckt_sim_run(DspCircuitBridge *br, double t0, double t_stop,
         }
     }
     (void)sim_ys_ckt_invalidate(ckt, compute_mod_gate_tag(dsp), 0.0);
+    *eq_out = eq;
+    return 1;
+}
+
+int dsp_ckt_sim_run(DspCircuitBridge *br, double t0, double t_stop,
+                    const char *wfs_title, const char *wfs_out)
+{
+    if (br == NULL || br->dsp == NULL || br->ckt == NULL ||
+        !isfinite(t0) || !isfinite(t_stop) || t_stop < t0) {
+        return 0;
+    }
+    DspSubsystem *dsp = br->dsp;
+    SimCircuit *ckt = br->ckt;
+    SimEventQueue *eq = NULL;
+    if (!prepare_bridge_compile_and_queue(br, t0, &eq)) {
+        return 0;
+    }
+    DspSubsystem *prev_bound_cpu = dsp_cpu_bind(dsp);
 
     BridgeRunState rs;
     memset(&rs, 0, sizeof(rs));
@@ -1005,9 +1166,12 @@ int dsp_ckt_sim_run(DspCircuitBridge *br, double t0, double t_stop,
     rs.ax_wave = -1;
     rs.ax_diag = -1;
     rs.t_stop = t_stop;
+    rs.enable_logging = 1;
+    rs.has_pie_probes = bridge_has_pie_probes(br);
 
-    if (wfs_out != NULL && !init_bridge_wfs(&rs, wfs_title, t_stop)) {
+    if (wfs_out != NULL && !init_bridge_wfs(&rs, wfs_title, t0, t_stop)) {
         wfs_writer_destroy(rs.wfs);
+        dsp_cpu_bind(prev_bound_cpu);
         dsp->eq = NULL;
         sim_ys_eq_destroy(eq);
         return 0;
@@ -1033,155 +1197,9 @@ int dsp_ckt_sim_run(DspCircuitBridge *br, double t0, double t_stop,
     while (ok) {
         SimEvent ev;
         double cur_t = sim_ys_ckt_time(ckt);
-        if (sim_ys_eq_peek(eq, &ev) && ev.time_s <= cur_t &&
-            ev.time_s <= t_stop) {
+        if (sim_ys_eq_peek(eq, &ev) && ev.time_s <= cur_t && ev.time_s <= t_stop) {
             sim_ys_eq_pop(eq, &ev);
-            double t_now = ev.time_s;
-            dsp->now_s = t_now;
-            dsp->gate_dirty = 0;
-            eval_sig_bus_from_vec(br, NULL, t_now, dsp->sig_bus);
-
-            uint32_t cls = br_kind_class(ev.kind);
-            uint32_t id = (uint32_t)ev.arg;
-            switch (cls) {
-            case BR_EV_CLS_MOD_ZRO: br_start_cycle(dsp, id, t_now, 1, 0, 1); break;
-            case BR_EV_CLS_MOD_PRD:
-                if (id < DSP_MAX_MODULATORS && dsp->mods[id].configured) {
-                    if (dsp->mods[id].load_mode == DSP_LOAD_PRD) {
-                        dsp_mod_commit_shadow(&dsp->mods[id], dsp->clk_hz);
-                        br_update_post_off(dsp, id, t_now);
-                        br_reschedule_post_prd_edges(dsp, id, t_now);
-                    }
-                    br_eval_comps(dsp, t_now);
-                }
-                break;
-            case BR_EV_CLS_MOD_ON_A:
-                if (id < DSP_MAX_MODULATORS && !dsp->mods[id].cbc_pre_latched) {
-                    br_apply_leg_raw(dsp, id, 0, 1, t_now);
-                    br_eval_comps(dsp, t_now);
-                }
-                break;
-            case BR_EV_CLS_MOD_OFF_A:
-                if (id < DSP_MAX_MODULATORS && !dsp->mods[id].cbc_pre_latched) {
-                    br_apply_leg_raw(dsp, id, 0, 0, t_now);
-                }
-                break;
-            case BR_EV_CLS_MOD_ON_B:
-                if (id < DSP_MAX_MODULATORS && !dsp->mods[id].cbc_pre_latched) {
-                    br_apply_leg_raw(dsp, id, 1, 1, t_now);
-                }
-                break;
-            case BR_EV_CLS_MOD_OFF_B:
-                if (id < DSP_MAX_MODULATORS && !dsp->mods[id].cbc_pre_latched) {
-                    br_apply_leg_raw(dsp, id, 1, 0, t_now);
-                }
-                break;
-            case BR_EV_CLS_MOD_DB_A:
-                if (id < DSP_MAX_MODULATORS && dsp->mods[id].configured) {
-                    int prev_h = dsp->mods[id].leg_a.out_h;
-                    double nt = -1.0;
-                    if (dsp_db_step_timer(&dsp->mods[id].leg_a, t_now, &nt)) dsp->gate_dirty = 1;
-                    if (nt >= 0.0) sim_ys_eq_push_time(eq, nt, SIM_PRIO_PWM_EDGE,
-                                                       br_encode_kind(BR_EV_CLS_MOD_DB_A, id), (int32_t)id, NULL);
-                    if (!prev_h && dsp->mods[id].leg_a.out_h) {
-                        br_on_hs_on(dsp, id, t_now);
-                        br_eval_comps(dsp, t_now);
-                    }
-                }
-                break;
-            case BR_EV_CLS_MOD_DB_B:
-                if (id < DSP_MAX_MODULATORS && dsp->mods[id].configured) {
-                    double nt = -1.0;
-                    if (dsp_db_step_timer(&dsp->mods[id].leg_b, t_now, &nt)) dsp->gate_dirty = 1;
-                    if (nt >= 0.0) sim_ys_eq_push_time(eq, nt, SIM_PRIO_PWM_EDGE,
-                                                       br_encode_kind(BR_EV_CLS_MOD_DB_B, id), (int32_t)id, NULL);
-                }
-                break;
-            case BR_EV_CLS_MOD_SOCA: br_trig_socs(dsp, DSP_ADC_TRIG_MOD_SOCA, id, t_now); break;
-            case BR_EV_CLS_MOD_SOCB: br_trig_socs(dsp, DSP_ADC_TRIG_MOD_SOCB, id, t_now); break;
-            case BR_EV_CLS_ADC_HOLD:
-                if (id < DSP_MAX_ADC_SOC && dsp->adc_socs[id].configured) {
-                    dsp->adc_socs[id].held_v = dsp->sig_bus[dsp->adc_socs[id].cfg.sig_id];
-                    if (dsp->adc_socs[id].cfg.conv_delay_s <= 0.0) br_complete_soc(dsp, id, t_now);
-                    else if (!sim_ys_eq_push_time(eq, t_now + dsp->adc_socs[id].cfg.conv_delay_s,
-                                                  SIM_PRIO_ADC_SAMPLE,
-                                                  br_encode_kind(BR_EV_CLS_ADC_EOC, id),
-                                                  (int32_t)id, NULL)) {
-                        br_record_adc_schedule_failure(dsp, id, t_now, "eoc");
-                    }
-                }
-                break;
-            case BR_EV_CLS_ADC_EOC:
-                if (id < DSP_MAX_ADC_SOC && dsp->adc_socs[id].configured) br_complete_soc(dsp, id, t_now);
-                break;
-            case BR_EV_CLS_ISR_COMMIT:
-                if (id < DSP_MAX_PENDING_COMMITS && dsp->commit_pool[id].used) {
-                    DspCommitSlot *sl = &dsp->commit_pool[id];
-                    for (size_t k = 0; k < sl->count; ++k) br_apply_write(dsp, &sl->writes[k], t_now);
-                    if (sl->owner_type == 0 && sl->owner_id < DSP_MAX_ADC_INTS &&
-                        dsp->adc_ints[sl->owner_id].active_commit_slot == (int)id) {
-                        dsp->adc_ints[sl->owner_id].active_commit_slot = -1;
-                    } else if (sl->owner_type == 1 && sl->owner_id < DSP_MAX_TIMERS &&
-                               dsp->timers[sl->owner_id].active_commit_slot == (int)id) {
-                        dsp->timers[sl->owner_id].active_commit_slot = -1;
-                    }
-                    sl->used = 0;
-                }
-                break;
-            case BR_EV_CLS_TIMER:
-                if (id < DSP_MAX_TIMERS && dsp->timers[id].configured) {
-                    DspTimerState *tm = &dsp->timers[id];
-                    br_trig_socs(dsp, DSP_ADC_TRIG_TIMER, id, t_now);
-                    br_invoke_isr(dsp, 1, id, tm->exec_delay_s, tm->cb, tm->ctx,
-                                  &tm->active_commit_slot, &tm->overrun_count, &tm->isr_count, t_now);
-                    if (ev.period_ticks <= 0) {
-                        if (!dsp_queue_timer(eq, t_now, tm->period_s, ev.kind, ev.arg)) ok = 0;
-                    }
-                }
-                break;
-            case BR_EV_CLS_DAC_SETTLE:
-                if (id < DSP_MAX_DACS && dsp_dac_apply_settle(&dsp->dacs[id], t_now)) br_eval_comps(dsp, t_now);
-                break;
-            case BR_EV_CLS_COMP_DELAY:
-                if (id < DSP_MAX_COMPS && dsp->comps[id].configured) {
-                    int prev = dsp->comps[id].out_state;
-                    if (dsp_comp_apply_delayed(&dsp->comps[id], t_now)) {
-                        br_dispatch_comp(dsp, id, prev, dsp->comps[id].out_state, t_now);
-                    }
-                }
-                break;
-            case BR_EV_CLS_COMP_LEB_END: br_eval_comps(dsp, t_now); break;
-            case BR_EV_CLS_LOG_SAMPLE:  emit_bridge_sample(&rs, t_now, 0); break;
-            case BR_EV_CLS_LOG_EDGE:
-                rs.edge_log_pending = 0;
-                emit_bridge_sample(&rs, t_now, 0);
-                break;
-            default: break;
-            }
-
-            if (ev.period_ticks > 0 && ev.tick >= 0) {
-                if (ev.tick > INT64_MAX - ev.period_ticks ||
-                    !sim_ys_eq_push_tick(eq, ev.tick + ev.period_ticks, ev.period_ticks,
-                                         ev.priority, ev.kind, ev.arg, ev.user_ctx)) {
-                    ok = 0;
-                    break;
-                }
-            }
-
-            if (dsp->gate_dirty) {
-                if (br->log_on_edges && !rs.edge_log_pending &&
-                    cls != BR_EV_CLS_LOG_SAMPLE && cls != BR_EV_CLS_LOG_EDGE) {
-                    rs.edge_log_pending = 1;
-                    sim_ys_eq_push_time(eq, t_now, SIM_PRIO_SAMPLE_LOG,
-                                        br_encode_kind(BR_EV_CLS_LOG_EDGE, 0u), 0, NULL);
-                }
-                uint64_t tag = (step_epoch << 40u) | compute_mod_gate_tag(dsp);
-                if (!sim_ys_ckt_invalidate(ckt, tag, 0.0)) {
-                    ok = 0;
-                    break;
-                }
-            }
-            if (dsp->fault_state.isr_schedule_failed) {
+            if (!dispatch_one_bridge_event(&rs, eq, &ev, step_epoch)) {
                 ok = 0;
             }
             continue;
@@ -1217,14 +1235,17 @@ int dsp_ckt_sim_run(DspCircuitBridge *br, double t0, double t_stop,
             double te = sim_ys_ckt_time(ckt);
             dsp->now_s = te;
             dsp->gate_dirty = 0;
+            dsp->pie_dirty = 0;
             eval_sig_bus_from_vec(br, NULL, te, dsp->sig_bus);
             br_eval_comps(dsp, te);
-            if (dsp->gate_dirty) {
+            if (dsp->gate_dirty || (rs.has_pie_probes && dsp->pie_dirty)) {
                 if (br->log_on_edges && !rs.edge_log_pending) {
                     rs.edge_log_pending = 1;
                     sim_ys_eq_push_time(eq, te, SIM_PRIO_SAMPLE_LOG,
                                         br_encode_kind(BR_EV_CLS_LOG_EDGE, 0u), 0, NULL);
                 }
+            }
+            if (dsp->gate_dirty) {
                 uint64_t tag = (step_epoch << 40u) | compute_mod_gate_tag(dsp);
                 if (!sim_ys_ckt_invalidate(ckt, tag, 0.0)) {
                     ok = 0;
@@ -1244,8 +1265,645 @@ int dsp_ckt_sim_run(DspCircuitBridge *br, double t0, double t_stop,
     }
     sim_ys_ckt_stats(ckt, &dsp->solver_stats);
     sim_ys_ckt_set_diag_callback(ckt, NULL, NULL);
+    dsp_cpu_bind(prev_bound_cpu);
     dsp->eq = NULL;
     sim_ys_eq_destroy(eq);
+    return ok;
+}
+
+/* ---- Rolling Black-Box Flight-Recorder Replay ---- */
+
+typedef struct {
+    uint64_t ost_trips;
+    uint64_t cbc_trips;
+    uint64_t comp_trips;
+    uint64_t isr_overruns;
+    uint64_t shared_races;
+} FlightMonitorBase;
+
+typedef struct {
+    int valid;
+    int file_exists;
+    double time_s;
+    uint64_t step_epoch;
+    FlightMonitorBase mon_base;
+    DspSubsystem dsp_snap;
+    size_t event_count;
+    SimEvent events[SIM_EVENT_QUEUE_CAP];
+    size_t fw_len;
+    uint8_t *fw_buf;
+    char ckpt_path[512];
+} FlightRingSlot;
+
+DspFlightRecorderConfig dsp_ckt_flight_default_config(void)
+{
+    DspFlightRecorderConfig cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.snapshot_interval_s = 1e-3;
+    cfg.ring_slots = 8u;
+    cfg.pre_trigger_s = 1.5e-3;
+    cfg.post_trigger_s = 0.5e-3;
+    cfg.arm_after_s = 0.0;
+    cfg.trigger_mask = DSP_FLIGHT_TRIG_ALL_FAULTS;
+    cfg.analog_min = -INFINITY;
+    cfg.analog_max = INFINITY;
+    return cfg;
+}
+
+static FlightMonitorBase flight_capture_base(const DspSubsystem *dsp)
+{
+    FlightMonitorBase b;
+    const DspEventTraceStats *s = &dsp->event_trace.stats;
+    b.ost_trips = s->ost_trips;
+    b.cbc_trips = s->cbc_trips;
+    b.comp_trips = s->comp_trips;
+    b.isr_overruns = s->isr_overruns;
+    b.shared_races = s->shared_races;
+    return b;
+}
+
+static uint32_t flight_eval_trigger(const DspCircuitBridge *br,
+                                    const DspFlightRecorderConfig *cfg,
+                                    double t0, double cur_t,
+                                    FlightMonitorBase *base,
+                                    double *val_out, char *tag_out, size_t tag_cap)
+{
+    const DspSubsystem *dsp = br->dsp;
+    const SimCircuit *ckt = br->ckt;
+    const DspEventTraceStats *s = &dsp->event_trace.stats;
+    uint32_t mask = cfg->trigger_mask;
+    uint32_t hit = 0u;
+    double val = 0.0;
+    const char *reason = "";
+
+    /* Explicit firmware software trigger is active immediately across all phases. */
+    if ((mask & DSP_FLIGHT_TRIG_SOFTWARE) != 0u && dsp->flight_sw_triggered) {
+        hit |= DSP_FLIGHT_TRIG_SOFTWARE;
+        val = (double)dsp->flight_sw_code;
+        reason = dsp->flight_sw_tag[0] ? dsp->flight_sw_tag : "sw_trigger";
+    }
+
+    if (cur_t < t0 + cfg->arm_after_s - 1e-14) {
+        *base = flight_capture_base(dsp);
+        if (hit != 0u) {
+            if (val_out != NULL) *val_out = val;
+            if (tag_out != NULL) br_copy_str(tag_out, tag_cap, reason);
+        }
+        return hit;
+    }
+
+    if ((mask & DSP_FLIGHT_TRIG_TZ_OST) != 0u && s->ost_trips > base->ost_trips) {
+        hit |= DSP_FLIGHT_TRIG_TZ_OST;
+        if (reason[0] == '\0') {
+            val = (double)s->ost_trips;
+            reason = "tz_ost";
+        }
+    }
+    if ((mask & DSP_FLIGHT_TRIG_TZ_CBC) != 0u && s->cbc_trips > base->cbc_trips) {
+        hit |= DSP_FLIGHT_TRIG_TZ_CBC;
+        if (reason[0] == '\0') {
+            val = (double)s->cbc_trips;
+            reason = "tz_cbc";
+        }
+    }
+    if ((mask & DSP_FLIGHT_TRIG_COMP_TRIP) != 0u && s->comp_trips > base->comp_trips) {
+        hit |= DSP_FLIGHT_TRIG_COMP_TRIP;
+        if (reason[0] == '\0') {
+            val = (double)s->comp_trips;
+            reason = "comp_trip";
+        }
+    }
+    if ((mask & DSP_FLIGHT_TRIG_ISR_OVERRUN) != 0u && s->isr_overruns > base->isr_overruns) {
+        hit |= DSP_FLIGHT_TRIG_ISR_OVERRUN;
+        if (reason[0] == '\0') {
+            val = (double)s->isr_overruns;
+            reason = "isr_overrun";
+        }
+    }
+    if ((mask & DSP_FLIGHT_TRIG_SHARED_RACE) != 0u && s->shared_races > base->shared_races) {
+        hit |= DSP_FLIGHT_TRIG_SHARED_RACE;
+        if (reason[0] == '\0') {
+            val = (double)dsp->pie.last_race_var_id;
+            reason = "shared_race";
+        }
+    }
+    if ((mask & DSP_FLIGHT_TRIG_ANALOG_NODE) != 0u) {
+        double v = sim_ys_ckt_diff_v(ckt, cfg->analog_id_a, cfg->analog_id_b);
+        if (v < cfg->analog_min || v > cfg->analog_max) {
+            hit |= DSP_FLIGHT_TRIG_ANALOG_NODE;
+            if (reason[0] == '\0') {
+                val = v;
+                reason = (v > cfg->analog_max) ? "analog_node_ov" : "analog_node_uv";
+            }
+        }
+    }
+    if ((mask & DSP_FLIGHT_TRIG_ANALOG_ELEM) != 0u) {
+        double i_val = sim_ys_ckt_elem_i(ckt, cfg->analog_id_a);
+        if (i_val < cfg->analog_min || i_val > cfg->analog_max) {
+            hit |= DSP_FLIGHT_TRIG_ANALOG_ELEM;
+            if (reason[0] == '\0') {
+                val = i_val;
+                reason = (i_val > cfg->analog_max) ? "analog_elem_oc" : "analog_elem_uc";
+            }
+        }
+    }
+
+    if (hit != 0u) {
+        if (val_out != NULL) *val_out = val;
+        if (tag_out != NULL) br_copy_str(tag_out, tag_cap, reason);
+    }
+    return hit;
+}
+
+static int flight_cmp_ev_seq(const void *a, const void *b)
+{
+    const SimEvent *ea = (const SimEvent *)a;
+    const SimEvent *eb = (const SimEvent *)b;
+    if (ea->seq < eb->seq) return -1;
+    if (ea->seq > eb->seq) return 1;
+    return 0;
+}
+
+static int flight_save_slot(FlightRingSlot *slot, const DspCircuitBridge *br,
+                            const SimEventQueue *eq, const DspFlightRecorderConfig *cfg,
+                            size_t fw_cap, uint64_t step_epoch, FlightMonitorBase mon_base)
+{
+    if (!sim_ys_ckt_save_checkpoint(br->ckt, slot->ckpt_path)) {
+        return 0;
+    }
+    slot->file_exists = 1;
+    slot->time_s = sim_ys_ckt_time(br->ckt);
+    slot->step_epoch = step_epoch;
+    slot->mon_base = mon_base;
+    slot->dsp_snap = *br->dsp;
+    slot->dsp_snap.eq = NULL;
+
+    SimEvent raw_ev[SIM_EVENT_QUEUE_CAP];
+    size_t n_raw = sim_ys_eq_snapshot(eq, raw_ev, SIM_EVENT_QUEUE_CAP);
+    size_t n_keep = 0u;
+    for (size_t i = 0u; i < n_raw; ++i) {
+        uint32_t cls = br_kind_class(raw_ev[i].kind);
+        if (cls == BR_EV_CLS_LOG_SAMPLE || cls == BR_EV_CLS_LOG_EDGE) {
+            continue;
+        }
+        raw_ev[i].user_ctx = NULL;
+        slot->events[n_keep++] = raw_ev[i];
+    }
+    if (n_keep > 1u) {
+        qsort(slot->events, n_keep, sizeof(SimEvent), flight_cmp_ev_seq);
+    }
+    slot->event_count = n_keep;
+
+    slot->fw_len = 0u;
+    if (cfg->save_fw_ctx != NULL) {
+        size_t n = cfg->save_fw_ctx(cfg->fw_cb_user, slot->fw_buf, fw_cap);
+        if (n > fw_cap) return 0;
+        slot->fw_len = n;
+    } else if (cfg->fw_state_ptr != NULL && cfg->fw_state_bytes > 0u) {
+        memcpy(slot->fw_buf, cfg->fw_state_ptr, cfg->fw_state_bytes);
+        slot->fw_len = cfg->fw_state_bytes;
+    }
+    slot->valid = 1;
+    return 1;
+}
+
+static int flight_restore_slot(const FlightRingSlot *slot, DspCircuitBridge *br,
+                               SimEventQueue **eq_io, const DspFlightRecorderConfig *cfg,
+                               uint64_t *step_epoch_out, FlightMonitorBase *mon_base_out)
+{
+    if (!slot->valid || !sim_ys_ckt_load_checkpoint(br->ckt, slot->ckpt_path)) {
+        return 0;
+    }
+    *br->dsp = slot->dsp_snap;
+    if (*eq_io != NULL) {
+        sim_ys_eq_destroy(*eq_io);
+        *eq_io = NULL;
+    }
+    SimEventQueue *eq = sim_ys_eq_create(1.0 / (br->dsp->clk_hz * 1000.0));
+    if (eq == NULL) {
+        return 0;
+    }
+    for (size_t i = 0u; i < slot->event_count; ++i) {
+        const SimEvent *ev = &slot->events[i];
+        int ok = (ev->tick >= 0)
+            ? sim_ys_eq_push_tick(eq, ev->tick, ev->period_ticks, ev->priority, ev->kind, ev->arg, NULL)
+            : sim_ys_eq_push_time(eq, ev->time_s, ev->priority, ev->kind, ev->arg, NULL);
+        if (!ok) {
+            sim_ys_eq_destroy(eq);
+            return 0;
+        }
+    }
+    *eq_io = eq;
+    br->dsp->eq = eq;
+
+    if (cfg->load_fw_ctx != NULL) {
+        if (!cfg->load_fw_ctx(cfg->fw_cb_user, slot->fw_buf, slot->fw_len)) {
+            return 0;
+        }
+    } else if (cfg->fw_state_ptr != NULL && cfg->fw_state_bytes > 0u) {
+        if (slot->fw_len != cfg->fw_state_bytes) {
+            return 0;
+        }
+        memcpy(cfg->fw_state_ptr, slot->fw_buf, cfg->fw_state_bytes);
+    }
+
+    *step_epoch_out = slot->step_epoch;
+    *mon_base_out = slot->mon_base;
+    return 1;
+}
+
+static void flight_build_temp_paths(FlightRingSlot *ring, size_t n_slots, const char *prefix)
+{
+    static unsigned long s_flight_seq = 0UL;
+    unsigned long run_id = ((unsigned long)clock() << 8u) ^ (++s_flight_seq);
+    if (prefix != NULL && prefix[0] != '\0') {
+        for (size_t i = 0u; i < n_slots; ++i) {
+            snprintf(ring[i].ckpt_path, sizeof(ring[i].ckpt_path),
+                     "%s_%lu_%zu.syckpt", prefix, run_id, i);
+        }
+        return;
+    }
+    const char *dir = getenv("TMPDIR");
+    if (dir == NULL || dir[0] == '\0') dir = getenv("TEMP");
+    if (dir == NULL || dir[0] == '\0') dir = getenv("TMP");
+    if (dir == NULL || dir[0] == '\0') dir = "/tmp";
+    size_t dlen = strlen(dir);
+    int has_sep = (dlen > 0u && (dir[dlen - 1u] == '/' || dir[dlen - 1u] == '\\'));
+    for (size_t i = 0u; i < n_slots; ++i) {
+        snprintf(ring[i].ckpt_path, sizeof(ring[i].ckpt_path),
+                 "%s%ssim_ys_flight_%lu_%zu.syckpt",
+                 dir, has_sep ? "" : "/", run_id, i);
+    }
+}
+
+static void flight_cleanup_ring(FlightRingSlot *ring, size_t n_slots)
+{
+    if (ring == NULL) return;
+    for (size_t i = 0u; i < n_slots; ++i) {
+        if (ring[i].file_exists && ring[i].ckpt_path[0] != '\0') {
+            (void)remove(ring[i].ckpt_path);
+        }
+        free(ring[i].fw_buf);
+    }
+    free(ring);
+}
+
+int dsp_ckt_flight_recorder_run(DspCircuitBridge *br, double t0, double t_stop,
+                                const DspFlightRecorderConfig *cfg_in,
+                                const char *wfs_title, const char *wfs_out,
+                                DspFlightRecorderReport *report_out)
+{
+    DspFlightRecorderReport local_rep;
+    DspFlightRecorderReport *rep = (report_out != NULL) ? report_out : &local_rep;
+    memset(rep, 0, sizeof(*rep));
+
+    DspFlightRecorderConfig cfg = (cfg_in != NULL) ? *cfg_in : dsp_ckt_flight_default_config();
+    if (br == NULL || br->dsp == NULL || br->ckt == NULL ||
+        !isfinite(t0) || !isfinite(t_stop) || t_stop < t0 ||
+        !isfinite(cfg.snapshot_interval_s) || cfg.snapshot_interval_s <= 0.0 ||
+        cfg.ring_slots < 2u || cfg.ring_slots > DSP_FLIGHT_MAX_SLOTS ||
+        !isfinite(cfg.pre_trigger_s) || cfg.pre_trigger_s < 0.0 ||
+        !isfinite(cfg.post_trigger_s) || cfg.post_trigger_s < 0.0 ||
+        !isfinite(cfg.arm_after_s) || cfg.arm_after_s < 0.0) {
+        return 0;
+    }
+
+    size_t fw_cap = cfg.fw_state_bytes;
+    if (cfg.save_fw_ctx != NULL && fw_cap < DSP_FLIGHT_DEFAULT_FW_CAP) {
+        fw_cap = DSP_FLIGHT_DEFAULT_FW_CAP;
+    }
+    FlightRingSlot *ring = (FlightRingSlot *)calloc(cfg.ring_slots, sizeof(FlightRingSlot));
+    if (ring == NULL) {
+        return 0;
+    }
+    if (fw_cap > 0u) {
+        for (size_t i = 0u; i < cfg.ring_slots; ++i) {
+            ring[i].fw_buf = (uint8_t *)calloc(fw_cap, 1u);
+            if (ring[i].fw_buf == NULL) {
+                flight_cleanup_ring(ring, cfg.ring_slots);
+                return 0;
+            }
+        }
+    }
+    flight_build_temp_paths(ring, cfg.ring_slots, cfg.temp_prefix);
+
+    DspSubsystem *dsp = br->dsp;
+    SimCircuit *ckt = br->ckt;
+    dsp->flight_sw_triggered = 0;
+    dsp->flight_sw_code = 0u;
+    dsp->flight_sw_tag[0] = '\0';
+
+    SimEventQueue *eq = NULL;
+    if (!prepare_bridge_compile_and_queue(br, t0, &eq)) {
+        flight_cleanup_ring(ring, cfg.ring_slots);
+        return 0;
+    }
+    DspSubsystem *prev_bound_cpu = dsp_cpu_bind(dsp);
+    sim_ys_ckt_set_diag_callback(ckt, NULL, NULL);
+
+    /* ---- Pass 1: Silent High-Speed Execution with Rolling Atomic Checkpoints ---- */
+    BridgeRunState rs_silent;
+    memset(&rs_silent, 0, sizeof(rs_silent));
+    rs_silent.br = br;
+    rs_silent.ax_wave = -1;
+    rs_silent.ax_diag = -1;
+    rs_silent.t_stop = t_stop;
+    rs_silent.enable_logging = 0;
+    rs_silent.has_pie_probes = 0;
+
+    int ok = 1;
+    uint64_t step_epoch = 0ULL;
+    size_t ring_write_idx = 0u;
+    double next_snap_t = t0;
+    FlightMonitorBase mon_base = flight_capture_base(dsp);
+
+    while (ok) {
+        SimEvent ev;
+        double cur_t = sim_ys_ckt_time(ckt);
+        if (sim_ys_eq_peek(eq, &ev) && ev.time_s <= cur_t && ev.time_s <= t_stop) {
+            sim_ys_eq_pop(eq, &ev);
+            if (!dispatch_one_bridge_event(&rs_silent, eq, &ev, step_epoch)) {
+                ok = 0;
+                break;
+            }
+            uint32_t hit = flight_eval_trigger(br, &cfg, t0, ev.time_s, &mon_base,
+                                               &rep->trigger_value, rep->trigger_tag,
+                                               sizeof(rep->trigger_tag));
+            if (hit != 0u) {
+                rep->triggered = 1;
+                rep->trigger_hit_mask = hit;
+                rep->trigger_time_s = ev.time_s;
+                break;
+            }
+            continue;
+        }
+
+        uint32_t hit_boundary = flight_eval_trigger(br, &cfg, t0, cur_t, &mon_base,
+                                                    &rep->trigger_value, rep->trigger_tag,
+                                                    sizeof(rep->trigger_tag));
+        if (hit_boundary != 0u) {
+            rep->triggered = 1;
+            rep->trigger_hit_mask = hit_boundary;
+            rep->trigger_time_s = cur_t;
+            break;
+        }
+
+        if (cur_t >= next_snap_t - 1e-12) {
+            if (!flight_save_slot(&ring[ring_write_idx], br, eq, &cfg,
+                                  fw_cap, step_epoch, mon_base)) {
+                ok = 0;
+                break;
+            }
+            ring_write_idx = (ring_write_idx + 1u) % cfg.ring_slots;
+            rep->snapshots_saved++;
+            while (next_snap_t <= cur_t + 1e-12) {
+                next_snap_t += cfg.snapshot_interval_s;
+            }
+        }
+
+        if (cur_t >= t_stop) {
+            break;
+        }
+
+        double next_ev_t = sim_ys_eq_peek(eq, &ev) ? ev.time_s : t_stop;
+        double bp = sim_ys_ckt_next_breakpoint(ckt, cur_t);
+        double target = fmin(t_stop, fmin(next_ev_t, bp));
+        if (target <= cur_t) {
+            ok = 0;
+            break;
+        }
+
+        uint64_t gmask = 0ULL;
+        SimStepStatus st = sim_ys_ckt_advance(ckt, target, &gmask);
+        if (st == SIM_STEP_FAILED) {
+            ok = 0;
+            break;
+        }
+        if (sim_ys_ckt_time(ckt) == bp && bp < t_stop) {
+            step_epoch++;
+            uint64_t tag = (step_epoch << 40u) | compute_mod_gate_tag(dsp);
+            if (!sim_ys_ckt_invalidate(ckt, tag, 0.0)) {
+                ok = 0;
+                break;
+            }
+        }
+        if (st == SIM_STEP_EVENT) {
+            double te = sim_ys_ckt_time(ckt);
+            dsp->now_s = te;
+            dsp->gate_dirty = 0;
+            dsp->pie_dirty = 0;
+            eval_sig_bus_from_vec(br, NULL, te, dsp->sig_bus);
+            br_eval_comps(dsp, te);
+            if (dsp->gate_dirty) {
+                uint64_t tag = (step_epoch << 40u) | compute_mod_gate_tag(dsp);
+                if (!sim_ys_ckt_invalidate(ckt, tag, 0.0)) {
+                    ok = 0;
+                    break;
+                }
+            }
+        }
+    }
+
+    SimStats stats_pass1;
+    memset(&stats_pass1, 0, sizeof(stats_pass1));
+    sim_ys_ckt_stats(ckt, &stats_pass1);
+    rep->pass1_accepted_steps = stats_pass1.accepted_steps;
+
+    /* ---- Pass 2: Rewind to Covering Ring Checkpoint & High-Resolution WFS Replay ---- */
+    if (ok && (rep->triggered || cfg.record_tail_on_clean)) {
+        double target_rewind_s = rep->triggered
+            ? (rep->trigger_time_s - cfg.pre_trigger_s)
+            : (t_stop - cfg.pre_trigger_s);
+
+        const FlightRingSlot *chosen = NULL;
+        const FlightRingSlot *oldest = NULL;
+        for (size_t i = 0u; i < cfg.ring_slots; ++i) {
+            const FlightRingSlot *sl = &ring[i];
+            if (!sl->valid) continue;
+            if (oldest == NULL || sl->time_s < oldest->time_s) {
+                oldest = sl;
+            }
+            if (sl->time_s <= target_rewind_s + 1e-12) {
+                if (chosen == NULL || sl->time_s > chosen->time_s) {
+                    chosen = sl;
+                }
+            }
+        }
+        if (chosen == NULL) {
+            chosen = oldest;
+        }
+        if (chosen == NULL ||
+            !flight_restore_slot(chosen, br, &eq, &cfg, &step_epoch, &mon_base)) {
+            ok = 0;
+        } else {
+            double t_rep_start = chosen->time_s;
+            double t_rep_stop = rep->triggered
+                ? fmin(t_stop, rep->trigger_time_s + cfg.post_trigger_s)
+                : t_stop;
+            rep->replay_start_s = t_rep_start;
+            rep->replay_stop_s = t_rep_stop;
+
+            SimStats stats_rep0;
+            memset(&stats_rep0, 0, sizeof(stats_rep0));
+            sim_ys_ckt_stats(ckt, &stats_rep0);
+
+            BridgeRunState rs_rep;
+            memset(&rs_rep, 0, sizeof(rs_rep));
+            rs_rep.br = br;
+            rs_rep.ax_wave = -1;
+            rs_rep.ax_diag = -1;
+            rs_rep.t_stop = t_rep_stop;
+            rs_rep.enable_logging = 1;
+            rs_rep.has_pie_probes = bridge_has_pie_probes(br);
+
+            if (wfs_out != NULL && !init_bridge_wfs(&rs_rep, wfs_title, t_rep_start, t_rep_stop)) {
+                ok = 0;
+            }
+
+            int sample_wave = ok && ((rs_rep.wfs != NULL && br->num_probes > 0u) ||
+                                     br->on_sample != NULL || br->on_wave_sample != NULL);
+            if (sample_wave) {
+                emit_bridge_sample(&rs_rep, t_rep_start, 0);
+                if (br->sample_period_s > 0.0) {
+                    rs_rep.sample_t0 = t_rep_start;
+                    rs_rep.next_sample_idx = 1ULL;
+                    rs_rep.next_sample_t = t_rep_start + br->sample_period_s;
+                    rs_rep.sample_grid_active = 1;
+                }
+            }
+            if (ok && (rs_rep.sample_grid_active || rs_rep.wfs != NULL)) {
+                sim_ys_ckt_set_diag_callback(ckt, bridge_diag_cb, &rs_rep);
+            }
+
+            int seen_replay_trig = 0;
+            while (ok) {
+                SimEvent ev;
+                double cur_t = sim_ys_ckt_time(ckt);
+                if (sim_ys_eq_peek(eq, &ev) && ev.time_s <= cur_t && ev.time_s <= t_rep_stop) {
+                    sim_ys_eq_pop(eq, &ev);
+                    if (!dispatch_one_bridge_event(&rs_rep, eq, &ev, step_epoch)) {
+                        ok = 0;
+                        break;
+                    }
+                    if (rep->triggered && !seen_replay_trig &&
+                        br_kind_class(ev.kind) != BR_EV_CLS_LOG_SAMPLE &&
+                        br_kind_class(ev.kind) != BR_EV_CLS_LOG_EDGE) {
+                        double v2 = 0.0;
+                        char tag2[DSP_EVENT_TAG_CAP] = {0};
+                        uint32_t h2 = flight_eval_trigger(br, &cfg, t0, ev.time_s, &mon_base,
+                                                          &v2, tag2, sizeof(tag2));
+                        if (h2 != 0u) {
+                            seen_replay_trig = 1;
+                            rep->replay_trigger_time_s = ev.time_s;
+                            rep->replay_verified = (fabs(ev.time_s - rep->trigger_time_s) <= 1e-9) ? 1 : 0;
+                            dsp->event_trace.stats.flight_triggers++;
+                            dsp_event_trace_record(&dsp->event_trace, ev.time_s,
+                                                   DSP_TRACE_FLIGHT_TRIGGER, h2, v2,
+                                                   t_rep_start, tag2);
+                        }
+                    }
+                    continue;
+                }
+
+                if (rep->triggered && !seen_replay_trig) {
+                    double v2 = 0.0;
+                    char tag2[DSP_EVENT_TAG_CAP] = {0};
+                    uint32_t h2 = flight_eval_trigger(br, &cfg, t0, cur_t, &mon_base,
+                                                      &v2, tag2, sizeof(tag2));
+                    if (h2 != 0u) {
+                        seen_replay_trig = 1;
+                        rep->replay_trigger_time_s = cur_t;
+                        rep->replay_verified = (fabs(cur_t - rep->trigger_time_s) <= 1e-9) ? 1 : 0;
+                        dsp->event_trace.stats.flight_triggers++;
+                        dsp_event_trace_record(&dsp->event_trace, cur_t,
+                                               DSP_TRACE_FLIGHT_TRIGGER, h2, v2,
+                                               t_rep_start, tag2);
+                    }
+                }
+
+                if (cur_t >= t_rep_stop) {
+                    break;
+                }
+
+                double next_ev_t = sim_ys_eq_peek(eq, &ev) ? ev.time_s : t_rep_stop;
+                double bp = sim_ys_ckt_next_breakpoint(ckt, cur_t);
+                double target = fmin(t_rep_stop, fmin(next_ev_t, bp));
+                if (target <= cur_t) {
+                    ok = 0;
+                    break;
+                }
+
+                uint64_t gmask = 0ULL;
+                SimStepStatus st = sim_ys_ckt_advance(ckt, target, &gmask);
+                if (st == SIM_STEP_FAILED) {
+                    ok = 0;
+                    break;
+                }
+                if (sim_ys_ckt_time(ckt) == bp && bp < t_rep_stop) {
+                    step_epoch++;
+                    uint64_t tag = (step_epoch << 40u) | compute_mod_gate_tag(dsp);
+                    if (!sim_ys_ckt_invalidate(ckt, tag, 0.0)) {
+                        ok = 0;
+                        break;
+                    }
+                }
+                if (st == SIM_STEP_EVENT) {
+                    double te = sim_ys_ckt_time(ckt);
+                    dsp->now_s = te;
+                    dsp->gate_dirty = 0;
+                    dsp->pie_dirty = 0;
+                    eval_sig_bus_from_vec(br, NULL, te, dsp->sig_bus);
+                    br_eval_comps(dsp, te);
+                    if (dsp->gate_dirty || (rs_rep.has_pie_probes && dsp->pie_dirty)) {
+                        if (br->log_on_edges && !rs_rep.edge_log_pending) {
+                            rs_rep.edge_log_pending = 1;
+                            sim_ys_eq_push_time(eq, te, SIM_PRIO_SAMPLE_LOG,
+                                                br_encode_kind(BR_EV_CLS_LOG_EDGE, 0u), 0, NULL);
+                        }
+                    }
+                    if (dsp->gate_dirty) {
+                        uint64_t tag = (step_epoch << 40u) | compute_mod_gate_tag(dsp);
+                        if (!sim_ys_ckt_invalidate(ckt, tag, 0.0)) {
+                            ok = 0;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (ok && sample_wave) {
+                emit_bridge_sample(&rs_rep, sim_ys_ckt_time(ckt), 0);
+            }
+            if (rs_rep.wfs != NULL) {
+                if (ok && dsp_attach_event_trace_wfs(dsp, rs_rep.wfs) &&
+                    wfs_writer_finish(rs_rep.wfs, wfs_out)) {
+                    rep->wfs_written = 1;
+                } else {
+                    ok = 0;
+                }
+                wfs_writer_destroy(rs_rep.wfs);
+            }
+
+            SimStats stats_rep1;
+            memset(&stats_rep1, 0, sizeof(stats_rep1));
+            sim_ys_ckt_stats(ckt, &stats_rep1);
+            if (stats_rep1.accepted_steps >= stats_rep0.accepted_steps) {
+                rep->replay_accepted_steps = stats_rep1.accepted_steps - stats_rep0.accepted_steps;
+            }
+        }
+    }
+
+    rep->pie_preemptions = dsp_pie_get_preempt_count(dsp);
+    rep->shared_races = dsp_pie_get_race_count(dsp);
+
+    sim_ys_ckt_stats(ckt, &dsp->solver_stats);
+    sim_ys_ckt_set_diag_callback(ckt, NULL, NULL);
+    dsp_cpu_bind(prev_bound_cpu);
+    dsp->eq = NULL;
+    if (eq != NULL) {
+        sim_ys_eq_destroy(eq);
+    }
+    flight_cleanup_ring(ring, cfg.ring_slots);
     return ok;
 }
 
@@ -1334,6 +1992,11 @@ static int load_modulator(DspSubsystem *dsp, const SimJsonValue *obj)
 
     switch ((DspModType)kind) {
     case DSP_MOD_PWM:
+        {
+            double phase_deg = json_num_def(obj, "phase_deg", 0.0);
+            if (!isfinite(phase_deg) || phase_deg < 0.0 || phase_deg >= 360.0) return 0;
+            base.phase_shift = phase_deg / 360.0;
+        }
         base.count_mode = (DspCountMode)mode;
         base.max_pwm_count = (uint32_t)period;
         base.red_counts = (uint32_t)red;
@@ -1554,13 +2217,14 @@ int dsp_ckt_load_netlist_json(DspCircuitBridge *br, const char *json_path,
             int p = resolve_json_node(ckt, el, "p");
             int n = resolve_json_node(ckt, el, "n");
             id = sim_ys_ckt_add_resistor(ckt, name, p, n, json_num_def(el, "r", 100.0));
-        } else if (strcmp(type, "resistor_step") == 0) {
+        } else if (strcmp(type, "resistor_step") == 0 || strcmp(type, "relay") == 0) {
             int p = resolve_json_node(ckt, el, "p");
             int n = resolve_json_node(ckt, el, "n");
+            const int relay = (strcmp(type, "relay") == 0);
             id = sim_ys_ckt_add_resistor_step(ckt, name, p, n,
-                                              json_num_def(el, "r_init", 10.0),
-                                              json_num_def(el, "r_step", 5.0),
-                                              json_num_def(el, "t_step_s", 1e-3));
+                                              json_num_def(el, relay ? "r_open" : "r_init", relay ? 1e6 : 10.0),
+                                              json_num_def(el, relay ? "r_closed" : "r_step", relay ? 0.1 : 5.0),
+                                              json_num_def(el, relay ? "t_close_s" : "t_step_s", 1e-3));
         } else if (strcmp(type, "capacitor") == 0 || strcmp(type, "c") == 0) {
             int p = resolve_json_node(ckt, el, "p");
             int n = resolve_json_node(ckt, el, "n");
@@ -1611,7 +2275,7 @@ int dsp_ckt_load_netlist_json(DspCircuitBridge *br, const char *json_path,
             dp.g_on_s = json_num_def(el, "g_on", dp.g_on_s);
             dp.g_off_s = json_num_def(el, "g_off", dp.g_off_s);
             id = sim_ys_ckt_add_diode_bridge(ckt, name, acp, acn, dcp, dcn, &dp);
-        } else if (strcmp(type, "mosfet") == 0) {
+        } else if (strcmp(type, "mosfet") == 0 || strcmp(type, "switch") == 0) {
             int d = resolve_json_node(ckt, el, "d");
             int s = resolve_json_node(ckt, el, "s");
             SimCktMosfetParams mp;
@@ -1760,6 +2424,10 @@ int dsp_ckt_load_netlist_json(DspCircuitBridge *br, const char *json_path,
                 if (mch >= 0 && (bindings == NULL || br->dsp->mods[mch].configured)) {
                     added = dsp_ckt_probe_mod_duty(br, id_s, lbl_s, (uint32_t)mch);
                 }
+            } else if (strcmp(kind_s, "pie_depth") == 0) {
+                added = dsp_ckt_probe_pie_depth(br, id_s, lbl_s);
+            } else if (strcmp(kind_s, "pie_active_vec") == 0) {
+                added = dsp_ckt_probe_pie_active_vec(br, id_s, lbl_s);
             }
             if (added < 0) goto bad_probes;
         }

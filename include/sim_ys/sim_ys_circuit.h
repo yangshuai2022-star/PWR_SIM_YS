@@ -236,11 +236,31 @@ SIM_YS_API int SIM_YS_CALL sim_ys_ckt_add_ccvs(
     SimCircuit *ckt, const char *name, int out_pos, int out_neg,
     int ctrl_elem_id, double transresistance_ohm, double r_out_ohm);
 
+typedef enum {
+    SIM_CKT_GUARD_BOTH    = 0, /* Trigger on both rising and falling crossings (default) */
+    SIM_CKT_GUARD_RISING  = 1, /* Trigger only on low -> high crossings */
+    SIM_CKT_GUARD_FALLING = 2  /* Trigger only on high -> low crossings */
+} SimCktGuardDir;
+
+typedef struct {
+    double hyst_half_band; /* Half-hysteresis band (>= 0): rising at +h, falling at -h */
+    double lockout_s;      /* Minimum dwell/lockout duration after an accepted crossing (>= 0) */
+    SimCktGuardDir dir;    /* Edge direction filter */
+} SimCktGuardConfig;
+
+SIM_YS_API SimCktGuardConfig SIM_YS_CALL sim_ys_ckt_guard_config_default(void);
+
 /* Register before compile; returns the event mask bit index (>=0) or -1.
    The callback reads trial inputs without committing state. On SIM_STEP_EVENT,
    test that bit, update the discrete state, then invalidate if the law changed. */
 SIM_YS_API int SIM_YS_CALL sim_ys_ckt_add_custom_guard(
     SimCircuit *ckt, SimCktGuardCallback cb, void *ctx, int arg);
+
+/* Extended custom guard with native hysteresis, edge direction filter, and lockout.
+   NULL cfg selects sim_ys_ckt_guard_config_default() (identical to legacy guard). */
+SIM_YS_API int SIM_YS_CALL sim_ys_ckt_add_custom_guard_ex(
+    SimCircuit *ckt, SimCktGuardCallback cb, void *ctx, int arg,
+    const SimCktGuardConfig *cfg);
 
 /* Candidate-vector signal readers for custom guard callbacks */
 SIM_YS_API double SIM_YS_CALL sim_ys_ckt_vec_node_v(
@@ -306,8 +326,102 @@ SIM_YS_API int SIM_YS_CALL sim_ys_ckt_pop_solve(
 SIM_YS_API int SIM_YS_CALL sim_ys_ckt_save_checkpoint(const SimCircuit *ckt, const char *path);
 SIM_YS_API int SIM_YS_CALL sim_ys_ckt_load_checkpoint(SimCircuit *ckt, const char *path);
 
+/* ---- Extended 256-Guard Bitset API (v1-compatible expansion) ---- */
+enum {
+    SIM_CKT_GUARD_WORDS = 4,
+    SIM_CKT_MAX_GUARDS_EX = 256,
+    SIM_CKT_MAX_ABM_KNOTS = 32
+};
+
+typedef struct {
+    uint64_t words[SIM_CKT_GUARD_WORDS];
+} SimCktBitset256;
+
+SIM_YS_API SimStepStatus SIM_YS_CALL sim_ys_ckt_advance_ex(
+    SimCircuit *ckt, double t_stop, SimCktBitset256 *events_out);
+SIM_YS_API void SIM_YS_CALL sim_ys_ckt_mode_bitset(
+    const SimCircuit *ckt, SimCktBitset256 *mode_out);
+
+/* ---- ABM Piecewise-Linear Hinge & Regularity Contract ---- */
+typedef enum {
+    SIM_CKT_ABM_SMOOTH_C1 = 0,
+    SIM_CKT_ABM_LINEAR = 1,
+    SIM_CKT_ABM_PWL_HINGED = 2
+} SimCktAbmRegularity;
+
+typedef struct {
+    SimCktAbmRegularity regularity;
+    size_t input_port;
+    size_t knot_count;
+    const double *knots;
+} SimCktAbmHingeSpec;
+
+/* Declare linear or piecewise-linear knot structure for an ABM element before compile.
+   Enables mode-indexed LU caching, Katzenelson hinge damping, and exact intra-step
+   Hermite knot landing without emitting spurious external SIM_STEP_EVENT stops. */
+SIM_YS_API int SIM_YS_CALL sim_ys_ckt_set_abm_hinges(
+    SimCircuit *ckt, int elem_id, const SimCktAbmHingeSpec *spec);
+
+/* ---- Compile-Time Topological & DAE Structural Diagnostics ---- */
+typedef enum {
+    SIM_CKT_DIAG_OK = 0,
+    SIM_CKT_DIAG_V_LOOP = 1,
+    SIM_CKT_DIAG_CV_LOOP = 2,
+    SIM_CKT_DIAG_LI_CUTSET = 3,
+    SIM_CKT_DIAG_FLOATING_SUBGRAPH = 4,
+    SIM_CKT_DIAG_ABM_ALGEBRAIC_CYCLE = 5,
+    SIM_CKT_DIAG_SINGULAR_T0 = 6
+} SimCktDiagCode;
+
+typedef struct {
+    SimCktDiagCode code;
+    int is_fatal;
+    int primary_node;
+    int primary_elem;
+    int secondary_elem;
+    char message[160];
+} SimCktDiagReport;
+
+/* Inspect assembled netlist for degenerate voltage/capacitor loops, inductor/current
+   cutsets, floating subgraphs, and zero-delay ABM cycles. Returns 1 when clean
+   (code == SIM_CKT_DIAG_OK), 0 when any diagnostic issue is detected. */
+SIM_YS_API int SIM_YS_CALL sim_ys_ckt_check_topology(
+    const SimCircuit *ckt, SimCktDiagReport *report_out);
+SIM_YS_API void SIM_YS_CALL sim_ys_ckt_get_last_diag(
+    const SimCircuit *ckt, SimCktDiagReport *report_out);
+
+/* ---- Analytic Periodic Small-Signal AC (POP + Monodromy PAC) ---- */
+typedef enum {
+    SIM_CKT_PAC_PROBE_DIFF_V = 0,
+    SIM_CKT_PAC_PROBE_ELEM_I = 1
+} SimCktPacProbeKind;
+
+typedef struct {
+    double period_s;
+    int perturb_elem_id;
+    double perturb_eps;
+    double state_fd_eps;
+    SimCktPacProbeKind probe_kind;
+    int obs_pos;
+    int obs_neg;
+    int obs_elem_id;
+} SimCktPacConfig;
+
+typedef struct {
+    double real;
+    double imag;
+} SimCktComplex;
+
+/* Evaluate exact periodic small-signal frequency response H(j*2*pi*f) around the
+   compiled circuit's current periodic operating point y*(t0) using the 1-period
+   monodromy state-transition operator (e^{j*w*T} I - Phi)^{-1}. Does not mutate ckt. */
+SIM_YS_API int SIM_YS_CALL sim_ys_ckt_pop_ac(
+    const SimCircuit *ckt, double t0, const SimCktPacConfig *cfg,
+    const double *freqs_hz, size_t freq_count, SimCktComplex *resp_out);
+
 #ifdef __cplusplus
 }
 #endif
 
 #endif
+

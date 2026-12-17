@@ -1,23 +1,26 @@
-# PWR_SIM_YS R21 — Agent guide
-
-Start with [the offline guide](DC/00_START_HERE.html). For System SIL use
-[firmware intake](DC/SYSTEM_SIL_AGENT_STEP_BY_STEP.md), [event evidence](DC/SYSTEM_SIL_RISK_EVIDENCE.md)
-and [R20/R21](DC/SYSTEM_SIL_R20_R21.md). The installed service exposes 15 tools.
-Use GNU GCC for System SIL. Run `python tools/run_r21_demo.py` only for the bundled example.
-Use a trusted firmware root, the active build and reviewed model bindings for another project.
-Keep outputs outside firmware. Software evidence does not qualify hardware.
+# SIM_YS — AI Agent Operation Guide
 
 `SIM_YS` is a pure-C99 variable-step stiff ODE (`TR-BDF2`) + Superdense-Time hybrid event simulator paired with a chip-agnostic **DSP digital-control peripheral behavioral layer** (`peripherals/`), declarative MNA netlists, and a `.wfs` waveform archive/scope toolchain.
 
 ---
 
-## 0. Mandatory First Step: Preflight Before Any Model or Code Change
+## 0. Mandatory First Step: One-Click Python Environment Setup & Preflight
 
-Run the automated preflight first to verify Python, C toolchain, `sim_ys_core` ABI, config tolerances, and (when relevant) MCU SIL adapter coverage:
+Before running any simulation, analysis, or Scope command on a fresh machine (or whenever `.venv` is missing / missing `PySide6`, `pyqtgraph`, `numpy`, or `sim-ys`), **execute the one-click Python environment installer first**:
+
+```sh
+# macOS / Linux (auto-installs Python 3.12 if missing, creates .venv, installs all deps + sim-ys/sim-ys-scope):
+./setup_env.sh            # add --cn for Tsinghua PyPI mirror in China
+
+# Windows 11 x64 (PowerShell):
+.\setup_env.ps1           # add -CN for Tsinghua PyPI mirror in China
+```
+
+Then run the automated preflight to verify Python, C toolchain, `sim_ys_core` ABI, config tolerances, and (when relevant) MCU SIL adapter coverage:
 
 ```sh
 # Environment + core ABI check
-sim-ys preflight
+.venv/bin/sim-ys preflight
 # Or without editable install:
 python3 tools/agent_preflight.py [--spec <sim_spec.json>] [--config <01_sim_config.json>] [--device f280049c --require pwm_basic]
 ```
@@ -28,12 +31,27 @@ python3 tools/agent_preflight.py [--spec <sim_spec.json>] [--config <01_sim_conf
 
 ## 1. Scenario Routing Decision Tree (Pick One Route)
 
+For System SIL verification, project onboarding, shutdown, recovery and protection
+diagnosis, first read [the risk and debug evidence guide](DC/SYSTEM_SIL_RISK_EVIDENCE.md).
+Use the applicable risk IDs, check the active build and event order, and retain
+counterexamples. A risk label alone never establishes a defect or a pass.
+
+For system policy questions, use the [Agent intake template](user_config/AGENT_PROMPT_TEMPLATE.md).
+Discover available tools via `tools/list`. Start with `sim_capabilities({})` when available.
+Match the user's firmware alias and active build. On `OK`, use `data.intake.tool` and
+its prefilled arguments, supplying only the listed needs. Resolve missing prerequisites
+before proceeding. Distinguish static reachability, Host task dispatch and measured events.
+Trusted full-source checkouts provide `DC/SYSTEM_SIL_R19.md` and `sim-ys mcp` after
+`pip install -e '.[mcp]'`. The public edition has no System SIL backend.
+Use `SIM_YS_DISABLE_SIL=1` only to test the legacy route.
+
 | User Request / Task | Route & Mandatory Entry | Primary Command |
 | --- | --- | --- |
-| **A. Existing firmware** | Confirm firmware root, target and active build. Follow [System SIL intake](DC/SYSTEM_SIL_AGENT_STEP_BY_STEP.md). | `python tools/system_sil/project.py --help` |
+| **A. Existing firmware repo (CCS / STM32 / custom C)** | Confirm firmware path, target project, and active build config with user; locate installed `SIM_YS` / `PWR_SIM_YS`; follow [Step 0](DC/USER_CONFIG_MANUAL.md#step-0-从现有固件接入) and [Agent intake template](user_config/AGENT_PROMPT_TEMPLATE.md). For full customer runner, follow [sim-ys-model-review](DC/skills/sim-ys-model-review/SKILL.md) (`sim/<case>/` in firmware repo); for Step 1–4 script, use `user_config/projects/<case>/`. | `python3 tools/customer_sim.py review <case>` or `sim-ys run <case>` |
 | **B. Modify power topology without writing C ODEs** | Use declarative MNA JSON netlist (`user_config/template_mna/`). Attach custom C control code via `sil_abi/sim_controller_abi.h` (`--ctrl-plugin`) or built-in `voltage_pi` / `voltage_pfm_pi` / `voltage_ps_pi`. | `sim-ys run user_config/template_mna/sim_spec.json` |
 | **C. High-fidelity custom C plant / PCMC / FRA tuning** | Copy `user_config/template_step_by_step/` → `user_config/projects/<case>/`; separate pure C control law (`02_user_controller.h`) from `DspPlantInterface` (`03_user_plant.c`). | `sim-ys validate <config>` then `sim-ys run <case>` |
 | **D. Continuous analog & digital logic / SIMPLIS migration** | Follow [step-by-step analog modeling guide](DC/ANALOG_AGENT_STEP_BY_STEP.md) and [behavioral device catalog](DC/ANALOG_ABM.md); resolve pin direction, clock edge, initial state, and timing units before assembly. | Link CMake target `sim_ys_abm` |
+| **E. Fault diagnosis / solver `SIM_STEP_FAILED`** | Follow [AI Debug workflow](DC/AI_DEBUG.md) (tie hypotheses to current-run evidence; validate fixes in isolated host sim). For solver divergence/step starvation, inspect hot node & slew first. | `sim-ys diagnose --wfs <path.wfs> --stdout-text <log> --explain-failure` |
 
 Convert legacy/auxiliary configs (`01_sim_config.json`, `*_mna_netlist.json`, `demo.json`) to unified `sim_spec.v1` anytime via:
 ```sh
@@ -74,6 +92,10 @@ sim-ys migrate <source.json> --out <sim_spec.json>
 ```sh
 cmake -S . -B build_cmake -DCMAKE_BUILD_TYPE=Release
 cmake --build build_cmake --parallel
+ctest --test-dir build_cmake --output-on-failure
+# Or thin Makefile shortcuts:
+make all
+make test
 ```
 
 ### Headless Analysis & Virtual FRA
@@ -91,6 +113,7 @@ Verify all 5 invariants:
 
 For human review, open the converged UI entrypoints:
 ```sh
+sim-ys workbench --open             # Primary modeling/schematic/TI demo workbench
 sim-ys scope <file.wfs|bode.csv>    # Waveform & Bode Scope (add --companion for live AI review)
 ```
 
@@ -98,3 +121,10 @@ sim-ys scope <file.wfs|bode.csv>    # Waveform & Bode Scope (add --companion for
 Include: (a) reused vs adapted C algorithms, (b) key peripheral & plant assumptions, (c) quantitative metrics from `analyze_wfs.py` / `diagnosis.v1`, (d) solver health & ISR overrun status, and (e) remaining unverified bench/hardware behaviors.
 
 ---
+
+## 5. Repository Rules for Agents Editing `SIM_YS`
+- **Never edit `core/` or `include/sim_ys/` when adding a user model.**
+- Keep `peripherals/` zero-`malloc` C99 (`-std=c99 -Wall -Wextra -Werror`).
+- Keep `sil_abi/sim_controller_abi.h` v1 unchanged.
+- All user-facing docs belong in `DC/`; internal planning/milestone docs belong in `DC/internal/` (never shipped in Open-Core). Keep comments minimal and evidence-bearing.
+- After repository changes, run `make all`, `make test`, and (when changing public files/CMake/packaging) `sim-ys release-check --quick`.

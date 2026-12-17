@@ -1,0 +1,40 @@
+{
+  "$schema": "../../sim_spec.schema.json",
+  "schema": "sim_ys.sim_spec.v1",
+  "project_name": "template_dab_dual_active_bridge",
+  "topology": "dual_active_bridge_mna",
+  "runner": {
+    "kind": "mna_demo",
+    "entrypoint": "examples/mna_netlist_runner.c",
+    "config_path": "user_config/templates/dab/netlist.json"
+  },
+  "locked_hardware": {
+    "elements.0.v": { "value": 24, "unit": "V", "description": "Nominal primary DC bus" },
+    "elements.5.l": { "value": 1e-05, "unit": "H", "description": "Transfer inductance" },
+    "elements.6.l_mag": { "value": 0.00025, "unit": "H", "description": "Transformer magnetizing inductance" },
+    "elements.6.ratio": { "value": 1, "unit": "1", "description": "Transformer turns ratio" },
+    "elements.11.c": { "value": 0.0001, "unit": "F", "description": "Output capacitor" },
+    "elements.12.r": { "value": 12, "unit": "ohm", "description": "Nominal load" },
+    "dsp_bindings.modulators.0.max_pwm_count": { "value": 1000, "unit": "count" },
+    "dsp_bindings.modulators.0.red_counts": { "value": 20, "unit": "count" },
+    "dsp_bindings.modulators.0.fed_counts": { "value": 20, "unit": "count" }
+  },
+  "tunable_surface": [],
+  "scenarios": [
+    {
+      "id": "nominal",
+      "mode": "open-loop",
+      "overrides": {},
+      "t_stop_s": 0.001,
+      "steady_window_s": [0.0008, 0.001],
+      "description": "Open-loop 100 kHz DAB at 36 degree phase shift with 12 ohm load, output precharged to 22.8 V"
+    }
+  ],
+  "assertions": [
+    { "id": "shoot_through", "metric": "shoot_through", "op": "==", "limit": 0, "severity": "hard", "unit": "samples" },
+    { "id": "isr_overruns", "metric": "isr_overruns", "op": "==", "limit": 0, "severity": "hard", "unit": "count" },
+    { "id": "vout_mean", "metric": "vout_mean", "op": "between", "min": 22.0, "max": 24.0, "severity": "hard", "unit": "V" },
+    { "id": "vout_p2p", "metric": "vout_p2p", "op": "<=", "limit": 0.5, "severity": "hard", "unit": "V" }
+  ],
+  "notes": "Open-loop starter: init_pcmd=0.4 with max_phase_shift=0.25 gives a 36 degree secondary lag at 100 kHz; deadtime is 100 ns per edge (red/fed=20 counts at 200 MHz count clock). Cout starts at 22.8 V so the 0.8-1.0 ms window is already near the 22.81 V / 0.15 V p2p point seen at 4 ms in topologies/dab_mna/sim_spec.json. The secondary DC return shares the simulator reference."
+}

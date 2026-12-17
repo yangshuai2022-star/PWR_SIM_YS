@@ -73,6 +73,60 @@ def _shape_errors(value: object, rule: dict, definitions: dict, path: str) -> It
     if "enum" in rule and value not in rule["enum"]:
         yield f"{path}: expected one of {', '.join(rule['enum'])}"
 
+    if "allOf" in rule:
+        for branch in rule["allOf"]:
+            yield from _shape_errors(value, branch, definitions, path)
+    if "anyOf" in rule:
+        branches = rule["anyOf"]
+        failures = [list(_shape_errors(value, branch, definitions, path)) for branch in branches]
+        if all(failures):
+            yield f"{path}: does not match any allowed shape"
+    if "oneOf" in rule:
+        branches = rule["oneOf"]
+        failures = [list(_shape_errors(value, branch, definitions, path)) for branch in branches]
+        matches = sum(1 for errors in failures if not errors)
+        if matches == 1:
+            pass
+        elif matches > 1:
+            yield f"{path}: matches more than one allowed shape"
+        else:
+            # For tagged element objects, report the fields of the branch whose
+            # type constant matches; this gives users actionable field paths.
+            chosen = None
+            if isinstance(value, dict):
+                for branch, errors in zip(branches, failures):
+                    resolved = branch
+                    if "$ref" in resolved:
+                        resolved = definitions[resolved["$ref"].rsplit("/", 1)[-1]]
+                    props = resolved.get("properties", {})
+                    for tag in ("type", "kind"):
+                        prop = props.get(tag, {})
+                        if (isinstance(prop, dict) and "const" in prop
+                                and prop["const"] == value.get(tag)):
+                            chosen = errors
+                            break
+                    if chosen is not None:
+                        break
+            if chosen is not None:
+                yield from chosen
+            else:
+                allowed = []
+                for branch in branches:
+                    resolved = branch
+                    if "$ref" in resolved:
+                        resolved = definitions[resolved["$ref"].rsplit("/", 1)[-1]]
+                    props = resolved.get("properties", {})
+                    for tag in ("type", "kind"):
+                        prop = props.get(tag, {})
+                        if isinstance(prop, dict) and "const" in prop:
+                            allowed.append(str(prop["const"]))
+                            break
+                if allowed:
+                    actual = value.get("type", value.get("kind")) if isinstance(value, dict) else None
+                    yield f"{path}: unsupported type/kind {actual!r}; expected one of {', '.join(allowed)}"
+                else:
+                    yield f"{path}: does not match any allowed shape"
+
     if isinstance(value, dict):
         for key in rule.get("required", []):
             if key not in value:

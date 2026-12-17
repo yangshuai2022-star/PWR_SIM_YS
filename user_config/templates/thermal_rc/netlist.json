@@ -1,0 +1,75 @@
+{
+  "$schema": "../../mna_netlist.schema.json",
+  "schema": "sim_ys.mna_netlist.v1",
+  "name": "template_two_stage_thermal_rc",
+  "description": "Two-stage thermal equivalent (junction -> case -> ambient) using the electrical analogy: voltage=degC, current=W, R=Rth (K/W), C=Cth (J/K). 10 W loss, 25 degC ambient, Rth_jc=1, Rth_ca=1, Cth_jc=0.01, Cth_ca=0.02.",
+  "simulation": {
+    "t_stop_s": 0.3,
+    "sample_period_s": 0.0001,
+    "rtol": 0.0001,
+    "max_step_s": 0.001
+  },
+  "elements": [
+    {
+      "type": "vdc",
+      "name": "Vamb",
+      "p": "amb",
+      "n": "0",
+      "v": 25.0,
+      "r_ser": 0.0
+    },
+    {
+      "type": "idc",
+      "name": "Iheat",
+      "p": "0",
+      "n": "tj",
+      "i": 10.0
+    },
+    {
+      "type": "resistor",
+      "name": "Rjc",
+      "p": "tj",
+      "n": "tc",
+      "r": 1.0
+    },
+    {
+      "type": "capacitor",
+      "name": "Cjc",
+      "p": "tj",
+      "n": "0",
+      "c": 0.01,
+      "v_init": 25.0
+    },
+    {
+      "type": "resistor",
+      "name": "Rca",
+      "p": "tc",
+      "n": "amb",
+      "r": 1.0
+    },
+    {
+      "type": "capacitor",
+      "name": "Cca",
+      "p": "tc",
+      "n": "0",
+      "c": 0.02,
+      "v_init": 25.0
+    }
+  ],
+  "probes": [
+    {
+      "id": "vout_v",
+      "label": "Junction temperature (degC)",
+      "kind": "node_v",
+      "p": "tj",
+      "n": "0"
+    },
+    {
+      "id": "vcase_v",
+      "label": "Case temperature (degC)",
+      "kind": "node_v",
+      "p": "tc",
+      "n": "0"
+    }
+  ]
+}

@@ -1,6 +1,55 @@
-# PWR_SIM_YS R21 安装与进阶操作
+# PWR_SIM_YS 安装配置与完整使用指南（macOS & Windows 11 x64）
 
-请打开 [线下使用指南](00_START_HERE.html)。其中列有两平台的 Python 环境安装、断网准备、预编译示例和 System SIL 运行方法。随包核心位于 `lib/`，无需克隆仓库。下文为已安装环境的 macOS 示例。
+本指南面向首次 `git clone` 或下载 Release 压缩包的工程师与科研人员，覆盖环境安装、60 秒开箱运行、`user_config/` 自定义模型、虚拟扫频 (Virtual FRA)、统一示波器 / Bode 视图以及常见排障。
+
+---
+
+## 1. 环境前置要求
+
+| 平台 | C/C++ 编译器（仅自定义 C 模型/插件时需要） | Python 要求 | 说明 |
+| --- | --- | --- | --- |
+| **macOS Apple Silicon (`arm64`)** | Xcode Command Line Tools (`xcode-select --install`) | **Python `>= 3.10`**（推荐 3.12） | 仓库自带 `lib/libsim_ys_core.dylib` 与预编译 `bin/*`；注意 **macOS 自带 `/usr/bin/python3` 为 3.9，不能运行 UI/工具链** |
+| **Windows 11 x64 (`x86_64`)** | Visual Studio 2022（C++ 桌面开发）或 Build Tools (`cl.exe`) | **Python `>= 3.10`**（推荐 3.12） | 需从 [Releases](https://github.com/yangshuai2022-star/PWR_SIM_YS/releases) 下载 `PWR_SIM_YS_windows_x64.zip` 覆盖解压 `lib/sim_ys_core.dll`、`lib/sim_ys_core.lib` 与 `bin/*.exe`（A 类仅运行 Python/预编译运行器可免装编译器） |
+
+Python 依赖清单见 [`requirements.txt`](../requirements.txt)：`numpy`、`scipy`、`PySide6`、`pyqtgraph`。
+
+---
+
+## 2. 一键环境初始化（Setup）
+
+### macOS Apple Silicon (`arm64`)
+
+```sh
+git clone https://github.com/yangshuai2022-star/PWR_SIM_YS.git
+cd PWR_SIM_YS
+
+# 如无 Python 3.10+，先安装（macOS 自带 python3 为 3.9）
+# brew install python@3.12
+
+# 运行一键初始化（建 .venv、装依赖、解除 macOS 隔离属性、跑冒烟自检）
+./setup_env.sh
+```
+
+手动等效命令：
+```sh
+python3.12 -m venv .venv
+.venv/bin/python -m pip install --upgrade pip
+.venv/bin/python -m pip install -r requirements.txt
+xattr -dr com.apple.quarantine lib bin
+```
+
+### Windows 11 x64
+
+```powershell
+git clone https://github.com/yangshuai2022-star/PWR_SIM_YS.git
+cd PWR_SIM_YS
+
+# 1. 下载并解压 PWR_SIM_YS_windows_x64.zip 中的 lib\ 与 bin\ 到仓库根目录
+# 2. 运行一键环境配置
+.\setup_env.ps1
+```
+
+---
 
 ## 3. 60 秒开箱验证（无需写任何 C 代码）
 

@@ -50,6 +50,7 @@ DspPwmConfig dsp_pwm_default_config(void)
     c.init_enable = 1;
     c.soca = default_soc_gen();
     c.socb = default_soc_gen();
+    c.phase_shift = 0.0;
     return c;
 }
 
@@ -140,7 +141,8 @@ int dsp_mod_init_pwm(DspModulator *m, const DspPwmConfig *cfg)
     if (m == NULL || cfg == NULL || cfg->max_pwm_count < 2u ||
         !isfinite(cfg->min_duty) || !isfinite(cfg->max_duty) ||
         cfg->min_duty < 0.0 || cfg->max_duty > 1.0 || cfg->min_duty > cfg->max_duty ||
-        !isfinite(cfg->init_pcmd) || !soc_gen_valid(&cfg->soca) || !soc_gen_valid(&cfg->socb)) {
+        !isfinite(cfg->init_pcmd) || !soc_gen_valid(&cfg->soca) || !soc_gen_valid(&cfg->socb) ||
+        !isfinite(cfg->phase_shift) || cfg->phase_shift < 0.0 || cfg->phase_shift >= 1.0) {
         return 0;
     }
     memset(m, 0, sizeof(*m));
@@ -165,6 +167,7 @@ int dsp_mod_init_pwm(DspModulator *m, const DspPwmConfig *cfg)
     m->active_enable = m->shadow_enable;
     m->active_prd_counts = cfg->max_pwm_count;
     m->active_cycle_counts = calc_cycle_counts(m->count_mode, m->active_prd_counts);
+    m->phase_shift = cfg->phase_shift;
     dsp_db_init(&m->leg_a, cfg->db_mode, cfg->red_counts, cfg->fed_counts, 0);
     dsp_db_init(&m->leg_b, cfg->db_mode, 0u, 0u, 0);
     return 1;

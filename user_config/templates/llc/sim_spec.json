@@ -1,0 +1,42 @@
+{
+  "$schema": "../../sim_spec.schema.json",
+  "schema": "sim_ys.sim_spec.v1",
+  "project_name": "template_llc_halfbridge_48v",
+  "topology": "halfbridge_llc_mna",
+  "runner": {
+    "kind": "mna_demo",
+    "entrypoint": "examples/mna_netlist_runner.c",
+    "config_path": "user_config/templates/llc/netlist.json"
+  },
+  "locked_hardware": {
+    "elements.0.v": { "value": 48, "unit": "V", "description": "Nominal DC bus" },
+    "elements.2.c": { "value": 1.69e-07, "unit": "F", "description": "Resonant capacitor" },
+    "elements.3.l": { "value": 1.5e-05, "unit": "H", "description": "Resonant inductor" },
+    "elements.4.l_mag": { "value": 9e-05, "unit": "H", "description": "Magnetizing inductance" },
+    "elements.4.ratio": { "value": 1, "unit": "1", "description": "Transformer turns ratio" },
+    "elements.8.r": { "value": 10, "unit": "ohm", "description": "Switch-node snubber resistor" },
+    "elements.9.c": { "value": 4e-09, "unit": "F", "description": "Switch-node snubber capacitor" },
+    "dsp_bindings.modulators.0.min_pwm_count": { "value": 800, "unit": "count" },
+    "dsp_bindings.modulators.0.max_pwm_count": { "value": 1200, "unit": "count" },
+    "dsp_bindings.modulators.0.red_counts": { "value": 20, "unit": "count" },
+    "dsp_bindings.modulators.0.fed_counts": { "value": 20, "unit": "count" }
+  },
+  "tunable_surface": [],
+  "scenarios": [
+    {
+      "id": "nominal",
+      "mode": "open-loop",
+      "overrides": {},
+      "t_stop_s": 0.001,
+      "steady_window_s": [0.0008, 0.001],
+      "description": "Open-loop 100 kHz half-bridge LLC with diode rectifier and 24 ohm load"
+    }
+  ],
+  "assertions": [
+    { "id": "shoot_through", "metric": "shoot_through", "op": "==", "limit": 0, "severity": "hard", "unit": "samples" },
+    { "id": "isr_overruns", "metric": "isr_overruns", "op": "==", "limit": 0, "severity": "hard", "unit": "count" },
+    { "id": "vout_mean", "metric": "vout_mean", "op": "between", "min": 22.0, "max": 24.0, "severity": "hard", "unit": "V" },
+    { "id": "vout_p2p", "metric": "vout_p2p", "op": "<=", "limit": 0.35, "severity": "hard", "unit": "V" }
+  ],
+  "notes": "Open-loop starter: PFM is held at 100 kHz (init_pcmd=0.5, 200 MHz / (2*1000)). Cr starts at 24 V and Cout at 20 V. The RC snubber on sw (10 ohm + 4 nF) is included to damp the switching node and keep solver rejects low; the reference configs/llc_mna_netlist.json has no snubber and uses a 4 ms run."
+}

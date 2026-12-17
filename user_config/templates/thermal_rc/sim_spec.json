@@ -1,0 +1,87 @@
+{
+  "$schema": "../../sim_spec.schema.json",
+  "schema": "sim_ys.sim_spec.v1",
+  "project_name": "template_two_stage_thermal_rc",
+  "topology": "thermal_equivalent_two_stage_rc",
+  "runner": {
+    "kind": "mna_demo",
+    "entrypoint": "examples/mna_netlist_runner.c",
+    "config_path": "user_config/templates/thermal_rc/netlist.json"
+  },
+  "locked_hardware": {
+    "elements.0.v": {
+      "value": 25.0,
+      "unit": "degC",
+      "description": "Ambient temperature"
+    },
+    "elements.2.r": {
+      "value": 1.0,
+      "unit": "K/W",
+      "description": "Junction-to-case Rth"
+    },
+    "elements.4.r": {
+      "value": 1.0,
+      "unit": "K/W",
+      "description": "Case-to-ambient Rth"
+    }
+  },
+  "tunable_surface": [
+    {
+      "path": "elements.1.i",
+      "kind": "config_param",
+      "min": 0.0,
+      "max": 50.0,
+      "unit": "W",
+      "description": "Power loss"
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "nominal",
+      "mode": "open-loop",
+      "overrides": {},
+      "t_stop_s": 0.3,
+      "steady_window_s": [
+        0.25,
+        0.3
+      ],
+      "description": "10 W step into the two-stage Rth/Cth network from 25 degC"
+    }
+  ],
+  "assertions": [
+    {
+      "id": "shoot_through",
+      "metric": "shoot_through",
+      "op": "==",
+      "limit": 0,
+      "severity": "hard",
+      "unit": "samples"
+    },
+    {
+      "id": "isr_overruns",
+      "metric": "isr_overruns",
+      "op": "==",
+      "limit": 0,
+      "severity": "hard",
+      "unit": "count"
+    },
+    {
+      "id": "vout_mean",
+      "metric": "vout_mean",
+      "op": "between",
+      "min": 44.0,
+      "max": 46.0,
+      "severity": "hard",
+      "unit": "degC"
+    },
+    {
+      "id": "vout_p2p",
+      "metric": "vout_p2p",
+      "op": "<=",
+      "limit": 0.5,
+      "severity": "hard",
+      "unit": "degC"
+    }
+  ],
+  "notes": "Thermal equivalent only; not coupled to the electrical loss model. Feed a measured/simulated power loss into Iheat or derive it from an electrical run/plugin."
+}

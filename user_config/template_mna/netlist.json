@@ -1,4 +1,5 @@
 {
+  "$schema": "../mna_netlist.schema.json",
   "schema": "sim_ys.mna_netlist.v1",
   "name": "starter_sync_buck_48v_to_12v_mna",
   "description": "Zero-ODE declarative MNA starter template (48V->12V synchronous Buck, 100kHz, 50ns deadband). Edit elements/nodes in JSON without writing C state-space equations.",

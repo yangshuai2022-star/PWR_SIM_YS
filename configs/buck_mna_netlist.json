@@ -1,4 +1,5 @@
 {
+  "$schema": "../user_config/mna_netlist.schema.json",
   "schema": "sim_ys.mna_netlist.v1",
   "name": "sync_buck_48v_to_12v_mna",
   "description": "48V -> 12V / 10A -> 20A Closed-Loop Synchronous Buck Converter (Zero Hand-Written KCL/KVL Equations)",

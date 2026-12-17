@@ -54,12 +54,20 @@ typedef struct {
     uint64_t isr_count;
     uint64_t overrun_count;
     int active_commit_slot;
+    uint8_t priority;
+    uint16_t ier_bit;
 } DspTimerState;
 
 typedef struct {
     int bound;
+    double exec_delay_s;
     DspIsrCallback cb;
     void *ctx;
+    uint64_t isr_count;
+    uint64_t overrun_count;
+    int active_commit_slot;
+    uint8_t priority;
+    uint16_t ier_bit;
 } DspTzIntState;
 
 typedef struct {
@@ -68,6 +76,70 @@ typedef struct {
     uint8_t pending;
     uint8_t clamp;
 } DspPcmdTraceState;
+
+/* C28x CPU IER group bitmasks (M_INT1 .. M_INT14) & PIE vector ID mapping */
+enum {
+    DSP_PIE_M_INT1  = 0x0001u,
+    DSP_PIE_M_INT2  = 0x0002u,
+    DSP_PIE_M_INT3  = 0x0004u,
+    DSP_PIE_M_INT4  = 0x0008u,
+    DSP_PIE_M_INT5  = 0x0010u,
+    DSP_PIE_M_INT6  = 0x0020u,
+    DSP_PIE_M_INT7  = 0x0040u,
+    DSP_PIE_M_INT8  = 0x0080u,
+    DSP_PIE_M_INT9  = 0x0100u,
+    DSP_PIE_M_INT10 = 0x0200u,
+    DSP_PIE_M_INT11 = 0x0400u,
+    DSP_PIE_M_INT12 = 0x0800u,
+    DSP_PIE_M_INT13 = 0x1000u,
+    DSP_PIE_M_INT14 = 0x2000u,
+    DSP_PIE_IER_ALL = 0xFFFFu
+};
+
+#define DSP_PIE_VEC_ADC(id)    ((uint32_t)(id))
+#define DSP_PIE_VEC_TIMER(id)  (8u + (uint32_t)(id))
+#define DSP_PIE_VEC_TZ(ch)     (12u + (uint32_t)(ch))
+
+typedef struct {
+    uint8_t vec_id;
+    uint8_t owner_type; /* 0 = adc_int, 1 = timer, 2 = tz */
+    uint8_t owner_id;
+    uint8_t priority;
+    uint8_t paused;
+    uint16_t ier_bit;
+    uint16_t saved_ier;
+    uint16_t window_ier;
+    int commit_slot;
+    double remaining_s;
+    double last_resume_s;
+    uint32_t read_mask;
+    uint32_t write_mask;
+    uint16_t read_open_ier[DSP_MAX_SHARED_VARS];
+    uint16_t write_open_ier[DSP_MAX_SHARED_VARS];
+} DspPieFrame;
+
+typedef struct {
+    uint8_t enabled;
+    uint8_t auto_nest_eint;
+    uint8_t intm;
+    uint8_t base_intm;
+    uint16_t ier;
+    uint16_t base_ier;
+    uint32_t pending_mask;
+    double pending_latch_t[DSP_PIE_MAX_VECTORS];
+    size_t depth;
+    size_t max_depth_seen;
+    size_t in_callback_depth;
+    int32_t active_vec;
+    DspPieFrame stack[DSP_PIE_MAX_VECTORS];
+    uint64_t preempt_count;
+    uint64_t race_count;
+    uint32_t last_race_var_id;
+    int32_t last_race_preemptor_vec;
+    int32_t last_race_victim_vec;
+    double last_race_time_s;
+    char var_tags[DSP_MAX_SHARED_VARS][DSP_EVENT_TAG_CAP];
+} DspPieState;
 
 struct DspSubsystem {
     double clk_hz;
@@ -92,6 +164,15 @@ struct DspSubsystem {
     double active_exec_delay_s;
     int active_slot_idx;
     DspCommitSlot commit_pool[DSP_MAX_PENDING_COMMITS];
+
+    /* Preemptive C28x PIE scheduler & shared-variable race detector */
+    DspPieState pie;
+    int pie_dirty;
+
+    /* Software black-box flight-recorder trigger latch */
+    int flight_sw_triggered;
+    uint32_t flight_sw_code;
+    char flight_sw_tag[DSP_EVENT_TAG_CAP];
 
     /* Runtime event queue pointer while dsp_sim_run is executing */
     SimEventQueue *eq;
@@ -122,6 +203,8 @@ typedef struct {
     DspCommitSlot commit_pool[DSP_MAX_PENDING_COMMITS];
     int adc_int_active_slot[DSP_MAX_ADC_INTS];
     int timer_active_slot[DSP_MAX_TIMERS];
+    int tz_active_slot[DSP_MAX_MODULATORS];
+    DspPieState pie;
     size_t pending_event_count;
     SimEvent pending_events[SIM_EVENT_QUEUE_CAP];
 } DspWarmCheckpoint;
@@ -204,6 +287,46 @@ int dsp_sim_resume(DspSubsystem *dsp, const DspWarmCheckpoint *ckpt,
                    const DspPlantInterface *plant,
                    const SimSolverConfig *solver_cfg, double t_duration,
                    const DspSimLogHooks *log_hooks);
+
+/* Preemptive C28x PIE Interrupt Controller & Shared-Variable Race Detector */
+void dsp_pie_enable(DspSubsystem *dsp, int enable, int auto_nest_eint);
+int dsp_adc_set_int_priority(DspSubsystem *dsp, uint32_t int_id,
+                             uint8_t priority, uint16_t ier_bit);
+int dsp_timer_set_priority(DspSubsystem *dsp, uint32_t timer_id,
+                           uint8_t priority, uint16_t ier_bit);
+int dsp_tz_set_int_config(DspSubsystem *dsp, uint32_t ch, double exec_delay_s,
+                          uint8_t priority, uint16_t ier_bit);
+
+DspSubsystem *dsp_cpu_bind(DspSubsystem *dsp);
+DspSubsystem *dsp_cpu_current(void);
+void dsp_cpu_dint(DspSubsystem *dsp);
+void dsp_cpu_eint(DspSubsystem *dsp);
+void dsp_cpu_dint_active(void);
+void dsp_cpu_eint_active(void);
+void dsp_cpu_set_ier(DspSubsystem *dsp, uint16_t ier_mask);
+uint16_t dsp_cpu_get_ier(const DspSubsystem *dsp);
+void dsp_cpu_enable_ier_active(uint16_t group_mask);
+void dsp_cpu_disable_ier_active(uint16_t group_mask);
+
+void dsp_shared_read(DspSubsystem *dsp, uint32_t var_id, const char *tag);
+void dsp_shared_write(DspSubsystem *dsp, uint32_t var_id, const char *tag);
+void dsp_shared_read_active(uint32_t var_id, const char *tag);
+void dsp_shared_write_active(uint32_t var_id, const char *tag);
+
+size_t dsp_pie_get_depth(const DspSubsystem *dsp);
+int32_t dsp_pie_get_active_vector(const DspSubsystem *dsp);
+uint64_t dsp_pie_get_preempt_count(const DspSubsystem *dsp);
+uint64_t dsp_pie_get_race_count(const DspSubsystem *dsp);
+
+/* Software black-box flight-recorder fault trigger callable from any ISR */
+void dsp_flight_recorder_trigger(DspSubsystem *dsp, uint32_t code, const char *tag);
+void dsp_flight_recorder_trigger_active(uint32_t code, const char *tag);
+
+/* Unified PIE & commit-slot dispatchers shared between ODE & MNA runners */
+void dsp_pie_dispatch_adc_int(DspSubsystem *dsp, uint32_t int_id, double t_now);
+void dsp_pie_dispatch_timer_int(DspSubsystem *dsp, uint32_t timer_id, double t_now);
+void dsp_pie_dispatch_tz_int(DspSubsystem *dsp, uint32_t mod_id, double t_now);
+void dsp_pie_complete_commit_slot(DspSubsystem *dsp, uint32_t slot_id, double t_now);
 
 #ifdef __cplusplus
 }

@@ -5,6 +5,7 @@
 const uint32_t sim_f28004x_pwm_bases[] = {EPWM1_BASE, EPWM2_BASE, EPWM3_BASE, EPWM4_BASE};
 const uint32_t sim_f28004x_adc_result_bases[] = {ADCARESULT_BASE, ADCCRESULT_BASE, ADCBRESULT_BASE};
 const uint32_t sim_f28004x_cmpss_bases[] = {CMPSS1_BASE, CMPSS2_BASE, CMPSS3_BASE, CMPSS4_BASE};
+const uint32_t sim_f28004x_timer_bases[] = {CPUTIMER0_BASE, CPUTIMER1_BASE, CPUTIMER2_BASE};
 static const uint32_t adc_bases[] = {ADCA_BASE, ADCC_BASE, ADCB_BASE};
 static const int dc_trip_inputs[] = {3, 4, 6, 7, 8, 9, 10, 11};
 
@@ -57,6 +58,22 @@ static int cmp_index(uint32_t base)
     return base_index(base, sim_f28004x_cmpss_bases, SIM_F28004X_CMPSS_COUNT);
 }
 
+static int timer_index_ctx(SimF28004xContext *ctx, uint32_t base)
+{
+    for (size_t i = 0; i < SIM_F28004X_TIMER_COUNT; ++i) {
+        if (base == sim_f28004x_timer_bases[i]) {
+            return (int)i;
+        }
+    }
+    fail(ctx, "invalid peripheral base");
+    return -1;
+}
+
+static int timer_index(uint32_t base)
+{
+    return timer_index_ctx(bound, base);
+}
+
 void sim_f28004x_init(SimF28004xContext *ctx, DspSubsystem *dsp)
 {
     memset(ctx, 0, sizeof(*ctx));
@@ -72,6 +89,9 @@ void sim_f28004x_init(SimF28004xContext *ctx, DspSubsystem *dsp)
         ctx->pwm[i].digital_trip = SIM_F28004X_UNMAPPED;
         ctx->pwm[i].soc[EPWM_SOC_A].prescale = 1u;
         ctx->pwm[i].soc[EPWM_SOC_B].prescale = 1u;
+    }
+    for (size_t i = 0; i < SIM_F28004X_TIMER_COUNT; ++i) {
+        ctx->map.timer[i] = (uint8_t)i;
     }
     for (size_t a = 0; a < SIM_F28004X_ADC_COUNT; ++a) {
         for (size_t i = 0; i < SIM_F28004X_SOC_COUNT; ++i) {
@@ -96,6 +116,9 @@ SimF28004xContext *sim_f28004x_bind(SimF28004xContext *ctx)
 {
     SimF28004xContext *previous = bound;
     bound = ctx;
+    if (ctx != NULL && ctx->dsp != NULL) {
+        dsp_cpu_bind(ctx->dsp);
+    }
     return previous;
 }
 
@@ -331,6 +354,45 @@ static void adc_isr(DspSubsystem *dsp, uint32_t id, double time, void *user)
     }
 }
 
+static void timer_isr(DspSubsystem *dsp, uint32_t id, double time, void *user)
+{
+    SimF28004xContext *ctx = user;
+    SimF28004xTimer *tm = id < DSP_MAX_TIMERS ? ctx->timer_owner[id] : NULL;
+    (void)time;
+    if (tm == NULL) {
+        fail(ctx, "native timer interrupt has no F28004x owner");
+        return;
+    }
+    if (tm->running == 0u) {
+        return;
+    }
+    tm->overflow_flag = 1u;
+    if (tm->irq_enabled != 0u && tm->isr != NULL) {
+        if (tm->delay_s > 0.0 && dsp->active_slot_idx < 0) {
+            fail(ctx, "no DSP commit slot for CPUTimer ISR delay");
+            return;
+        }
+        SimF28004xContext *previous = sim_f28004x_bind(ctx);
+        tm->isr(tm->user);
+        sim_f28004x_bind(previous);
+    }
+}
+
+static void tz_isr(DspSubsystem *dsp, uint32_t mod_ch, double time, void *user)
+{
+    SimF28004xContext *ctx = user;
+    (void)dsp;
+    (void)time;
+    for (size_t i = 0; i < SIM_F28004X_EPWM_COUNT; ++i) {
+        if (ctx->map.pwm[i] == mod_ch && ctx->tz_int[i].bound && ctx->tz_int[i].isr != NULL) {
+            SimF28004xContext *previous = sim_f28004x_bind(ctx);
+            ctx->tz_int[i].isr(ctx->tz_int[i].user);
+            sim_f28004x_bind(previous);
+            return;
+        }
+    }
+}
+
 int sim_f28004x_apply_config(SimF28004xContext *ctx)
 {
     if (ctx == NULL || ctx->error != NULL) {
@@ -338,6 +400,10 @@ int sim_f28004x_apply_config(SimF28004xContext *ctx)
     }
     if (ctx->ready || ctx->dsp->eq != NULL || !isfinite(ctx->map.sysclk_hz) || ctx->map.sysclk_hz <= 0.0) {
         return fail(ctx, "invalid clock or configuration phase");
+    }
+
+    if (ctx->pie_preempt_enabled != 0u) {
+        dsp_pie_enable(ctx->dsp, 1, (int)ctx->pie_auto_nest_eint);
     }
 
     uint32_t used_pwm = 0u;
@@ -350,6 +416,37 @@ int sim_f28004x_apply_config(SimF28004xContext *ctx)
         if (!configure_pwm(ctx, i)) {
             return 0;
         }
+        if (ctx->tz_int[i].bound) {
+            if (ctx->pwm[i].period == 0u ||
+                !dsp_tz_bind_int(ctx->dsp, ch, tz_isr, ctx) ||
+                !dsp_tz_set_int_config(ctx->dsp, ch, ctx->tz_int[i].delay_s,
+                                       ctx->tz_int[i].priority, ctx->tz_int[i].ier_bit)) {
+                return fail(ctx, "invalid TripZone ISR binding");
+            }
+        }
+    }
+
+    uint32_t used_timers = 0u;
+    for (size_t t = 0; t < SIM_F28004X_TIMER_COUNT; ++t) {
+        SimF28004xTimer *tm = &ctx->timers[t];
+        if (tm->period_counts == 0u && tm->isr == NULL && tm->running == 0u) {
+            continue;
+        }
+        unsigned native_tid = ctx->map.timer[t];
+        if (tm->period_counts == 0u || !claim(&used_timers, native_tid, DSP_MAX_TIMERS) ||
+            ctx->dsp->timers[native_tid].configured) {
+            return fail(ctx, "invalid or occupied CPUTimer configuration");
+        }
+        double total_clks = (double)((uint64_t)tm->period_counts + 1ULL) *
+                            (double)((uint64_t)tm->prescaler + 1ULL);
+        double period_s = total_clks / ctx->map.sysclk_hz;
+        if (!dsp_timer_config(ctx->dsp, native_tid, period_s, tm->delay_s, timer_isr, ctx)) {
+            return fail(ctx, "DSP rejected CPUTimer configuration");
+        }
+        if (tm->has_prio != 0u) {
+            (void)dsp_timer_set_priority(ctx->dsp, native_tid, tm->priority, tm->ier_bit);
+        }
+        ctx->timer_owner[native_tid] = tm;
     }
 
     uint32_t used_socs = 0u;
@@ -360,11 +457,16 @@ int sim_f28004x_apply_config(SimF28004xContext *ctx)
                 continue;
             }
             DspAdcSocConfig cfg = ctx->soc[a][s];
-            if (cfg.trig_type != DSP_ADC_TRIG_NONE) {
+            if (cfg.trig_type == DSP_ADC_TRIG_MOD_SOCA || cfg.trig_type == DSP_ADC_TRIG_MOD_SOCB) {
                 if (ctx->pwm[cfg.trig_id].period == 0u) {
                     return fail(ctx, "ADC trigger references an unconfigured ePWM");
                 }
                 cfg.trig_id = ctx->map.pwm[cfg.trig_id];
+            } else if (cfg.trig_type == DSP_ADC_TRIG_TIMER) {
+                if (cfg.trig_id >= SIM_F28004X_TIMER_COUNT || ctx->timers[cfg.trig_id].period_counts == 0u) {
+                    return fail(ctx, "ADC trigger references an unconfigured CPUTimer");
+                }
+                cfg.trig_id = ctx->map.timer[cfg.trig_id];
             }
             cfg.acq_time_s = (double)ctx->soc_sample_window[a][s] / ctx->map.sysclk_hz;
             if (!claim(&used_socs, id, DSP_MAX_ADC_SOC) || ctx->dsp->adc_socs[id].configured ||
@@ -401,6 +503,9 @@ int sim_f28004x_apply_config(SimF28004xContext *ctx)
                                   adc_isr, ctx)) {
                 return fail(ctx, "invalid or occupied ADC interrupt or EOC mapping");
             }
+            if (irq->has_prio != 0u) {
+                (void)dsp_adc_set_int_priority(ctx->dsp, id, irq->priority, irq->ier_bit);
+            }
             ctx->adc_int_owner[id] = irq;
         }
     }
@@ -423,17 +528,18 @@ int sim_f28004x_apply_config(SimF28004xContext *ctx)
     return 1;
 }
 
+static int resolve_adc_ctx(uint32_t base)
+{
+    if (base == ADCA_BASE) return SIM_F28004X_ADC_A;
+    if (base == ADCC_BASE) return SIM_F28004X_ADC_C;
+    if (base == ADCB_BASE) return SIM_F28004X_ADC_B;
+    return -1;
+}
+
 int sim_f28004x_bind_adc_isr(SimF28004xContext *ctx, uint32_t base, ADC_IntNumber interrupt,
                             double delay_s, void (*isr)(void *user), void *user)
 {
-    int a = -1;
-    if (base == ADCA_BASE) {
-        a = SIM_F28004X_ADC_A;
-    } else if (base == ADCC_BASE) {
-        a = SIM_F28004X_ADC_C;
-    } else if (base == ADCB_BASE) {
-        a = SIM_F28004X_ADC_B;
-    }
+    int a = resolve_adc_ctx(base);
     if (ctx == NULL || ctx->ready || a < 0 ||
         (unsigned)interrupt >= SIM_F28004X_ADC_INT_COUNT || !isfinite(delay_s) || delay_s < 0.0 || isr == NULL) {
         return fail(ctx, "invalid ADC ISR binding");
@@ -441,6 +547,78 @@ int sim_f28004x_bind_adc_isr(SimF28004xContext *ctx, uint32_t base, ADC_IntNumbe
     ctx->adc_int[a][interrupt].isr = isr;
     ctx->adc_int[a][interrupt].user = user;
     ctx->adc_int[a][interrupt].delay_s = delay_s;
+    return 1;
+}
+
+int sim_f28004x_bind_timer_isr(SimF28004xContext *ctx, uint32_t timer_base,
+                               double delay_s, void (*isr)(void *user), void *user)
+{
+    int t = (ctx != NULL) ? timer_index_ctx(ctx, timer_base) : -1;
+    if (ctx == NULL || ctx->ready || t < 0 || !isfinite(delay_s) || delay_s < 0.0 || isr == NULL) {
+        return fail(ctx, "invalid CPUTimer ISR binding");
+    }
+    ctx->timers[t].isr = isr;
+    ctx->timers[t].user = user;
+    ctx->timers[t].delay_s = delay_s;
+    return 1;
+}
+
+int sim_f28004x_bind_tz_isr(SimF28004xContext *ctx, uint32_t epwm_base,
+                            double delay_s, void (*isr)(void *user), void *user)
+{
+    int p = -1;
+    for (size_t i = 0; i < SIM_F28004X_EPWM_COUNT; ++i) {
+        if (epwm_base == sim_f28004x_pwm_bases[i]) {
+            p = (int)i;
+            break;
+        }
+    }
+    if (ctx == NULL || ctx->ready || p < 0 || !isfinite(delay_s) || delay_s < 0.0 || isr == NULL) {
+        return fail(ctx, "invalid TripZone ISR binding");
+    }
+    ctx->tz_int[p].isr = isr;
+    ctx->tz_int[p].user = user;
+    ctx->tz_int[p].delay_s = delay_s;
+    ctx->tz_int[p].priority = (uint8_t)(2 + p);
+    ctx->tz_int[p].ier_bit = M_INT2;
+    ctx->tz_int[p].bound = 1u;
+    return 1;
+}
+
+int sim_f28004x_enable_pie_preemption(SimF28004xContext *ctx, int auto_nest_eint)
+{
+    if (ctx == NULL || ctx->ready) {
+        return fail(ctx, "invalid PIE preemption setup phase");
+    }
+    ctx->pie_preempt_enabled = 1u;
+    ctx->pie_auto_nest_eint = auto_nest_eint ? 1u : 0u;
+    return 1;
+}
+
+int sim_f28004x_set_adc_isr_priority(SimF28004xContext *ctx, uint32_t base,
+                                     ADC_IntNumber interrupt, uint8_t priority, uint16_t ier_bit)
+{
+    int a = resolve_adc_ctx(base);
+    if (ctx == NULL || ctx->ready || a < 0 ||
+        (unsigned)interrupt >= SIM_F28004X_ADC_INT_COUNT || ier_bit == 0u) {
+        return fail(ctx, "invalid ADC ISR priority");
+    }
+    ctx->adc_int[a][interrupt].has_prio = 1u;
+    ctx->adc_int[a][interrupt].priority = priority;
+    ctx->adc_int[a][interrupt].ier_bit = ier_bit;
+    return 1;
+}
+
+int sim_f28004x_set_timer_isr_priority(SimF28004xContext *ctx, uint32_t timer_base,
+                                       uint8_t priority, uint16_t ier_bit)
+{
+    int t = (ctx != NULL) ? timer_index_ctx(ctx, timer_base) : -1;
+    if (ctx == NULL || ctx->ready || t < 0 || ier_bit == 0u) {
+        return fail(ctx, "invalid CPUTimer ISR priority");
+    }
+    ctx->timers[t].has_prio = 1u;
+    ctx->timers[t].priority = priority;
+    ctx->timers[t].ier_bit = ier_bit;
     return 1;
 }
 
@@ -772,17 +950,25 @@ void ADC_setupSOC(uint32_t base, ADC_SOCNumber socNumber, ADC_Trigger trigger,
 {
     int a = adc_index(base);
     if (a >= 0 && setup_only()) {
+        int epwm_trig = ((unsigned)trigger >= ADC_TRIGGER_EPWM1_SOCA &&
+                         (unsigned)trigger <= ADC_TRIGGER_EPWM4_SOCB);
+        int timer_trig = ((unsigned)trigger >= ADC_TRIGGER_CPU1_TINT0 &&
+                          (unsigned)trigger <= ADC_TRIGGER_CPU1_TINT2);
         if ((unsigned)socNumber >= SIM_F28004X_SOC_COUNT || (unsigned)channel >= SIM_F28004X_SOC_COUNT ||
-            sampleWindow < 1u || sampleWindow > 512u ||
-            (unsigned)trigger < ADC_TRIGGER_EPWM1_SOCA || (unsigned)trigger > ADC_TRIGGER_EPWM4_SOCB) {
+            sampleWindow < 1u || sampleWindow > 512u || (!epwm_trig && !timer_trig)) {
             fail(bound, "unsupported ADC SOC, trigger, channel, or sample window");
             return;
         }
         DspAdcSocConfig cfg = bound->map.adc_pin[a][channel];
         cfg.adc_bits = 12;
-        unsigned src = (unsigned)trigger - ADC_TRIGGER_EPWM1_SOCA;
-        cfg.trig_type = (src & 1u) != 0u ? DSP_ADC_TRIG_MOD_SOCB : DSP_ADC_TRIG_MOD_SOCA;
-        cfg.trig_id = src / 2u;
+        if (epwm_trig) {
+            unsigned src = (unsigned)trigger - ADC_TRIGGER_EPWM1_SOCA;
+            cfg.trig_type = (src & 1u) != 0u ? DSP_ADC_TRIG_MOD_SOCB : DSP_ADC_TRIG_MOD_SOCA;
+            cfg.trig_id = src / 2u;
+        } else {
+            cfg.trig_type = DSP_ADC_TRIG_TIMER;
+            cfg.trig_id = (unsigned)trigger - ADC_TRIGGER_CPU1_TINT0;
+        }
         bound->soc[a][socNumber] = cfg;
         bound->soc_sample_window[a][socNumber] = (uint16_t)sampleWindow;
     }
@@ -1034,4 +1220,103 @@ void XBAR_enableEPWMMux(XBAR_TripNum trip, uint32_t muxes)
 void XBAR_disableEPWMMux(XBAR_TripNum trip, uint32_t muxes)
 {
     set_mux_enable(trip, muxes, 0);
+}
+
+/* ---- CPUTimer & PIE Master/Group Interrupt DriverLib Shims ---- */
+
+void CPUTimer_setPeriod(uint32_t base, uint32_t periodCount)
+{
+    int t = timer_index(base);
+    if (t >= 0 && setup_only()) {
+        if (periodCount == 0u) {
+            fail(bound, "CPUTimer periodCount must be >= 1");
+            return;
+        }
+        bound->timers[t].period_counts = periodCount;
+    }
+}
+
+void CPUTimer_setPreScaler(uint32_t base, uint16_t prescaler)
+{
+    int t = timer_index(base);
+    if (t >= 0 && setup_only()) {
+        bound->timers[t].prescaler = prescaler;
+    }
+}
+
+void CPUTimer_stopTimer(uint32_t base)
+{
+    int t = timer_index(base);
+    if (bound != NULL && t >= 0) {
+        bound->timers[t].running = 0u;
+    }
+}
+
+void CPUTimer_startTimer(uint32_t base)
+{
+    int t = timer_index(base);
+    if (bound != NULL && t >= 0) {
+        bound->timers[t].running = 1u;
+    }
+}
+
+void CPUTimer_reloadTimerCounter(uint32_t base)
+{
+    (void)timer_index(base);
+}
+
+void CPUTimer_enableInterrupt(uint32_t base)
+{
+    int t = timer_index(base);
+    if (bound != NULL && t >= 0) {
+        bound->timers[t].irq_enabled = 1u;
+    }
+}
+
+void CPUTimer_disableInterrupt(uint32_t base)
+{
+    int t = timer_index(base);
+    if (bound != NULL && t >= 0) {
+        bound->timers[t].irq_enabled = 0u;
+    }
+}
+
+bool CPUTimer_getTimerOverflowStatus(uint32_t base)
+{
+    int t = timer_index(base);
+    return bound != NULL && t >= 0 && bound->timers[t].overflow_flag != 0u;
+}
+
+void CPUTimer_clearOverflowFlag(uint32_t base)
+{
+    int t = timer_index(base);
+    if (bound != NULL && t >= 0) {
+        bound->timers[t].overflow_flag = 0u;
+    }
+}
+
+bool Interrupt_enableMaster(void)
+{
+    DspSubsystem *dsp = (bound != NULL) ? bound->dsp : dsp_cpu_current();
+    bool prev_disabled = (dsp != NULL) ? (dsp->pie.intm != 0u) : true;
+    dsp_cpu_eint(dsp);
+    return prev_disabled;
+}
+
+bool Interrupt_disableMaster(void)
+{
+    DspSubsystem *dsp = (bound != NULL) ? bound->dsp : dsp_cpu_current();
+    bool prev_disabled = (dsp != NULL) ? (dsp->pie.intm != 0u) : true;
+    dsp_cpu_dint(dsp);
+    return prev_disabled;
+}
+
+void Interrupt_enablePIEGroup(uint16_t groupMask)
+{
+    dsp_cpu_enable_ier_active(groupMask);
+}
+
+void Interrupt_disablePIEGroup(uint16_t groupMask)
+{
+    dsp_cpu_disable_ier_active(groupMask);
 }

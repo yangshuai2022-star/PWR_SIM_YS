@@ -1,0 +1,50 @@
+{
+  "$schema": "../../mna_netlist.schema.json",
+  "schema": "sim_ys.mna_netlist.v1",
+  "name": "template_llc_halfbridge_48v_mna",
+  "description": "Open-loop 48 V half-bridge LLC at 100 kHz near series resonance, with a diode full-wave secondary and a 24 ohm load. An RC snubber on the switch node damps the switching transition so the short run stays numerically well conditioned.",
+  "simulation": {
+    "t_stop_s": 0.001,
+    "sample_period_s": 5e-7
+  },
+  "dsp_bindings": {
+    "clock_hz": 200000000,
+    "modulators": [
+      {
+        "kind": "pfm",
+        "mod_ch": 0,
+        "count_mode": "up_down",
+        "min_pwm_count": 800,
+        "max_pwm_count": 1200,
+        "init_pcmd": 0.5,
+        "init_duty_cmd": 0.5,
+        "red_counts": 20,
+        "fed_counts": 20
+      }
+    ]
+  },
+  "elements": [
+    { "type": "vdc", "name": "Vin", "p": "vin", "n": "0", "v": 48, "r_ser": 0.02 },
+    { "type": "halfbridge", "name": "HB", "dc_p": "vin", "sw": "sw", "dc_n": "0", "mod_ch": 0, "g_on": 50, "coss_f": 4e-10 },
+    { "type": "capacitor", "name": "Cr", "p": "sw", "n": "tank", "c": 1.69e-7, "r_esr": 0.04, "v_init": 24 },
+    { "type": "inductor", "name": "Lr", "p": "tank", "n": "pri", "l": 1.5e-5, "r_ser": 0.05 },
+    { "type": "transformer", "name": "T1", "p_pos": "pri", "p_neg": "0", "s_pos": "sec_a", "s_neg": "sec_b", "ratio": 1, "l_mag": 9e-5, "r_mag": 0.05 },
+    { "type": "diode_bridge", "name": "Rect", "ac_p": "sec_a", "ac_n": "sec_b", "dc_p": "vout", "dc_n": "0", "vf": 0.4, "g_on": 50, "g_off": 1e-8 },
+    { "type": "capacitor", "name": "Cout", "p": "vout", "n": "0", "c": 4.7e-5, "r_esr": 0.025, "v_init": 20 },
+    { "type": "resistor", "name": "Rload", "p": "vout", "n": "0", "r": 24 },
+    { "type": "resistor", "name": "Rsn", "p": "sw", "n": "sn", "r": 10 },
+    { "type": "capacitor", "name": "Csn", "p": "sn", "n": "0", "c": 4e-9 }
+  ],
+  "signals": [
+    { "sig_id": 0, "kind": "node_v", "p": "vout", "n": "0" }
+  ],
+  "probes": [
+    { "id": "vout_v", "label": "Vout", "kind": "node_v", "p": "vout", "n": "0" },
+    { "id": "vsw_v", "label": "Switch node", "kind": "node_v", "p": "sw", "n": "0" },
+    { "id": "vsec_v", "label": "Secondary winding voltage", "kind": "node_v", "p": "sec_a", "n": "sec_b" },
+    { "id": "ir_a", "label": "Resonant current", "kind": "elem_i", "elem": "Lr" },
+    { "id": "pfm_h", "label": "High-side gate", "kind": "gate", "mod_ch": 0, "pin": "A_H" },
+    { "id": "pfm_l", "label": "Low-side gate", "kind": "gate", "mod_ch": 0, "pin": "A_L" }
+  ],
+  "notes": "Open-loop starter. The secondary DC return uses the simulator reference node, and the RC snubber Rsn/Csn (10 ohm + 4 nF from sw to ground) is a numerical damping aid for the stiff switching node; adjust or remove it for a real design. See configs/llc_mna_netlist.json for the reference netlist without the snubber and a 4 ms run."
+}

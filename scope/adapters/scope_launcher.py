@@ -38,6 +38,8 @@ def main():
     parser.add_argument("--new-window", action="store_true", help="Always open a new Scope window instead of reloading the active one.")
     parser.add_argument("--diagnosis", type=Path, help="Optional diagnosis.json to load suggested_zoom_windows")
     parser.add_argument("--zoom", help="Optional initial zoom window 't_start_s,t_stop_s'")
+    parser.add_argument("--config", type=Path, help="Optional scope_config.json to customize layout and display.")
+    parser.add_argument("--ephemeral", action="store_true", help="Delete opened temporary waveform cache when Scope closes.")
     args = parser.parse_args()
     root = args.root.resolve()
     try:
@@ -53,6 +55,8 @@ def main():
         new_window=args.new_window,
         diagnosis_path=args.diagnosis,
         zoom_range=zoom_range,
+        ephemeral_paths=[Path(f).expanduser().resolve() for f in args.files] if args.ephemeral else None,
+        config_path=args.config,
     )
 
 if __name__ == "__main__":

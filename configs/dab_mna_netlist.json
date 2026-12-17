@@ -1,4 +1,5 @@
 {
+  "$schema": "../user_config/mna_netlist.schema.json",
   "schema": "sim_ys.mna_netlist.v1",
   "name": "24 V dual active bridge",
   "description": "Open-loop single phase shift. PS A drives primary bridge diagonals and PS B drives secondary diagonals. The secondary DC return uses the simulator reference node.",

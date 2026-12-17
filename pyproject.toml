@@ -1,10 +1,10 @@
 [build-system]
-requires = ["setuptools>=77"]
+requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "sim-ys"
-version = "0.3.2"
+version = "0.4.0"
 description = "AI-First power electronics stiff ODE (TR-BDF2) + DSP peripheral behavioral simulator and waveform scope"
 readme = "README.md"
 license-files = ["LICENSE"]
@@ -48,6 +48,7 @@ dev = [
 
 [project.scripts]
 sim-ys = "sim_ys.cli:main"
+sim-ys-scope = "tools.open_scope:main"
 
 [tool.setuptools]
 include-package-data = false
@@ -60,7 +61,7 @@ packages = [
     "power_control_tools",
     "tools",
     "sim_ys_mcp",
-    "tools.sil_service",
+
     "include.sim_ys",
 ]
 
@@ -73,7 +74,7 @@ sim_ys_mcp = "mcp/sim_ys_mcp"
 [tool.setuptools.package-data]
 "include.sim_ys" = ["sim_ys_solver.h", "sim_ys_export.h"]
 tools = [
-    "system_sil/project*.py", "system_sil/explore.py", "system_sil/handoff.py", "system_sil/handoff/*.c", "system_sil/intake.html", "system_sil/run_life.py", "system_sil/run_ode.py",
+    "system_sil/project*.py", "system_sil/run_life.py", "system_sil/run_ode.py",
     "system_sil/sil_flow.h", "system_sil/sil_ode.h", "system_sil/sil_guard.h",
     "system_sil/sil_clock.h", "system_sil/lifecycle/*.h", "system_sil/lifecycle/*.c",
     "system_sil/system/*.h", "system_sil/system/*.c", "system_sil/system/*.json",

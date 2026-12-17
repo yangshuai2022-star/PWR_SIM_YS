@@ -50,6 +50,22 @@ static int result_index(uint32_t base, uint32_t *index)
     return 0;
 }
 
+static int timer_index(uint32_t base, uint32_t *index)
+{
+    static const uint32_t bases[] = {
+        SIM_F280039C_CPUTIMER0_BASE,
+        SIM_F280039C_CPUTIMER1_BASE,
+        SIM_F280039C_CPUTIMER2_BASE
+    };
+    for (uint32_t i = 0u; i < 3u; ++i) {
+        if (base == bases[i]) {
+            *index = i;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static uint32_t epwm_soca_trigger(uint32_t pwm_index_value)
 {
     return 5u + 2u * pwm_index_value;
@@ -80,6 +96,17 @@ static void adc_isr(DspSubsystem *dsp, uint32_t int_id, double time_s, void *use
         return;
     }
     ctx->isr(ctx->isr_user);
+}
+
+static void timer_isr_entry(DspSubsystem *dsp, uint32_t timer_id, double time_s, void *user)
+{
+    SimF280039cContext *ctx = user;
+    (void)dsp;
+    (void)time_s;
+    if (ctx == NULL || timer_id >= 3u || ctx->timer_isr[timer_id] == NULL) {
+        return;
+    }
+    ctx->timer_isr[timer_id](ctx->timer_user[timer_id]);
 }
 
 void sim_f280039c_init(SimF280039cContext *ctx, DspSubsystem *dsp)
@@ -213,6 +240,64 @@ int sim_f280039c_apply(SimF280039cContext *ctx)
         return fail(ctx, SIM_F280039C_ERROR_NATIVE_CONFIG);
     }
     ctx->ready = 1u;
+    return 1;
+}
+
+int sim_f280039c_enable_pie_preemption(SimF280039cContext *ctx,
+                                       int enable, int auto_nest_eint,
+                                       uint8_t adc_pie_priority,
+                                       uint16_t adc_ier_bit)
+{
+    if (ctx == NULL || ctx->dsp == NULL) {
+        return fail(ctx, SIM_F280039C_ERROR_ARGUMENT);
+    }
+    if (ctx->ready == 0u || ctx->error != SIM_F280039C_OK || ctx->dsp->eq != NULL) {
+        return fail(ctx, SIM_F280039C_ERROR_PHASE);
+    }
+    dsp_pie_enable(ctx->dsp, enable, auto_nest_eint);
+    if (!dsp_adc_set_int_priority(ctx->dsp, ctx->native_int, adc_pie_priority,
+                                  adc_ier_bit != 0u ? adc_ier_bit : DSP_PIE_M_INT1)) {
+        return fail(ctx, SIM_F280039C_ERROR_NATIVE_CONFIG);
+    }
+    return 1;
+}
+
+int sim_f280039c_configure_timer_isr(SimF280039cContext *ctx,
+                                     const SimF280039cTimerIsrConfig *cfg,
+                                     SimF280039cIsr isr, void *isr_user)
+{
+    uint32_t t_idx = 0u;
+    if (ctx == NULL || cfg == NULL || isr == NULL || ctx->dsp == NULL) {
+        return fail(ctx, SIM_F280039C_ERROR_ARGUMENT);
+    }
+    if (ctx->ready == 0u || ctx->error != SIM_F280039C_OK || ctx->dsp->eq != NULL) {
+        return fail(ctx, SIM_F280039C_ERROR_PHASE);
+    }
+    if (!timer_index(cfg->timer_base, &t_idx)) {
+        return fail(ctx, SIM_F280039C_ERROR_TIMER_BASE);
+    }
+    if (cfg->period_counts == 0u || !isfinite(cfg->isr_exec_delay_s) ||
+        cfg->isr_exec_delay_s < 0.0) {
+        return fail(ctx, SIM_F280039C_ERROR_ARGUMENT);
+    }
+    if (ctx->timer_configured[t_idx] != 0u || ctx->dsp->timers[t_idx].configured) {
+        return fail(ctx, SIM_F280039C_ERROR_RESOURCE);
+    }
+    double period_s = ((double)cfg->period_counts + 1.0) *
+                      ((double)cfg->prescaler_counts + 1.0) / ctx->sysclk_hz;
+    ctx->timer_isr[t_idx] = isr;
+    ctx->timer_user[t_idx] = isr_user;
+    if (!dsp_timer_config(ctx->dsp, t_idx, period_s, cfg->isr_exec_delay_s,
+                          timer_isr_entry, ctx)) {
+        return fail(ctx, SIM_F280039C_ERROR_NATIVE_CONFIG);
+    }
+    uint16_t default_ier = (t_idx == 0u) ? DSP_PIE_M_INT1
+                         : (t_idx == 1u) ? DSP_PIE_M_INT13 : DSP_PIE_M_INT14;
+    if (!dsp_timer_set_priority(ctx->dsp, t_idx, cfg->pie_priority,
+                                cfg->ier_bit != 0u ? cfg->ier_bit : default_ier)) {
+        return fail(ctx, SIM_F280039C_ERROR_NATIVE_CONFIG);
+    }
+    ctx->timer_configured[t_idx] = 1u;
     return 1;
 }
 
@@ -378,7 +463,8 @@ const char *sim_f280039c_error_string(SimF280039cError error)
         "unsupported ePWM base", "unsupported ADC base", "mismatched ADC result base",
         "trigger does not belong to ePWM SOCA", "native resource is occupied",
         "native DSP configuration rejected", "invalid ADC interrupt acknowledgement",
-        "unsupported CMPSS/XBAR trip configuration", "CMPSS trip input is still active"
+        "unsupported CMPSS/XBAR trip configuration", "CMPSS trip input is still active",
+        "unsupported CPU timer base"
     };
     return (unsigned)error < sizeof(messages) / sizeof(messages[0]) ? messages[error] : "unknown error";
 }

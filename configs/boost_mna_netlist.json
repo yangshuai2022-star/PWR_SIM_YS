@@ -1,4 +1,5 @@
 {
+  "$schema": "../user_config/mna_netlist.schema.json",
   "schema": "sim_ys.mna_netlist.v1",
   "name": "12 V to 24 V asynchronous Boost",
   "description": "Voltage-mode PI at 100 kHz. The output capacitor starts precharged through the rectifier.",

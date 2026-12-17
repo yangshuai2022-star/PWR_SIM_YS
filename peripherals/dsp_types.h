@@ -20,7 +20,9 @@ enum {
     DSP_MAX_TIMERS = 4,
     DSP_MAX_SIGNALS = 32,
     DSP_MAX_ISR_WRITES = 32,
-    DSP_MAX_PENDING_COMMITS = 16
+    DSP_MAX_PENDING_COMMITS = 24,
+    DSP_MAX_SHARED_VARS = 32,
+    DSP_PIE_MAX_VECTORS = 20
 };
 
 typedef enum {
@@ -125,6 +127,10 @@ typedef struct {
     int init_enable;
     DspSocGenConfig soca;
     DspSocGenConfig socb;
+    /* Optional carrier phase offset as a fraction of one PWM period [0, 1).
+       Used by multi-phase/interleaved PWM modules; each phase-shifted module
+       starts its first cycle at t0 + phase_shift * period. */
+    double phase_shift;
 } DspPwmConfig;
 
 typedef struct {

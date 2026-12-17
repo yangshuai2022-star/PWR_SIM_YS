@@ -43,6 +43,8 @@ typedef struct {
     double cycle_start_s;
     double cycle_len_s;
     uint64_t total_counts;
+    double phase_shift;
+    int phase_pending;
 
     /* Complementary output legs (PWM/PFM use leg_a; Phase-Shift uses leg_a + leg_b) */
     DspDeadband leg_a;

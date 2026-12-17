@@ -80,7 +80,14 @@ class Signal:
         time = self.time
         return int(time.searchsorted(lower)), int(time.searchsorted(upper, side="right"))
 
-    def view(self, lower, upper, budget):
+    def view(self, lower, upper, budget, context=0):
+        """Return visible samples plus display metadata.
+
+        ``context`` additionally includes up to that many samples on each side
+        of the view (when the window overlaps the record).  The scope uses it
+        as the support window for sin(x)/x reconstruction; the reported
+        ``samples`` / minimum / maximum still describe the exact view only.
+        """
         time, value = self.time, self.value
         start, stop = int(time.searchsorted(lower)), int(time.searchsorted(upper, side="right"))
         samples = stop - start
@@ -90,6 +97,9 @@ class Signal:
         maximum = float(finite.max()) if finite.size else None
         if upper >= time[0] and lower <= time[-1]:
             start, stop = max(0, start - 1), min(len(time), stop + 1)
+            if context and samples:
+                extra = max(0, int(context))
+                start, stop = max(0, start - extra), min(len(time), stop + extra)
         time, value = time[start:stop], value[start:stop]
         if self.kind == "step" and len(time) > budget:
             changes = np.flatnonzero(value[1:] != value[:-1]) + 1
@@ -102,32 +112,46 @@ class Signal:
 
 
 def extrema_indices(time, value, budget):
+    """Return a min/max envelope over sample-index bins.
+
+    The envelope keeps the true minimum and maximum sample of every bin, so
+    switching spikes survive zooming, while a large capture is reduced to a
+    bounded number of points. Sample-index bins avoid a per-bin Python loop and
+    keep interaction fluid for 400k+ sample recordings.
+    """
+    del time  # binning by sample count is independent of irregular timestamps
+    n = len(value)
     bins = (budget - 2) // 2
-    if time[0] == time[-1]:
-        boundaries = np.linspace(1, len(time) - 1, bins + 1, dtype=int)
-    else:
-        boundaries = time.searchsorted(np.linspace(time[0], time[-1], bins + 1))
-        boundaries = np.clip(boundaries, 1, len(time) - 1)
-        boundaries[-1] = len(time) - 1
-    indices = [0]
-    for start, stop in zip(boundaries[:-1], boundaries[1:]):
-        if start == stop:
-            continue
-        values = value[start:stop]
-        finite = np.flatnonzero(np.isfinite(values))
-        if not finite.size:
-            indices.append(start)
-            continue
-        candidates = values[finite]
-        extrema = {
-            start + int(finite[candidates.argmin()]),
-            start + int(finite[candidates.argmax()]),
-        }
-        if len(extrema) == 1 and finite.size != values.size:
-            extrema.add(start + int(np.flatnonzero(~np.isfinite(values))[0]))
-        indices.extend(sorted(extrema))
-    indices.append(len(time) - 1)
-    return np.asarray(indices, dtype=int)
+    if bins < 1 or n <= 2 or n <= 2 * bins:
+        return np.arange(n)
+    seg_len = (n + bins - 1) // bins
+    bins = (n + seg_len - 1) // seg_len
+    total = bins * seg_len
+    finite = np.isfinite(value)
+    padded_min = np.full(total, np.inf)
+    padded_max = np.full(total, -np.inf)
+    padded_min[:n] = np.where(finite, value, np.inf)
+    padded_max[:n] = np.where(finite, value, -np.inf)
+    vmin = padded_min.reshape(bins, seg_len)
+    vmax = padded_max.reshape(bins, seg_len)
+    starts = np.arange(bins, dtype=np.int64) * seg_len
+    min_idx = starts + vmin.argmin(axis=1)
+    max_idx = starts + vmax.argmax(axis=1)
+    no_finite = ~np.isfinite(vmin.min(axis=1))
+    min_idx[no_finite] = starts[no_finite]
+    max_idx[no_finite] = starts[no_finite]
+
+    # Keep one gap sample per mixed bin so connect="finite" still breaks traces.
+    nf_mask = np.zeros(total, dtype=bool)
+    nf_mask[:n] = ~finite
+    nf = nf_mask.reshape(bins, seg_len)
+    has_nf = nf.any(axis=1) & ~no_finite
+    extra = np.empty(0, dtype=np.int64)
+    if has_nf.any():
+        first_nf = nf.argmax(axis=1) + starts
+        extra = first_nf[has_nf]
+    indices = np.unique(np.r_[0, n - 1, min_idx, max_idx, extra])
+    return indices
 
 
 def csv_stream(path):
@@ -295,6 +319,10 @@ class Store:
     def invalidate(self, case_id):
         with self.lock:
             self.cache.pop(case_id, None)
+
+    def clear_memory(self):
+        with self.lock:
+            self.cache.clear()
 
     def get(self, case_id):
         with self.lock:

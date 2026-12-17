@@ -4,6 +4,10 @@
 
 ## Step 0 从现有固件接入
 
+> 只想改**功率拓扑**、不写 C 状态方程？先看[用户拓扑接入指南](USER_TOPOLOGY_GUIDE.md)：用 `sim-ys init-topology` 选模板，编辑 `sim_ys.mna_netlist.v1` JSON，再运行 `sim-ys validate` / `sim-ys run`；`sim-ys validate` 同时做 Schema、跨字段和 C 拓扑检查，`sim-ys run` 会自动生成拓扑 SVG。需要自定义控制律时再挂 `--ctrl-plugin` 插件；只有非电气对象/特殊器件才进入下面的手写 plant 流程。
+
+先按[Agent 提示词](../user_config/AGENT_PROMPT_TEMPLATE.md)选择验证目标。开关机、故障锁存和复归走完整源码的 System SIL 接入流程，先查 `tools/list` 和 `sim_capabilities`。下文的 Step 1–4 用于控制环与开关波形。公开包缺少系统仿真后端时，应说明缺项。
+
 把**你自己电脑上要分析的固件目录、目标工程、实际构建配置和想验证的问题**交给 Agent。可以粘贴本机完整路径，也可以在 IDE 打开固件工程后明确指出要分析的工作区和子项目。仓库里有多个控制板或功率级时，请指定本次要跑的那个。已有原理图、网表或台架波形时一并给出路径。[可复制的 Agent 提示词](../user_config/AGENT_PROMPT_TEMPLATE.md)
 
 | 目录 | 用户和 Agent 怎样定位 |

@@ -1,0 +1,42 @@
+{
+  "$schema": "../../sim_spec.schema.json",
+  "schema": "sim_ys.sim_spec.v1",
+  "project_name": "template_buck_sync_48v_to_12v",
+  "topology": "synchronous_buck_mna",
+  "runner": {
+    "kind": "mna_demo",
+    "entrypoint": "examples/mna_netlist_runner.c",
+    "config_path": "user_config/templates/buck/netlist.json"
+  },
+  "locked_hardware": {
+    "elements.0.v": { "value": 48.0, "unit": "V", "description": "Nominal DC bus" },
+    "elements.2.l": { "value": 2.2e-05, "unit": "H", "description": "Main inductor" },
+    "elements.3.c": { "value": 0.00022, "unit": "F", "description": "Output capacitor" },
+    "elements.4.r": { "value": 2.0, "unit": "ohm", "description": "Nominal load" },
+    "dsp_bindings.clock_hz": { "value": 200000000, "unit": "Hz" },
+    "dsp_bindings.modulators.0.max_pwm_count": { "value": 1000, "unit": "count" },
+    "dsp_bindings.modulators.0.red_counts": { "value": 10, "unit": "count" },
+    "dsp_bindings.modulators.0.fed_counts": { "value": 10, "unit": "count" }
+  },
+  "tunable_surface": [
+    { "path": "control.kp", "kind": "config_param", "min": 0.0005, "max": 0.02, "unit": "duty/V", "description": "Voltage-loop proportional gain" },
+    { "path": "control.ki", "kind": "config_param", "min": 10.0, "max": 120.0, "unit": "duty/(V*s)", "description": "Voltage-loop integral gain" }
+  ],
+  "scenarios": [
+    {
+      "id": "nominal",
+      "mode": "closed-loop",
+      "overrides": {},
+      "t_stop_s": 0.0006,
+      "steady_window_s": [0.0004, 0.0006],
+      "description": "Precharged 48 V -> 12 V / 6 A steady-state slice with voltage-mode PI at 100 kHz"
+    }
+  ],
+  "assertions": [
+    { "id": "shoot_through", "metric": "shoot_through", "op": "==", "limit": 0, "severity": "hard", "unit": "samples" },
+    { "id": "isr_overruns", "metric": "isr_overruns", "op": "==", "limit": 0, "severity": "hard", "unit": "count" },
+    { "id": "vout_mean", "metric": "vout_mean", "op": "between", "min": 11.7, "max": 12.3, "severity": "hard", "unit": "V" },
+    { "id": "vout_p2p", "metric": "vout_p2p", "op": "<=", "limit": 0.25, "severity": "hard", "unit": "V" }
+  ],
+  "notes": "Steady-state starter. The netlist precharges Lf i_init=6 A, Cout v_init=12 V and PWM init_pcmd=0.2599 so the 0.6 ms run has no start-up transient and the 0.4-0.6 ms steady window is meaningful. For a 0 -> 12 V start-up and a 4 -> 2 ohm load step at 5.5 ms, see user_config/template_mna and configs/buck_mna_netlist.json."
+}

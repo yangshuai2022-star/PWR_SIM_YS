@@ -1,0 +1,79 @@
+{
+  "$schema": "../../sim_spec.schema.json",
+  "schema": "sim_ys.sim_spec.v1",
+  "project_name": "template_three_phase_two_level_inverter",
+  "topology": "three_phase_two_level_inverter_mna",
+  "runner": {
+    "kind": "mna_demo",
+    "entrypoint": "examples/mna_netlist_runner.c",
+    "config_path": "user_config/templates/inverter3ph/netlist.json"
+  },
+  "locked_hardware": {
+    "elements.0.v": {
+      "value": 200.0,
+      "unit": "V",
+      "description": "DC bus voltage"
+    },
+    "elements.4.l": {
+      "value": 0.001,
+      "unit": "H",
+      "description": "Phase A line inductance"
+    },
+    "elements.7.r": {
+      "value": 2.0,
+      "unit": "ohm",
+      "description": "Phase A load resistance"
+    }
+  },
+  "tunable_surface": [],
+  "scenarios": [
+    {
+      "id": "nominal",
+      "mode": "open-loop",
+      "overrides": {},
+      "t_stop_s": 0.0005,
+      "steady_window_s": [
+        0.0003,
+        0.0005
+      ],
+      "description": "200 V DC, 3x half-bridge, 100 kHz PWM at 0/120/240 deg, star RL load"
+    }
+  ],
+  "assertions": [
+    {
+      "id": "shoot_through",
+      "metric": "shoot_through",
+      "op": "==",
+      "limit": 0,
+      "severity": "hard",
+      "unit": "samples"
+    },
+    {
+      "id": "isr_overruns",
+      "metric": "isr_overruns",
+      "op": "==",
+      "limit": 0,
+      "severity": "hard",
+      "unit": "count"
+    },
+    {
+      "id": "vout_mean",
+      "metric": "vout_mean",
+      "op": "between",
+      "min": -20.0,
+      "max": 20.0,
+      "severity": "hard",
+      "unit": "V"
+    },
+    {
+      "id": "vout_p2p",
+      "metric": "vout_p2p",
+      "op": "between",
+      "min": 380.0,
+      "max": 420.0,
+      "severity": "hard",
+      "unit": "V"
+    }
+  ],
+  "notes": "Open-loop three-phase two-level inverter slice. Uses the new PWM phase_deg field to offset the three carriers by 0/120/240 deg. No ADC/control; star neutral is tied to ground through 1 Mohm."
+}

@@ -30,6 +30,15 @@ enum {
 
 enum { TRACE_IN_RANGE = 0, TRACE_HIGH, TRACE_LOW };
 
+#if defined(_MSC_VER)
+#define SIM_YS_THREAD_LOCAL __declspec(thread)
+#elif defined(__GNUC__)
+#define SIM_YS_THREAD_LOCAL __thread
+#else
+#define SIM_YS_THREAD_LOCAL _Thread_local
+#endif
+static SIM_YS_THREAD_LOCAL DspSubsystem *g_active_cpu_dsp = NULL;
+
 static uint32_t encode_kind(uint32_t cls, uint32_t id)
 {
     return (cls << 8) | (id & 0xFFu);
@@ -49,6 +58,23 @@ static double clamp_d(double v, double lo, double hi)
         return hi;
     }
     return v;
+}
+
+static void copy_tag_str(char *dst, size_t cap, const char *src)
+{
+    if (cap == 0u) {
+        return;
+    }
+    if (src == NULL) {
+        dst[0] = '\0';
+        return;
+    }
+    size_t i = 0u;
+    while (i + 1u < cap && src[i] != '\0') {
+        dst[i] = src[i];
+        ++i;
+    }
+    dst[i] = '\0';
 }
 
 typedef struct {
@@ -531,16 +557,7 @@ static void apply_xbar_action(DspSubsystem *dsp, uint32_t mod_id,
                                    mod_id, DSP_TZ_OST, 0.0, origin);
             update_mod_post_off(dsp, mod_id, t_now);
             if (dsp->tz_ints[mod_id].bound && dsp->tz_ints[mod_id].cb != NULL) {
-                int prev_in_isr = dsp->in_isr;
-                double prev_delay = dsp->active_exec_delay_s;
-                int prev_slot = dsp->active_slot_idx;
-                dsp->in_isr = 1;
-                dsp->active_exec_delay_s = 0.0;
-                dsp->active_slot_idx = -1;
-                dsp->tz_ints[mod_id].cb(dsp, mod_id, t_now, dsp->tz_ints[mod_id].ctx);
-                dsp->in_isr = prev_in_isr;
-                dsp->active_exec_delay_s = prev_delay;
-                dsp->active_slot_idx = prev_slot;
+                dsp_pie_dispatch_tz_int(dsp, mod_id, t_now);
             }
         }
         break;
@@ -760,14 +777,20 @@ static void submit_write(DspSubsystem *dsp, const DspPendingWrite *w)
     apply_write_now(dsp, w, dsp->now_s);
 }
 
-static void record_isr_overrun(DspSubsystem *dsp, DspFaultIsrSource source, uint32_t owner_id,
-                                uint64_t *overrun_ptr, double t_now)
+static void record_isr_overrun_tag(DspSubsystem *dsp, const char *tag, uint32_t owner_id,
+                                   uint64_t *overrun_ptr, double t_now)
 {
     (*overrun_ptr)++;
     dsp->event_trace.stats.isr_overruns++;
     dsp_event_trace_record(&dsp->event_trace, t_now, DSP_TRACE_ISR_OVERRUN,
-                           owner_id, (double)*overrun_ptr, 0.0,
-                           source == DSP_FAULT_ADC_INT ? "adc_int" : "timer");
+                           owner_id, (double)*overrun_ptr, 0.0, tag);
+}
+
+static void record_isr_overrun(DspSubsystem *dsp, DspFaultIsrSource source, uint32_t owner_id,
+                               uint64_t *overrun_ptr, double t_now)
+{
+    record_isr_overrun_tag(dsp, source == DSP_FAULT_ADC_INT ? "adc_int" : "timer",
+                           owner_id, overrun_ptr, t_now);
 }
 
 static void release_commit_slot(DspSubsystem *dsp, int slot_idx, int *active_slot_ptr)
@@ -827,13 +850,16 @@ static void invoke_isr_with_delay(DspSubsystem *dsp, DspFaultIsrSource source, u
     int prev_in_isr = dsp->in_isr;
     double prev_delay = dsp->active_exec_delay_s;
     int prev_slot = dsp->active_slot_idx;
+    DspSubsystem *prev_cpu = g_active_cpu_dsp;
 
     dsp->in_isr = 1;
     dsp->active_exec_delay_s = (slot_idx >= 0) ? exec_delay_s : 0.0;
     dsp->active_slot_idx = slot_idx;
+    g_active_cpu_dsp = dsp;
 
     cb(dsp, owner_id, t_now, ctx);
 
+    g_active_cpu_dsp = prev_cpu;
     dsp->in_isr = prev_in_isr;
     dsp->active_exec_delay_s = prev_delay;
     dsp->active_slot_idx = prev_slot;
@@ -851,6 +877,428 @@ static void invoke_isr_with_delay(DspSubsystem *dsp, DspFaultIsrSource source, u
             release_commit_slot(dsp, slot_idx, active_slot_ptr);
         }
     }
+}
+
+/* ---- Preemptive C28x PIE Interrupt Scheduler & Shared-Variable Race Detector ---- */
+
+typedef struct {
+    int valid;
+    uint8_t owner_type; /* 0 = adc_int, 1 = timer, 2 = tz */
+    uint32_t owner_id;
+    uint8_t priority;
+    uint16_t ier_bit;
+    double exec_delay_s;
+    DspIsrCallback cb;
+    void *ctx;
+    int *active_slot_ptr;
+    uint64_t *overrun_ptr;
+    uint64_t *isr_count_ptr;
+} DspPieVecDesc;
+
+static const char *pie_vec_tag(uint32_t vec_id)
+{
+    if (vec_id < 8u) return "adc_int";
+    if (vec_id < 12u) return "timer";
+    return "tz_int";
+}
+
+static DspPieVecDesc pie_describe_vector(DspSubsystem *dsp, uint32_t vec_id)
+{
+    DspPieVecDesc d;
+    memset(&d, 0, sizeof(d));
+    if (vec_id < 8u) {
+        DspAdcIntState *ai = &dsp->adc_ints[vec_id];
+        if (!ai->bound || ai->cb == NULL) return d;
+        d.valid = 1;
+        d.owner_type = 0u;
+        d.owner_id = vec_id;
+        d.priority = ai->priority;
+        d.ier_bit = ai->ier_bit ? ai->ier_bit : DSP_PIE_M_INT1;
+        d.exec_delay_s = ai->exec_delay_s;
+        d.cb = ai->cb;
+        d.ctx = ai->ctx;
+        d.active_slot_ptr = &ai->active_commit_slot;
+        d.overrun_ptr = &ai->overrun_count;
+        d.isr_count_ptr = &ai->isr_count;
+    } else if (vec_id < 12u) {
+        uint32_t tid = vec_id - 8u;
+        DspTimerState *tm = &dsp->timers[tid];
+        if (!tm->configured || tm->cb == NULL) return d;
+        d.valid = 1;
+        d.owner_type = 1u;
+        d.owner_id = tid;
+        d.priority = tm->priority;
+        d.ier_bit = tm->ier_bit ? tm->ier_bit : DSP_PIE_M_INT1;
+        d.exec_delay_s = tm->exec_delay_s;
+        d.cb = tm->cb;
+        d.ctx = tm->ctx;
+        d.active_slot_ptr = &tm->active_commit_slot;
+        d.overrun_ptr = &tm->overrun_count;
+        d.isr_count_ptr = &tm->isr_count;
+    } else if (vec_id < DSP_PIE_MAX_VECTORS) {
+        uint32_t ch = vec_id - 12u;
+        DspTzIntState *tz = &dsp->tz_ints[ch];
+        if (!tz->bound || tz->cb == NULL) return d;
+        d.valid = 1;
+        d.owner_type = 2u;
+        d.owner_id = ch;
+        d.priority = tz->priority;
+        d.ier_bit = tz->ier_bit ? tz->ier_bit : DSP_PIE_M_INT2;
+        d.exec_delay_s = tz->exec_delay_s;
+        d.cb = tz->cb;
+        d.ctx = tz->ctx;
+        d.active_slot_ptr = &tz->active_commit_slot;
+        d.overrun_ptr = &tz->overrun_count;
+        d.isr_count_ptr = &tz->isr_count;
+    }
+    return d;
+}
+
+static int pie_can_run_now(const DspSubsystem *dsp, const DspPieVecDesc *vd)
+{
+    if (!vd->valid) {
+        return 0;
+    }
+    if ((dsp->pie.base_ier & vd->ier_bit) == 0u) {
+        return 0;
+    }
+    if (dsp->pie.depth == 0u) {
+        return dsp->pie.base_intm == 0u;
+    }
+    const DspPieFrame *top = &dsp->pie.stack[dsp->pie.depth - 1u];
+    return (vd->priority < top->priority) && ((top->window_ier & vd->ier_bit) != 0u);
+}
+
+static int pie_pick_runnable_pending(DspSubsystem *dsp)
+{
+    int best_vec = -1;
+    uint8_t best_prio = 255u;
+    uint32_t mask = dsp->pie.pending_mask;
+    for (uint32_t v = 0u; v < DSP_PIE_MAX_VECTORS; ++v) {
+        if ((mask & (UINT32_C(1) << v)) == 0u) {
+            continue;
+        }
+        DspPieVecDesc vd = pie_describe_vector(dsp, v);
+        if (!pie_can_run_now(dsp, &vd)) {
+            continue;
+        }
+        if (best_vec < 0 || vd.priority < best_prio) {
+            best_vec = (int)v;
+            best_prio = vd.priority;
+        }
+    }
+    return best_vec;
+}
+
+static void pie_start_vector(DspSubsystem *dsp, uint32_t vec_id, double t_now)
+{
+    DspPieVecDesc vd = pie_describe_vector(dsp, vec_id);
+    if (!vd.valid || dsp->pie.depth >= DSP_PIE_MAX_VECTORS) {
+        return;
+    }
+
+    (*vd.isr_count_ptr)++;
+    double exec_delay_s = vd.exec_delay_s;
+    if (dsp->fault_config.isr_mask != 0u && vd.owner_type <= 1u) {
+        double extra = dsp_fault_isr_extra_delay(
+            dsp, vd.owner_type == 0u ? DSP_FAULT_ADC_INT : DSP_FAULT_TIMER_ISR,
+            vd.owner_id, t_now);
+        if (extra > 0.0) {
+            exec_delay_s += extra;
+        }
+    }
+
+    int slot_idx = -1;
+    if (exec_delay_s > 0.0 && dsp->eq != NULL) {
+        slot_idx = alloc_commit_slot(dsp, (int)vd.owner_type, vd.owner_id);
+        if (slot_idx < 0) {
+            dsp->fault_state.isr_schedule_failed = 1;
+            return;
+        }
+        *vd.active_slot_ptr = slot_idx;
+    }
+
+    size_t fr_idx = dsp->pie.depth++;
+    if (dsp->pie.depth > dsp->pie.max_depth_seen) {
+        dsp->pie.max_depth_seen = dsp->pie.depth;
+    }
+    DspPieFrame *fr = &dsp->pie.stack[fr_idx];
+    memset(fr, 0, sizeof(*fr));
+    fr->vec_id = (uint8_t)vec_id;
+    fr->owner_type = vd.owner_type;
+    fr->owner_id = (uint8_t)vd.owner_id;
+    fr->priority = vd.priority;
+    fr->ier_bit = vd.ier_bit;
+    fr->saved_ier = dsp->pie.ier;
+    fr->window_ier = 0u;
+    fr->commit_slot = slot_idx;
+    fr->remaining_s = (slot_idx >= 0) ? exec_delay_s : 0.0;
+    fr->last_resume_s = t_now;
+    fr->paused = 0u;
+
+    dsp->pie.active_vec = (int32_t)vec_id;
+    dsp->pie_dirty = 1;
+
+    int prev_in_isr = dsp->in_isr;
+    double prev_delay = dsp->active_exec_delay_s;
+    int prev_slot = dsp->active_slot_idx;
+    uint8_t prev_intm = dsp->pie.intm;
+    uint16_t prev_ier = dsp->pie.ier;
+    DspSubsystem *prev_cpu = g_active_cpu_dsp;
+
+    dsp->in_isr = 1;
+    dsp->active_exec_delay_s = (slot_idx >= 0) ? exec_delay_s : 0.0;
+    dsp->active_slot_idx = slot_idx;
+    dsp->pie.intm = dsp->pie.auto_nest_eint ? 0u : 1u;
+    dsp->pie.ier = dsp->pie.base_ier;
+    dsp->pie.in_callback_depth++;
+    g_active_cpu_dsp = dsp;
+
+    vd.cb(dsp, vd.owner_id, t_now, vd.ctx);
+
+    fr = &dsp->pie.stack[fr_idx];
+    if (dsp->pie.intm == 0u) {
+        fr->window_ier |= dsp->pie.ier;
+    }
+
+    g_active_cpu_dsp = prev_cpu;
+    dsp->pie.in_callback_depth--;
+    dsp->pie.ier = prev_ier;
+    dsp->pie.intm = prev_intm;
+    dsp->in_isr = prev_in_isr;
+    dsp->active_exec_delay_s = prev_delay;
+    dsp->active_slot_idx = prev_slot;
+
+    if (slot_idx >= 0) {
+        if (!fr->paused) {
+            int scheduled = sim_ys_eq_push_time(
+                dsp->eq, t_now + fr->remaining_s, SIM_PRIO_CTRL_ISR,
+                encode_kind(EV_CLS_ISR_COMMIT, (uint32_t)slot_idx), slot_idx, NULL);
+            if (!scheduled) {
+                dsp->fault_state.isr_schedule_failed = 1;
+                release_commit_slot(dsp, slot_idx, vd.active_slot_ptr);
+                if (dsp->pie.depth == fr_idx + 1u) {
+                    dsp->pie.depth--;
+                    dsp->pie.active_vec = (dsp->pie.depth > 0u)
+                        ? (int32_t)dsp->pie.stack[dsp->pie.depth - 1u].vec_id : -1;
+                }
+            }
+        }
+    } else {
+        if (dsp->pie.depth == fr_idx + 1u) {
+            dsp->pie.depth--;
+            dsp->pie.active_vec = (dsp->pie.depth > 0u)
+                ? (int32_t)dsp->pie.stack[dsp->pie.depth - 1u].vec_id : -1;
+            dsp->pie_dirty = 1;
+        }
+    }
+}
+
+static void pie_request_vector(DspSubsystem *dsp, uint32_t vec_id, double t_now)
+{
+    DspPieVecDesc vd = pie_describe_vector(dsp, vec_id);
+    if (!vd.valid) {
+        return;
+    }
+
+    int active_on_stack = 0;
+    for (size_t s = 0u; s < dsp->pie.depth; ++s) {
+        if (dsp->pie.stack[s].vec_id == vec_id) {
+            active_on_stack = 1;
+            break;
+        }
+    }
+    int already_pending = (dsp->pie.pending_mask & (UINT32_C(1) << vec_id)) != 0u;
+    if (active_on_stack || already_pending) {
+        record_isr_overrun_tag(dsp, pie_vec_tag(vec_id), vd.owner_id, vd.overrun_ptr, t_now);
+        if (!already_pending) {
+            dsp->pie.pending_mask |= (UINT32_C(1) << vec_id);
+            dsp->pie.pending_latch_t[vec_id] = t_now;
+        }
+        return;
+    }
+
+    if (!pie_can_run_now(dsp, &vd)) {
+        dsp->pie.pending_mask |= (UINT32_C(1) << vec_id);
+        dsp->pie.pending_latch_t[vec_id] = t_now;
+        return;
+    }
+
+    if (dsp->pie.depth > 0u) {
+        DspPieFrame *top = &dsp->pie.stack[dsp->pie.depth - 1u];
+        if (!top->paused) {
+            double elapsed = (t_now > top->last_resume_s) ? (t_now - top->last_resume_s) : 0.0;
+            top->remaining_s = (top->remaining_s > elapsed) ? (top->remaining_s - elapsed) : 0.0;
+            top->paused = 1u;
+            if (top->commit_slot >= 0 && dsp->eq != NULL) {
+                sim_ys_eq_cancel_kind(dsp->eq, encode_kind(EV_CLS_ISR_COMMIT, (uint32_t)top->commit_slot));
+            }
+        }
+        dsp->pie.preempt_count++;
+        dsp->event_trace.stats.isr_preemptions++;
+        dsp_event_trace_record(&dsp->event_trace, t_now, DSP_TRACE_ISR_PREEMPT,
+                               vec_id, (double)top->vec_id, top->remaining_s,
+                               pie_vec_tag(vec_id));
+    }
+
+    pie_start_vector(dsp, vec_id, t_now);
+
+    /* If vec_id had zero exec_delay_s, resume any preempted parent immediately at t_now. */
+    if (dsp->pie.depth > 0u) {
+        DspPieFrame *top = &dsp->pie.stack[dsp->pie.depth - 1u];
+        if (top->paused && dsp->pie.in_callback_depth == 0u) {
+            top->paused = 0u;
+            top->last_resume_s = t_now;
+            dsp->pie.active_vec = (int32_t)top->vec_id;
+            dsp->pie_dirty = 1;
+            if (top->commit_slot >= 0 && dsp->eq != NULL) {
+                if (!sim_ys_eq_push_time(dsp->eq, t_now + top->remaining_s, SIM_PRIO_CTRL_ISR,
+                                         encode_kind(EV_CLS_ISR_COMMIT, (uint32_t)top->commit_slot),
+                                         top->commit_slot, NULL)) {
+                    dsp->fault_state.isr_schedule_failed = 1;
+                }
+            }
+        }
+    }
+}
+
+static void pie_drain_pending_and_resume(DspSubsystem *dsp, double t_now)
+{
+    while (dsp->pie.pending_mask != 0u) {
+        int best_vec = pie_pick_runnable_pending(dsp);
+        if (best_vec < 0) {
+            break;
+        }
+        dsp->pie.pending_mask &= ~(UINT32_C(1) << (uint32_t)best_vec);
+        if (dsp->pie.depth > 0u) {
+            DspPieFrame *top = &dsp->pie.stack[dsp->pie.depth - 1u];
+            if (!top->paused) {
+                double elapsed = (t_now > top->last_resume_s) ? (t_now - top->last_resume_s) : 0.0;
+                top->remaining_s = (top->remaining_s > elapsed) ? (top->remaining_s - elapsed) : 0.0;
+                top->paused = 1u;
+                if (top->commit_slot >= 0 && dsp->eq != NULL) {
+                    sim_ys_eq_cancel_kind(dsp->eq, encode_kind(EV_CLS_ISR_COMMIT, (uint32_t)top->commit_slot));
+                }
+            }
+            dsp->pie.preempt_count++;
+            dsp->event_trace.stats.isr_preemptions++;
+            dsp_event_trace_record(&dsp->event_trace, t_now, DSP_TRACE_ISR_PREEMPT,
+                                   (uint32_t)best_vec, (double)top->vec_id,
+                                   top->remaining_s, pie_vec_tag((uint32_t)best_vec));
+        }
+        pie_start_vector(dsp, (uint32_t)best_vec, t_now);
+    }
+
+    if (dsp->pie.depth > 0u) {
+        DspPieFrame *top = &dsp->pie.stack[dsp->pie.depth - 1u];
+        if (top->paused) {
+            top->paused = 0u;
+            top->last_resume_s = t_now;
+            dsp->pie.active_vec = (int32_t)top->vec_id;
+            dsp->pie_dirty = 1;
+            if (top->commit_slot >= 0 && dsp->eq != NULL) {
+                if (!sim_ys_eq_push_time(dsp->eq, t_now + top->remaining_s, SIM_PRIO_CTRL_ISR,
+                                         encode_kind(EV_CLS_ISR_COMMIT, (uint32_t)top->commit_slot),
+                                         top->commit_slot, NULL)) {
+                    dsp->fault_state.isr_schedule_failed = 1;
+                }
+            }
+        }
+    }
+}
+
+void dsp_pie_dispatch_adc_int(DspSubsystem *dsp, uint32_t int_id, double t_now)
+{
+    if (dsp == NULL || int_id >= DSP_MAX_ADC_INTS) return;
+    DspAdcIntState *ai = &dsp->adc_ints[int_id];
+    if (!ai->bound || ai->cb == NULL) return;
+    if (!dsp->pie.enabled) {
+        invoke_isr_with_delay(dsp, DSP_FAULT_ADC_INT, int_id, ai->exec_delay_s, ai->cb, ai->ctx,
+                              &ai->active_commit_slot, &ai->overrun_count, &ai->isr_count, t_now);
+        return;
+    }
+    pie_request_vector(dsp, DSP_PIE_VEC_ADC(int_id), t_now);
+}
+
+void dsp_pie_dispatch_timer_int(DspSubsystem *dsp, uint32_t timer_id, double t_now)
+{
+    if (dsp == NULL || timer_id >= DSP_MAX_TIMERS) return;
+    DspTimerState *tm = &dsp->timers[timer_id];
+    if (!tm->configured || tm->cb == NULL) return;
+    if (!dsp->pie.enabled) {
+        invoke_isr_with_delay(dsp, DSP_FAULT_TIMER_ISR, timer_id, tm->exec_delay_s, tm->cb, tm->ctx,
+                              &tm->active_commit_slot, &tm->overrun_count, &tm->isr_count, t_now);
+        return;
+    }
+    pie_request_vector(dsp, DSP_PIE_VEC_TIMER(timer_id), t_now);
+}
+
+void dsp_pie_dispatch_tz_int(DspSubsystem *dsp, uint32_t mod_id, double t_now)
+{
+    if (dsp == NULL || mod_id >= DSP_MAX_MODULATORS) return;
+    DspTzIntState *tz = &dsp->tz_ints[mod_id];
+    if (!tz->bound || tz->cb == NULL) return;
+    if (!dsp->pie.enabled) {
+        tz->isr_count++;
+        int prev_in_isr = dsp->in_isr;
+        double prev_delay = dsp->active_exec_delay_s;
+        int prev_slot = dsp->active_slot_idx;
+        DspSubsystem *prev_cpu = g_active_cpu_dsp;
+        dsp->in_isr = 1;
+        dsp->active_exec_delay_s = 0.0;
+        dsp->active_slot_idx = -1;
+        g_active_cpu_dsp = dsp;
+        tz->cb(dsp, mod_id, t_now, tz->ctx);
+        g_active_cpu_dsp = prev_cpu;
+        dsp->in_isr = prev_in_isr;
+        dsp->active_exec_delay_s = prev_delay;
+        dsp->active_slot_idx = prev_slot;
+        return;
+    }
+    pie_request_vector(dsp, DSP_PIE_VEC_TZ(mod_id), t_now);
+}
+
+void dsp_pie_complete_commit_slot(DspSubsystem *dsp, uint32_t slot_id, double t_now)
+{
+    if (dsp == NULL || slot_id >= DSP_MAX_PENDING_COMMITS || !dsp->commit_pool[slot_id].used) {
+        return;
+    }
+    DspCommitSlot *slot = &dsp->commit_pool[slot_id];
+    for (size_t k = 0u; k < slot->count; ++k) {
+        apply_write_now(dsp, &slot->writes[k], t_now);
+    }
+    int owner_type = slot->owner_type;
+    uint32_t owner_id = slot->owner_id;
+    if (owner_type == 0 && owner_id < DSP_MAX_ADC_INTS) {
+        release_commit_slot(dsp, (int)slot_id, &dsp->adc_ints[owner_id].active_commit_slot);
+    } else if (owner_type == 1 && owner_id < DSP_MAX_TIMERS) {
+        release_commit_slot(dsp, (int)slot_id, &dsp->timers[owner_id].active_commit_slot);
+    } else if (owner_type == 2 && owner_id < DSP_MAX_MODULATORS) {
+        release_commit_slot(dsp, (int)slot_id, &dsp->tz_ints[owner_id].active_commit_slot);
+    } else {
+        slot->used = 0;
+    }
+
+    if (!dsp->pie.enabled) {
+        return;
+    }
+
+    for (size_t i = dsp->pie.depth; i > 0u; --i) {
+        if (dsp->pie.stack[i - 1u].commit_slot == (int)slot_id) {
+            size_t idx = i - 1u;
+            if (idx + 1u < dsp->pie.depth) {
+                memmove(&dsp->pie.stack[idx], &dsp->pie.stack[idx + 1u],
+                        (dsp->pie.depth - idx - 1u) * sizeof(DspPieFrame));
+            }
+            dsp->pie.depth--;
+            break;
+        }
+    }
+    dsp->pie.active_vec = (dsp->pie.depth > 0u)
+        ? (int32_t)dsp->pie.stack[dsp->pie.depth - 1u].vec_id : -1;
+    dsp->pie_dirty = 1;
+
+    pie_drain_pending_and_resume(dsp, t_now);
 }
 
 static void trace_adc_sample(DspSubsystem *dsp, uint32_t soc_id, double t_now)
@@ -909,9 +1357,7 @@ static void complete_adc_soc(DspSubsystem *dsp, uint32_t soc_id, double t_now)
     for (uint32_t i = 0; i < DSP_MAX_ADC_INTS; ++i) {
         DspAdcIntState *ai = &dsp->adc_ints[i];
         if (ai->bound && ai->eoc_soc == soc_id && ai->cb != NULL) {
-            invoke_isr_with_delay(dsp, DSP_FAULT_ADC_INT, i, ai->exec_delay_s, ai->cb, ai->ctx,
-                                  &ai->active_commit_slot, &ai->overrun_count,
-                                  &ai->isr_count, t_now);
+            dsp_pie_dispatch_adc_int(dsp, i, t_now);
         }
     }
 }
@@ -977,11 +1423,26 @@ void dsp_subsystem_init(DspSubsystem *dsp, double clk_hz)
     dsp->clk_hz = (isfinite(clk_hz) && clk_hz > 0.0) ? clk_hz : 200e6;
     dsp->count_s = 1.0 / dsp->clk_hz;
     dsp->active_slot_idx = -1;
+    dsp->pie.base_ier = DSP_PIE_IER_ALL;
+    dsp->pie.ier = DSP_PIE_IER_ALL;
+    dsp->pie.active_vec = -1;
+    dsp->pie.last_race_preemptor_vec = -1;
+    dsp->pie.last_race_victim_vec = -1;
     for (uint32_t i = 0; i < DSP_MAX_ADC_INTS; ++i) {
         dsp->adc_ints[i].active_commit_slot = -1;
+        dsp->adc_ints[i].priority = (uint8_t)(16u + i);
+        dsp->adc_ints[i].ier_bit = DSP_PIE_M_INT1;
     }
     for (uint32_t i = 0; i < DSP_MAX_TIMERS; ++i) {
         dsp->timers[i].active_commit_slot = -1;
+        dsp->timers[i].priority = (uint8_t)(48u + 16u * i);
+        dsp->timers[i].ier_bit = (i == 0u) ? DSP_PIE_M_INT1
+            : (i == 1u ? DSP_PIE_M_INT13 : (i == 2u ? DSP_PIE_M_INT14 : 0x4000u));
+    }
+    for (uint32_t i = 0; i < DSP_MAX_MODULATORS; ++i) {
+        dsp->tz_ints[i].active_commit_slot = -1;
+        dsp->tz_ints[i].priority = (uint8_t)(2u + i);
+        dsp->tz_ints[i].ier_bit = DSP_PIE_M_INT2;
     }
 }
 
@@ -1041,6 +1502,8 @@ int dsp_adc_bind_int(DspSubsystem *dsp, uint32_t int_id, uint32_t eoc_soc,
         return 0;
     }
     DspAdcIntState *ai = &dsp->adc_ints[int_id];
+    uint8_t saved_prio = ai->ier_bit ? ai->priority : (uint8_t)(16u + int_id);
+    uint16_t saved_ier = ai->ier_bit ? ai->ier_bit : DSP_PIE_M_INT1;
     memset(ai, 0, sizeof(*ai));
     ai->bound = 1;
     ai->eoc_soc = eoc_soc;
@@ -1048,6 +1511,8 @@ int dsp_adc_bind_int(DspSubsystem *dsp, uint32_t int_id, uint32_t eoc_soc,
     ai->cb = cb;
     ai->ctx = ctx;
     ai->active_commit_slot = -1;
+    ai->priority = saved_prio;
+    ai->ier_bit = saved_ier;
     return 1;
 }
 
@@ -1060,6 +1525,10 @@ int dsp_timer_config(DspSubsystem *dsp, uint32_t timer_id, double period_s,
         return 0;
     }
     DspTimerState *tm = &dsp->timers[timer_id];
+    uint8_t saved_prio = tm->ier_bit ? tm->priority : (uint8_t)(48u + 16u * timer_id);
+    uint16_t saved_ier = tm->ier_bit ? tm->ier_bit
+        : (timer_id == 0u ? DSP_PIE_M_INT1 : (timer_id == 1u ? DSP_PIE_M_INT13
+            : (timer_id == 2u ? DSP_PIE_M_INT14 : 0x4000u)));
     memset(tm, 0, sizeof(*tm));
     tm->configured = 1;
     tm->period_s = period_s;
@@ -1067,6 +1536,8 @@ int dsp_timer_config(DspSubsystem *dsp, uint32_t timer_id, double period_s,
     tm->cb = cb;
     tm->ctx = ctx;
     tm->active_commit_slot = -1;
+    tm->priority = saved_prio;
+    tm->ier_bit = saved_ier;
     return 1;
 }
 
@@ -1101,10 +1572,255 @@ int dsp_tz_bind_int(DspSubsystem *dsp, uint32_t ch, DspIsrCallback cb, void *ctx
     if (dsp == NULL || ch >= DSP_MAX_MODULATORS || cb == NULL) {
         return 0;
     }
-    dsp->tz_ints[ch].bound = 1;
-    dsp->tz_ints[ch].cb = cb;
-    dsp->tz_ints[ch].ctx = ctx;
+    DspTzIntState *tz = &dsp->tz_ints[ch];
+    tz->bound = 1;
+    tz->cb = cb;
+    tz->ctx = ctx;
+    tz->active_commit_slot = -1;
+    if (tz->ier_bit == 0u) {
+        tz->priority = (uint8_t)(2u + ch);
+        tz->ier_bit = DSP_PIE_M_INT2;
+    }
     return 1;
+}
+
+void dsp_pie_enable(DspSubsystem *dsp, int enable, int auto_nest_eint)
+{
+    if (dsp == NULL) {
+        return;
+    }
+    dsp->pie.enabled = enable ? 1u : 0u;
+    dsp->pie.auto_nest_eint = auto_nest_eint ? 1u : 0u;
+    if (dsp->pie.base_ier == 0u) {
+        dsp->pie.base_ier = DSP_PIE_IER_ALL;
+        dsp->pie.ier = DSP_PIE_IER_ALL;
+    }
+}
+
+int dsp_adc_set_int_priority(DspSubsystem *dsp, uint32_t int_id,
+                             uint8_t priority, uint16_t ier_bit)
+{
+    if (dsp == NULL || int_id >= DSP_MAX_ADC_INTS || ier_bit == 0u) {
+        return 0;
+    }
+    dsp->adc_ints[int_id].priority = priority;
+    dsp->adc_ints[int_id].ier_bit = ier_bit;
+    return 1;
+}
+
+int dsp_timer_set_priority(DspSubsystem *dsp, uint32_t timer_id,
+                           uint8_t priority, uint16_t ier_bit)
+{
+    if (dsp == NULL || timer_id >= DSP_MAX_TIMERS || ier_bit == 0u) {
+        return 0;
+    }
+    dsp->timers[timer_id].priority = priority;
+    dsp->timers[timer_id].ier_bit = ier_bit;
+    return 1;
+}
+
+int dsp_tz_set_int_config(DspSubsystem *dsp, uint32_t ch, double exec_delay_s,
+                          uint8_t priority, uint16_t ier_bit)
+{
+    if (dsp == NULL || ch >= DSP_MAX_MODULATORS || ier_bit == 0u ||
+        !isfinite(exec_delay_s) || exec_delay_s < 0.0) {
+        return 0;
+    }
+    dsp->tz_ints[ch].exec_delay_s = exec_delay_s;
+    dsp->tz_ints[ch].priority = priority;
+    dsp->tz_ints[ch].ier_bit = ier_bit;
+    return 1;
+}
+
+DspSubsystem *dsp_cpu_bind(DspSubsystem *dsp)
+{
+    DspSubsystem *prev = g_active_cpu_dsp;
+    g_active_cpu_dsp = dsp;
+    return prev;
+}
+
+DspSubsystem *dsp_cpu_current(void)
+{
+    return g_active_cpu_dsp;
+}
+
+void dsp_cpu_dint(DspSubsystem *dsp)
+{
+    if (dsp == NULL) {
+        return;
+    }
+    dsp->pie.intm = 1u;
+    if (dsp->pie.in_callback_depth == 0u) {
+        dsp->pie.base_intm = 1u;
+    }
+}
+
+void dsp_cpu_eint(DspSubsystem *dsp)
+{
+    if (dsp == NULL) {
+        return;
+    }
+    dsp->pie.intm = 0u;
+    if (dsp->pie.in_callback_depth > 0u && dsp->pie.depth > 0u) {
+        dsp->pie.stack[dsp->pie.depth - 1u].window_ier |= dsp->pie.ier;
+    } else {
+        dsp->pie.base_intm = 0u;
+    }
+}
+
+void dsp_cpu_dint_active(void)
+{
+    dsp_cpu_dint(g_active_cpu_dsp);
+}
+
+void dsp_cpu_eint_active(void)
+{
+    dsp_cpu_eint(g_active_cpu_dsp);
+}
+
+void dsp_cpu_set_ier(DspSubsystem *dsp, uint16_t ier_mask)
+{
+    if (dsp == NULL) {
+        return;
+    }
+    dsp->pie.ier = ier_mask;
+    if (dsp->pie.in_callback_depth > 0u && dsp->pie.depth > 0u) {
+        if (dsp->pie.intm == 0u) {
+            dsp->pie.stack[dsp->pie.depth - 1u].window_ier |= ier_mask;
+        }
+    } else {
+        dsp->pie.base_ier = ier_mask;
+    }
+}
+
+uint16_t dsp_cpu_get_ier(const DspSubsystem *dsp)
+{
+    return (dsp != NULL) ? dsp->pie.ier : 0u;
+}
+
+void dsp_cpu_enable_ier_active(uint16_t group_mask)
+{
+    if (g_active_cpu_dsp != NULL) {
+        dsp_cpu_set_ier(g_active_cpu_dsp, (uint16_t)(g_active_cpu_dsp->pie.ier | group_mask));
+    }
+}
+
+void dsp_cpu_disable_ier_active(uint16_t group_mask)
+{
+    if (g_active_cpu_dsp != NULL) {
+        dsp_cpu_set_ier(g_active_cpu_dsp, (uint16_t)(g_active_cpu_dsp->pie.ier & (uint16_t)~group_mask));
+    }
+}
+
+static void record_shared_access(DspSubsystem *dsp, uint32_t var_id, int is_write, const char *tag)
+{
+    if (dsp == NULL || var_id >= DSP_MAX_SHARED_VARS) {
+        return;
+    }
+    if (tag != NULL && tag[0] != '\0') {
+        copy_tag_str(dsp->pie.var_tags[var_id], DSP_EVENT_TAG_CAP, tag);
+    }
+    if (!dsp->pie.enabled || dsp->pie.depth == 0u) {
+        return;
+    }
+
+    size_t cur_idx = dsp->pie.depth - 1u;
+    DspPieFrame *cur = &dsp->pie.stack[cur_idx];
+    uint16_t open_ier = (dsp->pie.intm == 0u) ? dsp->pie.ier : 0u;
+    if (open_ier != 0u) {
+        cur->window_ier |= open_ier;
+    }
+    uint32_t bit = UINT32_C(1) << var_id;
+    if (is_write) {
+        cur->write_mask |= bit;
+        cur->write_open_ier[var_id] |= open_ier;
+    } else {
+        cur->read_mask |= bit;
+        cur->read_open_ier[var_id] |= open_ier;
+    }
+
+    const char *vtag = dsp->pie.var_tags[var_id][0] != '\0' ? dsp->pie.var_tags[var_id] : "shared_var";
+    for (size_t anc_idx = 0u; anc_idx < cur_idx; ++anc_idx) {
+        const DspPieFrame *anc = &dsp->pie.stack[anc_idx];
+        uint16_t preempt_ier_bit = dsp->pie.stack[anc_idx + 1u].ier_bit;
+        int conflict = 0;
+        if (is_write) {
+            if (((anc->write_mask & bit) != 0u && (anc->write_open_ier[var_id] & preempt_ier_bit) != 0u) ||
+                ((anc->read_mask & bit) != 0u && (anc->read_open_ier[var_id] & preempt_ier_bit) != 0u)) {
+                conflict = 1;
+            }
+        } else {
+            if ((anc->write_mask & bit) != 0u && (anc->write_open_ier[var_id] & preempt_ier_bit) != 0u) {
+                conflict = 1;
+            }
+        }
+        if (conflict) {
+            dsp->pie.race_count++;
+            dsp->pie.last_race_var_id = var_id;
+            dsp->pie.last_race_preemptor_vec = (int32_t)cur->vec_id;
+            dsp->pie.last_race_victim_vec = (int32_t)anc->vec_id;
+            dsp->pie.last_race_time_s = dsp->now_s;
+            dsp->event_trace.stats.shared_races++;
+            dsp_event_trace_record(&dsp->event_trace, dsp->now_s, DSP_TRACE_SHARED_RACE,
+                                   var_id, (double)cur->vec_id, (double)anc->vec_id, vtag);
+        }
+    }
+}
+
+void dsp_shared_read(DspSubsystem *dsp, uint32_t var_id, const char *tag)
+{
+    record_shared_access(dsp, var_id, 0, tag);
+}
+
+void dsp_shared_write(DspSubsystem *dsp, uint32_t var_id, const char *tag)
+{
+    record_shared_access(dsp, var_id, 1, tag);
+}
+
+void dsp_shared_read_active(uint32_t var_id, const char *tag)
+{
+    record_shared_access(g_active_cpu_dsp, var_id, 0, tag);
+}
+
+void dsp_shared_write_active(uint32_t var_id, const char *tag)
+{
+    record_shared_access(g_active_cpu_dsp, var_id, 1, tag);
+}
+
+size_t dsp_pie_get_depth(const DspSubsystem *dsp)
+{
+    return (dsp != NULL) ? dsp->pie.depth : 0u;
+}
+
+int32_t dsp_pie_get_active_vector(const DspSubsystem *dsp)
+{
+    return (dsp != NULL && dsp->pie.depth > 0u) ? dsp->pie.active_vec : -1;
+}
+
+uint64_t dsp_pie_get_preempt_count(const DspSubsystem *dsp)
+{
+    return (dsp != NULL) ? dsp->pie.preempt_count : 0u;
+}
+
+uint64_t dsp_pie_get_race_count(const DspSubsystem *dsp)
+{
+    return (dsp != NULL) ? dsp->pie.race_count : 0u;
+}
+
+void dsp_flight_recorder_trigger(DspSubsystem *dsp, uint32_t code, const char *tag)
+{
+    if (dsp == NULL || dsp->flight_sw_triggered) {
+        return;
+    }
+    dsp->flight_sw_triggered = 1;
+    dsp->flight_sw_code = code;
+    copy_tag_str(dsp->flight_sw_tag, sizeof(dsp->flight_sw_tag),
+                 (tag != NULL && tag[0] != '\0') ? tag : "sw_trigger");
+}
+
+void dsp_flight_recorder_trigger_active(uint32_t code, const char *tag)
+{
+    dsp_flight_recorder_trigger(g_active_cpu_dsp, code, tag);
 }
 
 uint16_t dsp_adc_read_raw(const DspSubsystem *dsp, uint32_t soc_id)
@@ -1530,7 +2246,14 @@ static int on_discrete_event(SimSolver *solver, SimEventQueue *q,
 
     switch (cls) {
     case EV_CLS_MOD_ZRO:
-        start_mod_cycle(dsp, id, t_now, 1, 0, 1);
+        if (id < DSP_MAX_MODULATORS && dsp->mods[id].configured &&
+            dsp->mods[id].phase_pending) {
+            dsp->mods[id].phase_pending = 0;
+            dsp->mods[id].total_counts = (uint64_t)llround(t_now * dsp->clk_hz);
+            start_mod_cycle(dsp, id, t_now, 1, 1, 1);
+        } else {
+            start_mod_cycle(dsp, id, t_now, 1, 0, 1);
+        }
         break;
     case EV_CLS_MOD_PRD:
         if (id < DSP_MAX_MODULATORS && dsp->mods[id].configured) {
@@ -1633,27 +2356,13 @@ static int on_discrete_event(SimSolver *solver, SimEventQueue *q,
         }
         break;
     case EV_CLS_ISR_COMMIT:
-        if (id < DSP_MAX_PENDING_COMMITS && dsp->commit_pool[id].used) {
-            DspCommitSlot *slot = &dsp->commit_pool[id];
-            for (size_t k = 0; k < slot->count; ++k) {
-                apply_write_now(dsp, &slot->writes[k], t_now);
-            }
-            if (slot->owner_type == DSP_FAULT_ADC_INT && slot->owner_id < DSP_MAX_ADC_INTS) {
-                release_commit_slot(dsp, (int)id, &dsp->adc_ints[slot->owner_id].active_commit_slot);
-            } else if (slot->owner_type == DSP_FAULT_TIMER_ISR && slot->owner_id < DSP_MAX_TIMERS) {
-                release_commit_slot(dsp, (int)id, &dsp->timers[slot->owner_id].active_commit_slot);
-            } else {
-                slot->used = 0;
-            }
-        }
+        dsp_pie_complete_commit_slot(dsp, id, t_now);
         break;
     case EV_CLS_TIMER:
         if (id < DSP_MAX_TIMERS && dsp->timers[id].configured) {
             DspTimerState *tm = &dsp->timers[id];
             trigger_adc_socs(dsp, DSP_ADC_TRIG_TIMER, id, t_now);
-            invoke_isr_with_delay(dsp, DSP_FAULT_TIMER_ISR, id, tm->exec_delay_s, tm->cb, tm->ctx,
-                                  &tm->active_commit_slot, &tm->overrun_count,
-                                  &tm->isr_count, t_now);
+            dsp_pie_dispatch_timer_int(dsp, id, t_now);
             if (ev->period_ticks <= 0) {
                 if (!dsp_queue_timer(q, t_now, tm->period_s, ev->kind, ev->arg)) return -1;
             }
@@ -1730,6 +2439,10 @@ static void save_checkpoint(const DspSubsystem *dsp, const SimSolver *solver,
     for (uint32_t i = 0; i < DSP_MAX_TIMERS; ++i) {
         ckpt->timer_active_slot[i] = dsp->timers[i].active_commit_slot;
     }
+    for (uint32_t i = 0; i < DSP_MAX_MODULATORS; ++i) {
+        ckpt->tz_active_slot[i] = dsp->tz_ints[i].active_commit_slot;
+    }
+    ckpt->pie = dsp->pie;
 
     SimEvent ev;
     while (ckpt->pending_event_count < SIM_EVENT_QUEUE_CAP && sim_ys_eq_pop(eq, &ev)) {
@@ -1800,6 +2513,10 @@ static int run_internal(DspSubsystem *dsp, const DspWarmCheckpoint *ckpt_in,
         for (uint32_t i = 0; i < DSP_MAX_TIMERS; ++i) {
             dsp->timers[i].active_commit_slot = ckpt_in->timer_active_slot[i];
         }
+        for (uint32_t i = 0; i < DSP_MAX_MODULATORS; ++i) {
+            dsp->tz_ints[i].active_commit_slot = ckpt_in->tz_active_slot[i];
+        }
+        dsp->pie = ckpt_in->pie;
     } else {
         if (plant->x0 == NULL || !isfinite(plant->t0) || t_stop < plant->t0) {
             return 0;
@@ -1864,6 +2581,7 @@ static int run_internal(DspSubsystem *dsp, const DspWarmCheckpoint *ckpt_in,
         return 0;
     }
     dsp->eq = eq;
+    DspSubsystem *prev_bound_cpu = dsp_cpu_bind(dsp);
 
     if (ckpt_in != NULL) {
         for (size_t i = 0; i < ckpt_in->pending_event_count; ++i) {
@@ -1872,6 +2590,7 @@ static int run_internal(DspSubsystem *dsp, const DspWarmCheckpoint *ckpt_in,
                 ? sim_ys_eq_push_tick(eq, ev->tick, ev->period_ticks, ev->priority, ev->kind, ev->arg, NULL)
                 : sim_ys_eq_push_time(eq, ev->time_s, ev->priority, ev->kind, ev->arg, NULL);
             if (!queued) {
+                dsp_cpu_bind(prev_bound_cpu);
                 dsp->eq = NULL;
                 sim_ys_eq_destroy(eq);
                 sim_ys_solver_destroy(solver);
@@ -1881,6 +2600,7 @@ static int run_internal(DspSubsystem *dsp, const DspWarmCheckpoint *ckpt_in,
     }
     if ((dsp->fault_config.drop_pulse_mask != 0u || ckpt_in != NULL) &&
         !schedule_drop_pulses(dsp, t0, ckpt_in != NULL)) {
+        dsp_cpu_bind(prev_bound_cpu);
         dsp->eq = NULL;
         sim_ys_eq_destroy(eq);
         sim_ys_solver_destroy(solver);
@@ -1891,7 +2611,19 @@ static int run_internal(DspSubsystem *dsp, const DspWarmCheckpoint *ckpt_in,
         for (uint32_t m = 0; m < DSP_MAX_MODULATORS; ++m) {
             if (dsp->mods[m].configured) {
                 dsp->mods[m].total_counts = (uint64_t)llround(t0 * dsp->clk_hz);
-                start_mod_cycle(dsp, m, t0, 1, 1, 1);
+                DspModulator *mod = &dsp->mods[m];
+                if (mod->type == DSP_MOD_PWM && mod->phase_shift > 0.0 && dsp->eq != NULL) {
+                    mod->phase_pending = 1;
+                    mod->cycle_start_s = t0;
+                    mod->cycle_len_s = (double)mod->active_cycle_counts / dsp->clk_hz;
+                    double phase_t = t0 + mod->phase_shift * mod->cycle_len_s;
+                    if (!sim_ys_eq_push_time(dsp->eq, phase_t, SIM_PRIO_PWM_EDGE,
+                                             encode_kind(EV_CLS_MOD_ZRO, m), (int32_t)m, NULL)) {
+                        dsp->fault_state.isr_schedule_failed = 1;
+                    }
+                } else {
+                    start_mod_cycle(dsp, m, t0, 1, 1, 1);
+                }
             }
         }
         for (uint32_t t = 0; t < DSP_MAX_TIMERS; ++t) {
@@ -1938,6 +2670,7 @@ static int run_internal(DspSubsystem *dsp, const DspWarmCheckpoint *ckpt_in,
         if (ok) save_checkpoint(dsp, solver, eq, plant->dim, ckpt_out);
     }
 
+    dsp_cpu_bind(prev_bound_cpu);
     dsp->eq = NULL;
     sim_ys_solver_stats(solver, &dsp->solver_stats);
     sim_ys_eq_destroy(eq);

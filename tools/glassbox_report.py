@@ -442,7 +442,18 @@ def generate_glassbox_report(
             f"{failure_card}{overview_svg}{zoom_svg}{jump_html}<h4>First failure timeline</h4>{tl_html}</section>"
         )
 
-    conv_badge = "DUAL-TOLERANCE VERIFIED" if summary.get("verify_convergence") else "SINGLE-TOLERANCE RUN"
+    conv_status = summary.get("convergence_status")
+    if conv_status == "VERIFIED":
+        conv_badge = "DUAL-TOLERANCE VERIFIED"
+    elif conv_status == "PARTIAL":
+        conv_badge = (
+            "PARTIAL DUAL-TOLERANCE — "
+            f"{summary.get('convergence_checked_count', 0)}/{summary.get('convergence_candidate_count', 0)} scenarios"
+        )
+    elif conv_status in ("FAILED", "INCONCLUSIVE"):
+        conv_badge = f"DUAL-TOLERANCE {conv_status}"
+    else:
+        conv_badge = "SINGLE-TOLERANCE RUN"
     locked_hash = prov.get("locked_hardware_sha256")
     if not locked_hash and spec:
         locked_hash = sha256(json.dumps(spec.get("locked_hardware", {}), separators=(",", ":")).encode("utf-8")).hexdigest()
@@ -473,7 +484,7 @@ code {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 
 <h1>SIM_YS Glass-Box Headless Sign-Off · {escape(str(summary.get('project_name', 'run')))}</h1>
 <p>
   <span class="meta"><strong>Run ID:</strong> <code>{escape(str(summary.get('run_id', '')))}</code></span>
-  <span class="meta"><strong>Verdict:</strong> <span class="badge {escape(str(summary.get('verdict', '')))}">{escape(str(summary.get('verdict', '')))}</span></span>
+  <span class="meta"><strong>Verdict:</strong> <span class="badge {escape(str(summary.get('verdict', '')))}"><strong>{escape(str(summary.get('verdict', '')))}</strong></span></span>
   <span class="meta"><strong>Convergence:</strong> <code>{conv_badge}</code></span>
   {f'<span class="meta"><strong>Locked HW SHA-256:</strong> <code>{escape(str(locked_hash)[:16])}…</code></span>' if locked_hash else ''}
 </p>

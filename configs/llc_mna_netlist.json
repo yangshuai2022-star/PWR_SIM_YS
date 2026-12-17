@@ -1,4 +1,5 @@
 {
+  "$schema": "../user_config/mna_netlist.schema.json",
   "schema": "sim_ys.mna_netlist.v1",
   "name": "48 V half-bridge LLC",
   "description": "Open-loop PFM near series resonance, with a diode full-wave secondary and a loaded output. The secondary DC return uses the simulator reference node.",

@@ -60,6 +60,20 @@ int SIM_YS_CALL sim_abm_circuit_add_iv_resistor(
                                   sim_abm_source_eval, source);
     if (elem >= 0) {
         *source = configured;
+        double knots[SIM_CKT_MAX_ABM_KNOTS];
+        size_t kcnt = count <= SIM_CKT_MAX_ABM_KNOTS ? count : 0u;
+        for (size_t i = 0; i < kcnt; ++i) {
+            knots[i] = points[i].x;
+        }
+        if (kcnt >= 2u) {
+            SimCktAbmHingeSpec hspec = {
+                .regularity = SIM_CKT_ABM_PWL_HINGED,
+                .input_port = 0u,
+                .knot_count = kcnt,
+                .knots = knots
+            };
+            (void)sim_ys_ckt_set_abm_hinges(ckt, elem, &hspec);
+        }
     }
     return elem;
 }

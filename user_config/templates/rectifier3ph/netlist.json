@@ -1,0 +1,170 @@
+{
+  "$schema": "../../mna_netlist.schema.json",
+  "schema": "sim_ys.mna_netlist.v1",
+  "name": "template_three_phase_six_pulse_rectifier",
+  "description": "Three-phase 50 Hz, 230 Vrms phase-to-neutral, six-pulse diode bridge feeding a precharged 1 mF / 300 ohm DC load. Open-loop; no gate drive or control.",
+  "simulation": {
+    "t_stop_s": 0.02,
+    "sample_period_s": 1e-05,
+    "rtol": 1e-05,
+    "max_step_s": 5e-06
+  },
+  "elements": [
+    {
+      "type": "vac",
+      "name": "Va",
+      "p": "a",
+      "n": "0",
+      "v_peak": 325.0,
+      "freq_hz": 50.0,
+      "phase_rad": 0.0,
+      "r_ser": 0.01
+    },
+    {
+      "type": "vac",
+      "name": "Vb",
+      "p": "b",
+      "n": "0",
+      "v_peak": 325.0,
+      "freq_hz": 50.0,
+      "phase_rad": -2.0943951023931953,
+      "r_ser": 0.01
+    },
+    {
+      "type": "vac",
+      "name": "Vc",
+      "p": "c",
+      "n": "0",
+      "v_peak": 325.0,
+      "freq_hz": 50.0,
+      "phase_rad": 2.0943951023931953,
+      "r_ser": 0.01
+    },
+    {
+      "type": "inductor",
+      "name": "La",
+      "p": "a",
+      "n": "a1",
+      "l": 0.001,
+      "r_ser": 0.02,
+      "i_init": 0.0
+    },
+    {
+      "type": "inductor",
+      "name": "Lb",
+      "p": "b",
+      "n": "b1",
+      "l": 0.001,
+      "r_ser": 0.02,
+      "i_init": 0.0
+    },
+    {
+      "type": "inductor",
+      "name": "Lc",
+      "p": "c",
+      "n": "c1",
+      "l": 0.001,
+      "r_ser": 0.02,
+      "i_init": 0.0
+    },
+    {
+      "type": "diode",
+      "name": "D1",
+      "a": "a1",
+      "k": "dcp",
+      "vf": 0.8,
+      "g_on": 50.0,
+      "g_off": 1e-09
+    },
+    {
+      "type": "diode",
+      "name": "D3",
+      "a": "b1",
+      "k": "dcp",
+      "vf": 0.8,
+      "g_on": 50.0,
+      "g_off": 1e-09
+    },
+    {
+      "type": "diode",
+      "name": "D5",
+      "a": "c1",
+      "k": "dcp",
+      "vf": 0.8,
+      "g_on": 50.0,
+      "g_off": 1e-09
+    },
+    {
+      "type": "diode",
+      "name": "D4",
+      "a": "dcn",
+      "k": "a1",
+      "vf": 0.8,
+      "g_on": 50.0,
+      "g_off": 1e-09
+    },
+    {
+      "type": "diode",
+      "name": "D6",
+      "a": "dcn",
+      "k": "b1",
+      "vf": 0.8,
+      "g_on": 50.0,
+      "g_off": 1e-09
+    },
+    {
+      "type": "diode",
+      "name": "D2",
+      "a": "dcn",
+      "k": "c1",
+      "vf": 0.8,
+      "g_on": 50.0,
+      "g_off": 1e-09
+    },
+    {
+      "type": "capacitor",
+      "name": "Cout",
+      "p": "dcp",
+      "n": "0",
+      "c": 0.001,
+      "r_esr": 0.02,
+      "v_init": 540.0
+    },
+    {
+      "type": "resistor",
+      "name": "Rload",
+      "p": "dcp",
+      "n": "0",
+      "r": 300.0
+    }
+  ],
+  "signals": [],
+  "probes": [
+    {
+      "id": "vout_v",
+      "label": "DC link voltage",
+      "kind": "node_v",
+      "p": "dcp",
+      "n": "0"
+    },
+    {
+      "id": "vline_a_v",
+      "label": "Phase A line voltage after L",
+      "kind": "node_v",
+      "p": "a1",
+      "n": "0"
+    },
+    {
+      "id": "il_a",
+      "label": "Phase A line current",
+      "kind": "elem_i",
+      "elem": "La"
+    },
+    {
+      "id": "idcp_a",
+      "label": "DC positive current",
+      "kind": "elem_i",
+      "elem": "D1"
+    }
+  ]
+}

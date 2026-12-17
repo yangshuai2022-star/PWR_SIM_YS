@@ -1,0 +1,206 @@
+{
+  "$schema": "../../mna_netlist.schema.json",
+  "schema": "sim_ys.mna_netlist.v1",
+  "name": "template_three_phase_two_level_inverter",
+  "description": "Open-loop three-phase two-level inverter: 200 V DC, three half-bridges, 100 kHz PWM with 0/120/240 deg carrier phase, star RL load (1 mH + 2 ohm per phase). Probes include line-line Vab and phase-A current.",
+  "simulation": {
+    "t_stop_s": 0.0005,
+    "sample_period_s": 1e-06,
+    "rtol": 1e-05,
+    "max_step_s": 5e-06
+  },
+  "dsp_bindings": {
+    "clock_hz": 200000000,
+    "modulators": [
+      {
+        "kind": "pwm",
+        "mod_ch": 0,
+        "count_mode": "up_down",
+        "max_pwm_count": 1000,
+        "red_counts": 10,
+        "fed_counts": 10,
+        "init_pcmd": 0.5,
+        "phase_deg": 0,
+        "soca": {
+          "src": "zero",
+          "prescale": 1
+        }
+      },
+      {
+        "kind": "pwm",
+        "mod_ch": 1,
+        "count_mode": "up_down",
+        "max_pwm_count": 1000,
+        "red_counts": 10,
+        "fed_counts": 10,
+        "init_pcmd": 0.5,
+        "phase_deg": 120,
+        "soca": {
+          "src": "zero",
+          "prescale": 1
+        }
+      },
+      {
+        "kind": "pwm",
+        "mod_ch": 2,
+        "count_mode": "up_down",
+        "max_pwm_count": 1000,
+        "red_counts": 10,
+        "fed_counts": 10,
+        "init_pcmd": 0.5,
+        "phase_deg": 240,
+        "soca": {
+          "src": "zero",
+          "prescale": 1
+        }
+      }
+    ]
+  },
+  "elements": [
+    {
+      "type": "vdc",
+      "name": "Vdc",
+      "p": "vin",
+      "n": "0",
+      "v": 200.0,
+      "r_ser": 0.01
+    },
+    {
+      "type": "halfbridge",
+      "name": "LegA",
+      "dc_p": "vin",
+      "sw": "a",
+      "dc_n": "0",
+      "mod_ch": 0,
+      "g_on": 50.0,
+      "g_off": 1e-08,
+      "coss_f": 1e-10
+    },
+    {
+      "type": "halfbridge",
+      "name": "LegB",
+      "dc_p": "vin",
+      "sw": "b",
+      "dc_n": "0",
+      "mod_ch": 1,
+      "g_on": 50.0,
+      "g_off": 1e-08,
+      "coss_f": 1e-10
+    },
+    {
+      "type": "halfbridge",
+      "name": "LegC",
+      "dc_p": "vin",
+      "sw": "c",
+      "dc_n": "0",
+      "mod_ch": 2,
+      "g_on": 50.0,
+      "g_off": 1e-08,
+      "coss_f": 1e-10
+    },
+    {
+      "type": "inductor",
+      "name": "La",
+      "p": "a",
+      "n": "la",
+      "l": 0.001,
+      "r_ser": 0.05,
+      "i_init": 0.0
+    },
+    {
+      "type": "resistor",
+      "name": "Ra",
+      "p": "la",
+      "n": "n",
+      "r": 2.0
+    },
+    {
+      "type": "inductor",
+      "name": "Lb",
+      "p": "b",
+      "n": "lb",
+      "l": 0.001,
+      "r_ser": 0.05,
+      "i_init": 0.0
+    },
+    {
+      "type": "resistor",
+      "name": "Rb",
+      "p": "lb",
+      "n": "n",
+      "r": 2.0
+    },
+    {
+      "type": "inductor",
+      "name": "Lc",
+      "p": "c",
+      "n": "lc",
+      "l": 0.001,
+      "r_ser": 0.05,
+      "i_init": 0.0
+    },
+    {
+      "type": "resistor",
+      "name": "Rc",
+      "p": "lc",
+      "n": "n",
+      "r": 2.0
+    },
+    {
+      "type": "resistor",
+      "name": "Rn",
+      "p": "n",
+      "n": "0",
+      "r": 1000000.0
+    }
+  ],
+  "probes": [
+    {
+      "id": "vout_v",
+      "label": "Line-line Vab",
+      "kind": "node_v",
+      "p": "a",
+      "n": "b"
+    },
+    {
+      "id": "vphase_a_v",
+      "label": "Phase A pole voltage",
+      "kind": "node_v",
+      "p": "a",
+      "n": "0"
+    },
+    {
+      "id": "il_a",
+      "label": "Phase A current",
+      "kind": "elem_i",
+      "elem": "La"
+    },
+    {
+      "id": "il_b",
+      "label": "Phase B current",
+      "kind": "elem_i",
+      "elem": "Lb"
+    },
+    {
+      "id": "ga_h",
+      "label": "Leg A high gate",
+      "kind": "gate",
+      "mod_ch": 0,
+      "pin": "A_H"
+    },
+    {
+      "id": "gb_h",
+      "label": "Leg B high gate",
+      "kind": "gate",
+      "mod_ch": 1,
+      "pin": "A_H"
+    },
+    {
+      "id": "gc_h",
+      "label": "Leg C high gate",
+      "kind": "gate",
+      "mod_ch": 2,
+      "pin": "A_H"
+    }
+  ]
+}

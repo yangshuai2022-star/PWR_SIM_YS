@@ -11,7 +11,9 @@ extern "C" {
 
 enum {
     DSP_CKT_MAX_SIG_BINDINGS = 32,
-    DSP_CKT_MAX_WFS_PROBES = 32
+    DSP_CKT_MAX_WFS_PROBES = 32,
+    DSP_FLIGHT_MAX_SLOTS = 16,
+    DSP_FLIGHT_DEFAULT_FW_CAP = 16384
 };
 
 typedef enum {
@@ -43,7 +45,9 @@ typedef enum {
     DSP_PROBE_ELEM_I = 1,
     DSP_PROBE_MOD_PIN = 2,
     DSP_PROBE_ADC_PHYS = 3,
-    DSP_PROBE_MOD_DUTY = 4
+    DSP_PROBE_MOD_DUTY = 4,
+    DSP_PROBE_PIE_DEPTH = 5,
+    DSP_PROBE_PIE_ACTIVE_VEC = 6
 } DspCktProbeKind;
 
 typedef struct {
@@ -77,6 +81,68 @@ typedef struct {
     void (*on_wave_sample)(double time_s, const double *values, size_t count,
                            void *user_ctx);
 } DspCircuitBridge;
+
+/* Rolling Black-Box Flight-Recorder trigger flags */
+typedef enum {
+    DSP_FLIGHT_TRIG_NONE        = 0u,
+    DSP_FLIGHT_TRIG_TZ_OST      = (1u << 0),
+    DSP_FLIGHT_TRIG_TZ_CBC      = (1u << 1),
+    DSP_FLIGHT_TRIG_COMP_TRIP   = (1u << 2),
+    DSP_FLIGHT_TRIG_ISR_OVERRUN = (1u << 3),
+    DSP_FLIGHT_TRIG_SHARED_RACE = (1u << 4),
+    DSP_FLIGHT_TRIG_ANALOG_NODE = (1u << 5),
+    DSP_FLIGHT_TRIG_ANALOG_ELEM = (1u << 6),
+    DSP_FLIGHT_TRIG_SOFTWARE    = (1u << 7),
+    DSP_FLIGHT_TRIG_ALL_FAULTS  = 0x9Fu
+} DspFlightTriggerMask;
+
+typedef struct {
+    double snapshot_interval_s;
+    size_t ring_slots;
+    double pre_trigger_s;
+    double post_trigger_s;
+    double arm_after_s;
+    uint32_t trigger_mask;
+
+    /* Optional analog voltage / branch-current window monitor */
+    int analog_id_a;
+    int analog_id_b;
+    double analog_min;
+    double analog_max;
+
+    /* Firmware / MCU adapter RAM state synchronization for bit-exact rewind */
+    void *fw_state_ptr;
+    size_t fw_state_bytes;
+    void *fw_cb_user;
+    size_t (*save_fw_ctx)(void *user, void *buf, size_t cap);
+    int (*load_fw_ctx)(void *user, const void *buf, size_t len);
+
+    /* Optional temp-file path prefix for rolling SYCKPT1 circuit checkpoints */
+    const char *temp_prefix;
+
+    /* If non-zero and no fault triggers by t_stop, replay the final window to WFS */
+    int record_tail_on_clean;
+} DspFlightRecorderConfig;
+
+typedef struct {
+    int triggered;
+    uint32_t trigger_hit_mask;
+    double trigger_time_s;
+    double trigger_value;
+    char trigger_tag[DSP_EVENT_TAG_CAP];
+
+    double replay_start_s;
+    double replay_stop_s;
+    double replay_trigger_time_s;
+    int replay_verified;
+    int wfs_written;
+
+    uint64_t snapshots_saved;
+    uint64_t pass1_accepted_steps;
+    uint64_t replay_accepted_steps;
+    uint64_t pie_preemptions;
+    uint64_t shared_races;
+} DspFlightRecorderReport;
 
 /* Initialize bridge linking a DspSubsystem and a SimCircuit */
 void dsp_ckt_bridge_init(DspCircuitBridge *br, DspSubsystem *dsp, SimCircuit *ckt);
@@ -119,11 +185,24 @@ int dsp_ckt_probe_adc_phys(DspCircuitBridge *br, const char *id, const char *lab
                            const char *unit, uint32_t soc_id);
 int dsp_ckt_probe_mod_duty(DspCircuitBridge *br, const char *id, const char *label,
                            uint32_t mod_ch);
+int dsp_ckt_probe_pie_depth(DspCircuitBridge *br, const char *id, const char *label);
+int dsp_ckt_probe_pie_active_vec(DspCircuitBridge *br, const char *id, const char *label);
 
 /* Compile circuit + comparator guards and run closed-loop hybrid simulation to t_stop.
    Automatically writes .wfs archive (with decoupled Hermite Dense Output) if wfs_out != NULL. */
 int dsp_ckt_sim_run(DspCircuitBridge *br, double t0, double t_stop,
                     const char *wfs_title, const char *wfs_out);
+
+/* Rolling Black-Box Flight-Recorder runner:
+   Pass 1 runs high-speed silent MNA+DSP simulation while maintaining a rolling ring of
+   atomic full-system checkpoints (MNA SYCKPT1 + DspSubsystem + PIE + EventQueue + Firmware).
+   Upon fault trigger, rewinds to cover pre_trigger_s and replays [t_snap, t_trig + post_trigger_s]
+   at full WFS waveform resolution. */
+DspFlightRecorderConfig dsp_ckt_flight_default_config(void);
+int dsp_ckt_flight_recorder_run(DspCircuitBridge *br, double t0, double t_stop,
+                                const DspFlightRecorderConfig *cfg,
+                                const char *wfs_title, const char *wfs_out,
+                                DspFlightRecorderReport *report_out);
 
 /* Assemble a v1 JSON netlist. Optional dsp_bindings configures clock_hz,
    modulators [{kind: pwm/pfm/ps, mod_ch, ...}] and ADC [{soc_id, sig_id, mod_ch, ...}]

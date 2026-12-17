@@ -18,6 +18,8 @@ Core commands:
   info                       Show Python, C toolchain, and sim_ys_core ABI status
   preflight [args...]        Run environment, spec, config, and MCU SIL preflight
   migrate <src> --out <dst>  Convert legacy/MNA/demo config into sim_spec.v1
+  validate <path>            Validate sim_spec / user config / MNA netlist (schema + topology)
+  init-topology <kind> <dir> Scaffold a starter topology from user_config/templates/
   analyze <wfs> [args...]    Headless waveform & gate-pair deadtime/ripple check
   diagnose [args...]         Produce diagnosis.v1 (with solver failure explanation)
   report <run_dir> [args...] Build offline Glass-Box HTML sign-off report (Layers 1-3)
@@ -81,7 +83,7 @@ def _cmd_info(args: list[str]) -> int:
 
 def _cmd_validate(args: list[str]) -> int:
     if not args or args[0] in ("-h", "--help"):
-        print("Usage: sim-ys validate <sim_spec.json | 01_sim_config.json> [extra args...]")
+        print("Usage: sim-ys validate <sim_spec.json | 01_sim_config.json | netlist.json> [extra args...]")
         return 0
     target = Path(args[0])
     if target.is_file():
@@ -91,6 +93,8 @@ def _cmd_validate(args: list[str]) -> int:
             data = {}
         if isinstance(data, dict) and data.get("schema") == "sim_ys.sim_spec.v1":
             return _run_tool("tools/validate_sim_spec.py", args)
+        if isinstance(data, dict) and data.get("schema") == "sim_ys.mna_netlist.v1":
+            return _run_tool("tools/validate_mna_netlist.py", args)
         if isinstance(data, dict) and ("dsp_peripherals" in data or "plant" in data):
             return _run_tool("tools/validate_user_config.py", args)
     return _run_tool("tools/validate_sim_spec.py", args)
@@ -103,6 +107,7 @@ def _cmd_run(args: list[str]) -> int:
         print("  sim-ys run <sim_spec.json> [run_matrix args...]")
         print("  sim-ys run <project_dir> [--mode closed-loop|open-loop] [--fra] [--open-scope]")
         print("  sim-ys run <netlist.json> [--t-stop S] [--wfs-out PATH] [--ctrl-plugin LIB]")
+        print("                 [--svg-out PATH] [--no-svg]")
         return 0
     if args[0].startswith("-"):
         return _run_tool("tools/run_matrix.py", args)
@@ -124,6 +129,42 @@ def _cmd_run(args: list[str]) -> int:
             return _run_tool("tools/run_matrix.py", ["--spec", str(first), *rest])
         if schema == "sim_ys.mna_netlist.v1":
             repo = find_repo_root()
+            runner_args: list[str] = []
+            svg_out: Path | None = None
+            render_svg = True
+            i = 0
+            while i < len(rest):
+                if rest[i] == "--no-svg":
+                    render_svg = False
+                    i += 1
+                elif rest[i] == "--svg-out" and i + 1 < len(rest):
+                    svg_out = Path(rest[i + 1])
+                    i += 2
+                elif rest[i] == "--svg-out":
+                    print("sim-ys: --svg-out requires a path", file=sys.stderr)
+                    return 2
+                else:
+                    runner_args.append(rest[i])
+                    i += 1
+            validation = _run_tool("tools/validate_mna_netlist.py", [str(first)])
+            if validation != 0:
+                return validation
+            if render_svg:
+                svg_name = first.stem if first.stem != "netlist" else first.parent.name
+                target = svg_out or (repo / "build" / "topology_review" / f"{svg_name}.svg")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    rendered = subprocess.run(
+                        [sys.executable, str(repo / "tools" / "render_mna_svg.py"),
+                         "--netlist", str(first), "--out", str(target)],
+                        cwd=repo, env=_sub_env(repo), capture_output=True, text=True,
+                    )
+                    if rendered.returncode == 0:
+                        print(f"Topology review: {target}")
+                    else:
+                        print(f"sim-ys: warning: SVG render failed: {rendered.stderr.strip()}", file=sys.stderr)
+                except OSError as exc:
+                    print(f"sim-ys: warning: SVG render failed: {exc}", file=sys.stderr)
             exe_ext = ".exe" if os.name == "nt" else ""
             for cand in (
                 repo / "build_cmake" / "bin" / f"mna_netlist_runner{exe_ext}",
@@ -131,7 +172,7 @@ def _cmd_run(args: list[str]) -> int:
                 repo / "build" / f"mna_netlist_runner{exe_ext}",
             ):
                 if cand.is_file():
-                    proc = subprocess.run([str(cand), "--netlist", str(first), *rest], env=_sub_env(repo))
+                    proc = subprocess.run([str(cand), "--netlist", str(first), *runner_args], env=_sub_env(repo))
                     return proc.returncode
             print("sim-ys: mna_netlist_runner not built; run 'cmake --build build_cmake --target mna_netlist_runner'",
                   file=sys.stderr)
@@ -168,6 +209,7 @@ def main(argv: list[str] | None = None) -> int:
         "preflight": "tools/agent_preflight.py",
         "demo": "tools/ti_reference_demo.py",
         "migrate": "tools/migrate_config.py",
+        "init-topology": "tools/init_topology.py",
         "analyze": "tools/analyze_wfs.py",
         "diagnose": "tools/diagnose_run.py",
         "report": "tools/glassbox_report.py",

@@ -1,5 +1,13 @@
 /* Example B2 External Controller Plugin for PWR_SIM_YS (--ctrl-plugin).
-   Compiles standalone without private core/ solver headers. */
+   Compiles standalone without private core/ solver headers.
+
+   ABI reference, build commands, netlist attachment and failure modes:
+   examples/sil_plugin/README.md.
+
+   mna_netlist_runner fills SimAdcFrame like this (see README section 2):
+     values[0] = physical ADC reading (Vout for user_config/template_mna)
+     values[1] = soft-start reference (not an ADC channel)
+   The 2P2Z coefficients below are tuned for Ts = 10 us (100 kHz). */
 
 #include "sim_ys/sim_controller_abi.h"
 
@@ -41,6 +49,7 @@ static void plugin_reset(void *ctrl_ctx)
 static void plugin_on_adc_sample(void *ctrl_ctx, const SimAdcFrame *adc)
 {
     (void)ctrl_ctx;
+    /* Template mapping: values[0] = Vout, values[1] = Vref. */
     if (adc != NULL && adc->channel_count >= 2u) {
         g_pi.vout = adc->values[0];
         g_pi.vref = adc->values[1];

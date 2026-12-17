@@ -22,7 +22,10 @@ typedef enum {
     DSP_TRACE_MODE_CHANGE = 9,
     DSP_TRACE_CUSTOM = 10,
     DSP_TRACE_ADC_TRIGGER_OVERRUN = 11,
-    DSP_TRACE_ADC_SCHEDULE_FAILURE = 12
+    DSP_TRACE_ADC_SCHEDULE_FAILURE = 12,
+    DSP_TRACE_ISR_PREEMPT = 13,
+    DSP_TRACE_SHARED_RACE = 14,
+    DSP_TRACE_FLIGHT_TRIGGER = 15
 } DspTraceEventKind;
 
 typedef struct {
@@ -47,6 +50,9 @@ typedef struct {
     uint64_t cbc_trips;
     uint64_t ost_trips;
     uint64_t isr_overruns;
+    uint64_t isr_preemptions;
+    uint64_t shared_races;
+    uint64_t flight_triggers;
     uint64_t user_events;
     uint64_t total_events;
     uint64_t dropped_events;

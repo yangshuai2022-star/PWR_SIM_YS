@@ -18,6 +18,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from uuid import uuid4
+import xml.etree.ElementTree as ET
 from zipfile import BadZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,6 +32,8 @@ from tools.validate_sim_spec import (
     _object_with_unique_keys, _override_leaves, _path_parts, _touches_locked,
     validate_sim_spec_dict, validate_sim_spec_file,
 )
+from tools.validate_mna_netlist import validate_mna_netlist_dict
+from tools.render_mna_svg import render as render_netlist_svg
 
 EXE = ".exe" if os.name == "nt" else ""
 CORE_LIBS = ("libsim_ys_core.dylib", "libsim_ys_core.so", "sim_ys_core.lib")
@@ -68,8 +71,8 @@ def _compile_runner(spec: dict, out_dir: Path) -> tuple[Path, dict | None]:
         _build_cmake(out_dir, "ucc28180_pfc")
         return out_dir / "bin" / f"ucc28180_pfc{EXE}", None
     if runner["kind"] == "mna_demo":
-        for exe in (ROOT / "bin" / f"mna_netlist_runner{EXE}",
-                    ROOT / "build_cmake" / "bin" / f"mna_netlist_runner{EXE}",
+        for exe in (ROOT / "build_cmake" / "bin" / f"mna_netlist_runner{EXE}",
+                    ROOT / "bin" / f"mna_netlist_runner{EXE}",
                     ROOT / "build" / f"mna_netlist_runner{EXE}", entry):
             if exe.is_file() and os.access(exe, os.X_OK) and exe.suffix != ".c":
                 return exe, None
@@ -178,6 +181,7 @@ def _run_scenario(spec: dict, scenario: dict, config: dict, run_id: str, out_dir
     wfs_path = scenario_dir / "run.wfs"
     stdout_path = scenario_dir / "stdout.txt"
     fra_csv = None
+    convergence_status = "UNTESTED" if reference_rtol is None else "INCONCLUSIVE"
     if executable is None:
         diagnosis = _execution_failure(spec, scenario["id"], run_id, wfs_path, build_error)
     else:
@@ -186,6 +190,17 @@ def _run_scenario(spec: dict, scenario: dict, config: dict, run_id: str, out_dir
                 work = Path(temp_dir)
                 config_path = work / "config.json"
                 work_wfs = work / wfs_path.name
+                if spec["runner"]["kind"] == "mna_demo":
+                    net_errors, _ = validate_mna_netlist_dict(config, base_dir=ROOT)
+                    if net_errors:
+                        raise ValueError("MNA netlist validation failed: " + "; ".join(net_errors[:8]))
+                    try:
+                        svg_root = render_netlist_svg(config)
+                        ET.indent(svg_root)
+                        ET.ElementTree(svg_root).write(scenario_dir / "topology.svg",
+                                                        encoding="utf-8", xml_declaration=True)
+                    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+                        print(f"{scenario['id']}: warning: topology SVG render failed: {exc}", file=sys.stderr)
                 if spec["runner"]["kind"] == "user_config":
                     config_path.write_text(compact_json(config), encoding="utf-8")
                     cmd = [executable, "--config", config_path, "--mode", config["mode"], "--wfs-out", work_wfs]
@@ -240,6 +255,9 @@ def _run_scenario(spec: dict, scenario: dict, config: dict, run_id: str, out_dir
                 diagnosis = diagnose_run(spec, scenario["id"], wfs_path, run_id, fra_csv=fra_csv,
                                          stdout_text=stdout_path, config=config, convergence_check=convergence_check,
                                          convergence_wfs=reference_wfs)
+                if reference_wfs is not None:
+                    # diagnose_run rejects missing deltas, excessive drift and untrusted replays.
+                    convergence_status = "FAILED" if diagnosis["solver_trust"]["status"] == "UNTRUSTED" else "VERIFIED"
         except (OSError, ValueError, KeyError, BadZipFile, subprocess.SubprocessError) as exc:
             print(f"{scenario['id']}: {exc}", file=sys.stderr)
             diagnosis = _execution_failure(spec, scenario["id"], run_id, wfs_path, f"Runner or analysis failed: {exc}")
@@ -249,6 +267,8 @@ def _run_scenario(spec: dict, scenario: dict, config: dict, run_id: str, out_dir
         "verdict": diagnosis["verdict"],
         "worst_hard_margin": min((a["margin"] for a in diagnosis["assertions"] if a["severity"] == "hard"), default=None),
         "diagnosis_path": str(scenario_dir / "diagnosis.json"),
+        "convergence_checked": convergence_status in ("VERIFIED", "FAILED"),
+        "convergence_status": convergence_status,
     }
 
 
@@ -419,6 +439,22 @@ def run_matrix(spec_path: Path, *, scenarios: list[str] | None = None, workers: 
         results = [future.result() for future in futures]
     severity = ("FAIL_SOLVER", "FAIL_SAFETY", "FAIL_SPEC", "PASS")
     verdict = min((result["verdict"] for result in results), key=severity.index)
+    convergence_candidates = [
+        result for result, config in zip(results, configs)
+        if not config.get("fra", {}).get("enabled", False)
+    ]
+    convergence_checked = [result for result in convergence_candidates if result.get("convergence_checked")]
+    statuses = {r["convergence_status"] for r in convergence_candidates}
+    if not verify_convergence:
+        convergence_status = "DISABLED"
+    elif "FAILED" in statuses:
+        convergence_status = "FAILED"
+    elif "INCONCLUSIVE" in statuses:
+        convergence_status = "INCONCLUSIVE"
+    elif statuses == {"VERIFIED"}:
+        convergence_status = "VERIFIED"
+    else:
+        convergence_status = "PARTIAL"
     summary = {
         "run_id": run_id,
         "timestamp_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
@@ -426,6 +462,10 @@ def run_matrix(spec_path: Path, *, scenarios: list[str] | None = None, workers: 
         "spec_sha256": sha256(spec_bytes).hexdigest(),
         "config_sha256": sha256(config_bytes).hexdigest(),
         "verify_convergence": verify_convergence,
+        "convergence_status": convergence_status,
+        "convergence_checked_count": len(convergence_checked),
+        "convergence_candidate_count": len(convergence_candidates),
+        "convergence_unchecked_scenarios": [r["scenario_id"] for r in convergence_candidates if not r.get("convergence_checked")],
         "provenance": _collect_provenance(spec_path, spec, config_path),
         "verdict": verdict,
         "passed_count": sum(result["verdict"] == "PASS" for result in results),

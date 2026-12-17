@@ -1,0 +1,1816 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "mna_netlist.schema.json",
+  "title": "SIM_YS declarative MNA netlist v1",
+  "description": "Schema for sim_ys.mna_netlist.v1. Elements are declarative stamps; cross-field checks (gate bindings, ADC/signal references, probes, control) are enforced by tools/validate_mna_netlist.py.",
+  "type": "object",
+  "required": [
+    "schema",
+    "elements"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "schema": {
+      "const": "sim_ys.mna_netlist.v1"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "type": "string"
+    },
+    "notes": {
+      "type": "string"
+    },
+    "simulation": {
+      "$ref": "#/definitions/simulation"
+    },
+    "dsp_bindings": {
+      "$ref": "#/definitions/dsp_bindings"
+    },
+    "control": {
+      "$ref": "#/definitions/control"
+    },
+    "elements": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 640,
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "#/definitions/elem_vdc"
+          },
+          {
+            "$ref": "#/definitions/elem_vac"
+          },
+          {
+            "$ref": "#/definitions/elem_vpulse"
+          },
+          {
+            "$ref": "#/definitions/elem_idc"
+          },
+          {
+            "$ref": "#/definitions/elem_resistor"
+          },
+          {
+            "$ref": "#/definitions/elem_resistor_step"
+          },
+          {
+            "$ref": "#/definitions/elem_capacitor"
+          },
+          {
+            "$ref": "#/definitions/elem_inductor"
+          },
+          {
+            "$ref": "#/definitions/elem_sat_inductor"
+          },
+          {
+            "$ref": "#/definitions/elem_transformer"
+          },
+          {
+            "$ref": "#/definitions/elem_coupled_inductor"
+          },
+          {
+            "$ref": "#/definitions/elem_diode"
+          },
+          {
+            "$ref": "#/definitions/elem_diode_bridge"
+          },
+          {
+            "$ref": "#/definitions/elem_mosfet"
+          },
+          {
+            "$ref": "#/definitions/elem_halfbridge"
+          },
+          {
+            "$ref": "#/definitions/elem_cpl"
+          },
+          {
+            "$ref": "#/definitions/elem_vcvs"
+          },
+          {
+            "$ref": "#/definitions/elem_r"
+          },
+          {
+            "$ref": "#/definitions/elem_c"
+          },
+          {
+            "$ref": "#/definitions/elem_l"
+          },
+          {
+            "$ref": "#/definitions/elem_switch"
+          },
+          {
+            "$ref": "#/definitions/elem_relay"
+          }
+        ]
+      }
+    },
+    "signals": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/definitions/signal"
+      }
+    },
+    "probes": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/definitions/probe"
+      }
+    },
+    "source_plecs": {
+      "type": "string"
+    },
+    "summary": {
+      "type": "object"
+    },
+    "export_report": {
+      "type": "object"
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "unsupported_components": {
+      "type": "array"
+    }
+  },
+  "definitions": {
+    "node": {
+      "type": "string",
+      "minLength": 1
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63
+    },
+    "coss_point": {
+      "type": "object",
+      "properties": {
+        "v_v": {
+          "type": "number"
+        },
+        "q_c": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "v_v",
+        "q_c"
+      ]
+    },
+    "soc_trigger": {
+      "type": "object",
+      "properties": {
+        "src": {
+          "type": "string",
+          "enum": [
+            "none",
+            "zero",
+            "period",
+            "cmpc",
+            "on_mid"
+          ]
+        },
+        "prescale": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "cmpc_phase": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "simulation": {
+      "type": "object",
+      "properties": {
+        "t_stop_s": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "sample_period_s": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "rtol": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        },
+        "max_step_s": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "record_solver_steps": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "modulator": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "pwm",
+            "pfm",
+            "ps"
+          ]
+        },
+        "mod_ch": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 7
+        },
+        "count_mode": {
+          "type": "string",
+          "enum": [
+            "up_down",
+            "up"
+          ]
+        },
+        "max_pwm_count": {
+          "type": "integer",
+          "minimum": 2
+        },
+        "min_pwm_count": {
+          "type": "integer",
+          "minimum": 2
+        },
+        "max_phase_counts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_phase_shift": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "phase_mode": {
+          "type": "string",
+          "enum": [
+            "unidir",
+            "bidir"
+          ]
+        },
+        "pfm_dir": {
+          "type": "string",
+          "enum": [
+            "period_inc",
+            "freq_inc"
+          ]
+        },
+        "red_counts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fed_counts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "red_counts_a": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "red_counts_b": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fed_counts_a": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fed_counts_b": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "min_duty": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "max_duty": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "init_pcmd": {
+          "type": "number"
+        },
+        "init_duty_cmd": {
+          "type": "number"
+        },
+        "init_enable": {
+          "type": "boolean"
+        },
+        "soca": {
+          "$ref": "#/definitions/soc_trigger"
+        },
+        "socb": {
+          "$ref": "#/definitions/soc_trigger"
+        },
+        "phase_deg": {
+          "type": "number",
+          "minimum": 0,
+          "exclusiveMaximum": 360,
+          "description": "PWM carrier phase offset in electrical degrees (0 <= phase_deg < 360); PWM only; first cycle starts at t0 + phase_deg/360 * period."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "mod_ch"
+      ],
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "pwm"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "required": [
+          "max_pwm_count"
+        ]
+      }
+    },
+    "adc": {
+      "type": "object",
+      "properties": {
+        "soc_id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 15
+        },
+        "sig_id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 31
+        },
+        "mod_ch": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 7
+        },
+        "trigger": {
+          "type": "string",
+          "enum": [
+            "soca",
+            "socb"
+          ]
+        },
+        "acq_time_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "conv_delay_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "v_ref_v": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "phys_span": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "zero_pu": {
+          "type": "number"
+        },
+        "adc_bits": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32
+        },
+        "input_is_phys": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "soc_id",
+        "sig_id"
+      ]
+    },
+    "dsp_bindings": {
+      "type": "object",
+      "properties": {
+        "clock_hz": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "modulators": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/definitions/modulator"
+          }
+        },
+        "adc": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/definitions/adc"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "signal": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "sig_id": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 31
+            },
+            "kind": {
+              "const": "node_v"
+            },
+            "p": {
+              "$ref": "#/definitions/node"
+            },
+            "n": {
+              "$ref": "#/definitions/node"
+            },
+            "gain": {
+              "type": "number"
+            },
+            "offset": {
+              "type": "number"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "sig_id",
+            "p"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "sig_id": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 31
+            },
+            "kind": {
+              "const": "elem_i"
+            },
+            "elem": {
+              "type": "string",
+              "minLength": 1
+            },
+            "clamp": {
+              "type": "boolean"
+            },
+            "min": {
+              "type": "number"
+            },
+            "max": {
+              "type": "number"
+            },
+            "gain": {
+              "type": "number"
+            },
+            "offset": {
+              "type": "number"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "sig_id",
+            "elem"
+          ]
+        }
+      ]
+    },
+    "probe": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 63
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "const": "node_v"
+            },
+            "p": {
+              "$ref": "#/definitions/node"
+            },
+            "n": {
+              "$ref": "#/definitions/node"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "p"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 63
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "const": "elem_i"
+            },
+            "elem": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "elem"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 63
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "const": "gate"
+            },
+            "mod_ch": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 7
+            },
+            "pin": {
+              "type": "string",
+              "enum": [
+                "A_H",
+                "A_L",
+                "B_H",
+                "B_L"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "mod_ch",
+            "pin"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 63
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "const": "adc_phys"
+            },
+            "soc_id": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 15
+            },
+            "unit": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "soc_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 63
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "const": "mod_duty"
+            },
+            "mod_ch": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 7
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "mod_ch"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 63
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "const": "pie_depth"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 63
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "const": "pie_active_vec"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "id"
+          ]
+        }
+      ]
+    },
+    "control": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "mod_ch": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 7
+            },
+            "soc_id": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 15
+            },
+            "ref_v": {
+              "type": "number"
+            },
+            "kp": {
+              "type": "number"
+            },
+            "ki": {
+              "type": "number"
+            },
+            "start_ref_v": {
+              "type": "number"
+            },
+            "softstart_s": {
+              "type": "number",
+              "minimum": 0
+            },
+            "exec_delay_s": {
+              "type": "number",
+              "minimum": 0
+            },
+            "kind": {
+              "const": "voltage_pi"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "mod_ch",
+            "soc_id",
+            "ref_v",
+            "kp",
+            "ki"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "mod_ch": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 7
+            },
+            "soc_id": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 15
+            },
+            "ref_v": {
+              "type": "number"
+            },
+            "kp": {
+              "type": "number"
+            },
+            "ki": {
+              "type": "number"
+            },
+            "start_ref_v": {
+              "type": "number"
+            },
+            "softstart_s": {
+              "type": "number",
+              "minimum": 0
+            },
+            "exec_delay_s": {
+              "type": "number",
+              "minimum": 0
+            },
+            "kind": {
+              "const": "voltage_pfm_pi"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "mod_ch",
+            "soc_id",
+            "ref_v",
+            "kp",
+            "ki"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "mod_ch": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 7
+            },
+            "soc_id": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 15
+            },
+            "ref_v": {
+              "type": "number"
+            },
+            "kp": {
+              "type": "number"
+            },
+            "ki": {
+              "type": "number"
+            },
+            "start_ref_v": {
+              "type": "number"
+            },
+            "softstart_s": {
+              "type": "number",
+              "minimum": 0
+            },
+            "exec_delay_s": {
+              "type": "number",
+              "minimum": 0
+            },
+            "kind": {
+              "const": "voltage_ps_pi"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "mod_ch",
+            "soc_id",
+            "ref_v",
+            "kp",
+            "ki"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "mod_ch": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 7
+            },
+            "soc_id": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 15
+            },
+            "ref_v": {
+              "type": "number"
+            },
+            "kp": {
+              "type": "number"
+            },
+            "ki": {
+              "type": "number"
+            },
+            "start_ref_v": {
+              "type": "number"
+            },
+            "softstart_s": {
+              "type": "number",
+              "minimum": 0
+            },
+            "exec_delay_s": {
+              "type": "number",
+              "minimum": 0
+            },
+            "kind": {
+              "const": "sil_plugin"
+            },
+            "plugin_path": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "mod_ch",
+            "soc_id",
+            "ref_v",
+            "start_ref_v",
+            "softstart_s",
+            "exec_delay_s"
+          ]
+        }
+      ]
+    },
+    "elem_vdc": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "vdc"
+        },
+        "p": {
+          "$ref": "#/definitions/node"
+        },
+        "n": {
+          "$ref": "#/definitions/node"
+        },
+        "name": {
+          "$ref": "#/definitions/name"
+        },
+        "v": {
+          "type": "number"
+        },
+        "r_ser": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "p",
+        "n",
+        "v"
+      ]
+    },
+    "elem_vac": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "vac"
+        },
+        "p": {
+          "$ref": "#/definitions/node"
+        },
+        "n": {
+          "$ref": "#/definitions/node"
+        },
+        "name": {
+          "$ref": "#/definitions/name"
+        },
+        "v_peak": {
+          "type": "number"
+        },
+        "freq_hz": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "phase_rad": {
+          "type": "number"
+        },
+        "r_ser": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "p",
+        "n",
+        "v_peak",
+        "freq_hz"
+      ]
+    },
+    "elem_vpulse": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "vpulse"
+        },
+        "p": {
+          "$ref": "#/definitions/node"
+        },
+        "n": {
+          "$ref": "#/definitions/node"
+        },
+        "name": {
+          "$ref": "#/definitions/name"
+        },
+        "v_low": {
+          "type": "number"
+        },
+        "v_high": {
+          "type": "number"
+        },
+        "t_delay_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "period_s": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "on_time_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "r_ser": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "p",
+        "n",
+        "v_low",
+        "v_high",
+        "period_s",
+        "on_time_s"
+      ]
+    },
+    "elem_idc": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "idc"
+        },
+        "p": {
+          "$ref": "#/definitions/node"
+        },
+        "n": {
+          "$ref": "#/definitions/node"
+        },
+        "name": {
+          "$ref": "#/definitions/name"
+        },
+        "i": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "p",
+        "n",
+        "i"
+      ]
+    },
+    "elem_resistor": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "resistor"
+        },
+        "p": {
+          "$ref": "#/definitions/node"
+        },
+        "n": {
+          "$ref": "#/definitions/node"
+        },
+        "name": {
+          "$ref": "#/definitions/name"
+        },
+        "r": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "p",
+        "n",
+        "r"
+      ]
+    },
+    "elem_resistor_step": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "resistor_step"
+        },
+        "p": {
+          "$ref": "#/definitions/node"
+        },
+        "n": {
+          "$ref": "#/definitions/node"
+        },
+        "name": {
+          "$ref": "#/definitions/name"
+        },
+        "r_init": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "r_step": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "t_step_s": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "p",
+        "n",
+        "r_init",
+        "r_step",
+        "t_step_s"
+      ]
+    },
+    "elem_capacitor": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "capacitor"
+        },
+        "p": {
+          "$ref": "#/definitions/node"
+        },
+        "n": {
+          "$ref": "#/definitions/node"
+        },
+        "name": {
+          "$ref": "#/definitions/name"
+        },
+        "c": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "r_esr": {
+          "type": "number",
+          "minimum": 0
+        },
+        "v_init": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "p",
+        "n",
+        "c"
+      ]
+    },
+    "elem_inductor": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "inductor"
+        },
+        "p": {
+          "$ref": "#/definitions/node"
+        },
+        "n": {
+          "$ref": "#/definitions/node"
+        },
+        "name": {
+          "$ref": "#/definitions/name"
+        },
+        "l": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "r_ser": {
+          "type": "number",
+          "minimum": 0
+        },
+        "i_init": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "p",
+        "n",
+        "l"
+      ]
+    },
+    "elem_sat_inductor": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "sat_inductor"
+        },
+        "p": {
+          "$ref": "#/definitions/node"
+        },
+        "n": {
+          "$ref": "#/definitions/node"
+        },
+        "name": {
+          "$ref": "#/definitions/name"
+        },
+        "l0": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "l_sat": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "i_sat": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "r_ser": {
+          "type": "number",
+          "minimum": 0
+        },
+        "i_init": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "p",
+        "n",
+        "l0",
+        "l_sat",
+        "i_sat"
+      ]
+    },
+    "elem_transformer": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "transformer"
+        },
+        "p_pos": {
+          "$ref": "#/definitions/node"
+        },
+        "p_neg": {
+          "$ref": "#/definitions/node"
+        },
+        "s_pos": {
+          "$ref": "#/definitions/node"
+        },
+        "s_neg": {
+          "$ref": "#/definitions/node"
+        },
+        "name": {
+          "$ref": "#/definitions/name"
+        },
+        "ratio": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "l_mag": {
+          "type": "number",
+          "minimum": 0
+        },
+        "r_mag": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "p_pos",
+        "p_neg",
+        "s_pos",
+        "s_neg",
+        "ratio"
+      ]
+    },
+    "elem_coupled_inductor": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "coupled_inductor"
+        },
+        "p_pos": {
+          "$ref": "#/definitions/node"
+        },
+        "p_neg": {
+          "$ref": "#/definitions/node"
+        },
+        "s_pos": {
+          "$ref": "#/definitions/node"
+        },
+        "s_neg": {
+          "$ref": "#/definitions/node"
+        },
+        "name": {
+          "$ref": "#/definitions/name"
+        },
+        "ratio": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "l_mag": {
+          "type": "number",
+          "minimum": 0
+        },
+        "r_mag": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "p_pos",
+        "p_neg",
+        "s_pos",
+        "s_neg",
+        "ratio"
+      ]
+    },
+    "elem_diode": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "diode"
+        },
+        "a": {
+          "$ref": "#/definitions/node"
+        },
+        "k": {
+          "$ref": "#/definitions/node"
+        },
+        "name": {
+          "$ref": "#/definitions/name"
+        },
+        "vf": {
+          "type": "number"
+        },
+        "g_on": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "g_off": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "a",
+        "k"
+      ]
+    },
+    "elem_diode_bridge": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "diode_bridge"
+        },
+        "ac_p": {
+          "$ref": "#/definitions/node"
+        },
+        "ac_n": {
+          "$ref": "#/definitions/node"
+        },
+        "dc_p": {
+          "$ref": "#/definitions/node"
+        },
+        "dc_n": {
+          "$ref": "#/definitions/node"
+        },
+        "name": {
+          "$ref": "#/definitions/name"
+        },
+        "vf": {
+          "type": "number"
+        },
+        "g_on": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "g_off": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "ac_p",
+        "ac_n",
+        "dc_p",
+        "dc_n"
+      ]
+    },
+    "elem_mosfet": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "mosfet"
+        },
+        "d": {
+          "$ref": "#/definitions/node"
+        },
+        "s": {
+          "$ref": "#/definitions/node"
+        },
+        "name": {
+          "$ref": "#/definitions/name"
+        },
+        "mod_ch": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 7
+        },
+        "pin": {
+          "type": "string",
+          "enum": [
+            "A_H",
+            "A_L",
+            "B_H",
+            "B_L"
+          ]
+        },
+        "g_on": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "g_off": {
+          "type": "number",
+          "minimum": 0
+        },
+        "bleeder_g": {
+          "type": "number",
+          "minimum": 0
+        },
+        "coss_f": {
+          "type": "number",
+          "minimum": 0
+        },
+        "coss_table": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/definitions/coss_point"
+          }
+        },
+        "body_vf": {
+          "type": "number",
+          "minimum": 0
+        },
+        "body_g_on": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "body_g_off": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "d",
+        "s",
+        "mod_ch",
+        "pin"
+      ]
+    },
+    "elem_halfbridge": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "halfbridge"
+        },
+        "dc_p": {
+          "$ref": "#/definitions/node"
+        },
+        "sw": {
+          "$ref": "#/definitions/node"
+        },
+        "dc_n": {
+          "$ref": "#/definitions/node"
+        },
+        "name": {
+          "$ref": "#/definitions/name"
+        },
+        "mod_ch": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 7
+        },
+        "g_on": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "g_off": {
+          "type": "number",
+          "minimum": 0
+        },
+        "bleeder_g": {
+          "type": "number",
+          "minimum": 0
+        },
+        "coss_f": {
+          "type": "number",
+          "minimum": 0
+        },
+        "coss_table": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/definitions/coss_point"
+          }
+        },
+        "body_vf": {
+          "type": "number",
+          "minimum": 0
+        },
+        "body_g_on": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "body_g_off": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "dc_p",
+        "sw",
+        "dc_n",
+        "mod_ch"
+      ]
+    },
+    "elem_cpl": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "cpl"
+        },
+        "p": {
+          "$ref": "#/definitions/node"
+        },
+        "n": {
+          "$ref": "#/definitions/node"
+        },
+        "name": {
+          "$ref": "#/definitions/name"
+        },
+        "power_w": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "v_min": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "p",
+        "n",
+        "power_w"
+      ]
+    },
+    "elem_vcvs": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "vcvs"
+        },
+        "out_p": {
+          "$ref": "#/definitions/node"
+        },
+        "out_n": {
+          "$ref": "#/definitions/node"
+        },
+        "ctrl_p": {
+          "$ref": "#/definitions/node"
+        },
+        "ctrl_n": {
+          "$ref": "#/definitions/node"
+        },
+        "name": {
+          "$ref": "#/definitions/name"
+        },
+        "gain": {
+          "type": "number"
+        },
+        "r_out": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "out_p",
+        "out_n",
+        "ctrl_p",
+        "ctrl_n",
+        "gain"
+      ]
+    },
+    "elem_r": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "r"
+        },
+        "p": {
+          "$ref": "#/definitions/node"
+        },
+        "n": {
+          "$ref": "#/definitions/node"
+        },
+        "name": {
+          "$ref": "#/definitions/name"
+        },
+        "r": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "p",
+        "n",
+        "r"
+      ]
+    },
+    "elem_c": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "c"
+        },
+        "p": {
+          "$ref": "#/definitions/node"
+        },
+        "n": {
+          "$ref": "#/definitions/node"
+        },
+        "name": {
+          "$ref": "#/definitions/name"
+        },
+        "c": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "r_esr": {
+          "type": "number",
+          "minimum": 0
+        },
+        "v_init": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "p",
+        "n",
+        "c"
+      ]
+    },
+    "elem_l": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "l"
+        },
+        "p": {
+          "$ref": "#/definitions/node"
+        },
+        "n": {
+          "$ref": "#/definitions/node"
+        },
+        "name": {
+          "$ref": "#/definitions/name"
+        },
+        "l": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "r_ser": {
+          "type": "number",
+          "minimum": 0
+        },
+        "i_init": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "p",
+        "n",
+        "l"
+      ]
+    },
+    "elem_switch": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "switch"
+        },
+        "d": {
+          "$ref": "#/definitions/node"
+        },
+        "s": {
+          "$ref": "#/definitions/node"
+        },
+        "name": {
+          "$ref": "#/definitions/name"
+        },
+        "mod_ch": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 7
+        },
+        "pin": {
+          "type": "string",
+          "enum": [
+            "A_H",
+            "A_L",
+            "B_H",
+            "B_L"
+          ]
+        },
+        "g_on": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "g_off": {
+          "type": "number",
+          "minimum": 0
+        },
+        "bleeder_g": {
+          "type": "number",
+          "minimum": 0
+        },
+        "coss_f": {
+          "type": "number",
+          "minimum": 0
+        },
+        "coss_table": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/definitions/coss_point"
+          }
+        },
+        "body_vf": {
+          "type": "number",
+          "minimum": 0
+        },
+        "body_g_on": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "body_g_off": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "d",
+        "s",
+        "mod_ch",
+        "pin"
+      ],
+      "description": "Gate-driven switch alias of mosfet (same stamping and body diode)."
+    },
+    "elem_relay": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Time-closed relay/switch alias of resistor_step: r_open before t_close_s, r_closed after.",
+      "required": [
+        "type",
+        "p",
+        "n",
+        "r_open",
+        "r_closed",
+        "t_close_s"
+      ],
+      "properties": {
+        "type": {
+          "const": "relay"
+        },
+        "name": {
+          "$ref": "#/definitions/name"
+        },
+        "p": {
+          "$ref": "#/definitions/node"
+        },
+        "n": {
+          "$ref": "#/definitions/node"
+        },
+        "r_open": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "r_closed": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "t_close_s": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

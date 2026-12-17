@@ -1,0 +1,39 @@
+{
+  "$schema": "../../sim_spec.schema.json",
+  "schema": "sim_ys.sim_spec.v1",
+  "project_name": "template_boost_async_12v_to_24v",
+  "topology": "asynchronous_boost_mna",
+  "runner": {
+    "kind": "mna_demo",
+    "entrypoint": "examples/mna_netlist_runner.c",
+    "config_path": "user_config/templates/boost/netlist.json"
+  },
+  "locked_hardware": {
+    "elements.0.v": { "value": 12, "unit": "V", "description": "Nominal DC input" },
+    "elements.1.l0": { "value": 0.0001, "unit": "H", "description": "Boost inductance" },
+    "dsp_bindings.clock_hz": { "value": 200000000, "unit": "Hz" },
+    "dsp_bindings.modulators.0.max_pwm_count": { "value": 1000, "unit": "count" },
+    "dsp_bindings.adc.0.phys_span": { "value": 40, "unit": "V" }
+  },
+  "tunable_surface": [
+    { "path": "control.kp", "kind": "config_param", "min": 0.004, "max": 0.012, "unit": "duty/V", "description": "Voltage-loop proportional gain" },
+    { "path": "control.ki", "kind": "config_param", "min": 20, "max": 30, "unit": "duty/(V*s)", "description": "Voltage-loop integral gain" }
+  ],
+  "scenarios": [
+    {
+      "id": "nominal",
+      "mode": "closed-loop",
+      "overrides": {},
+      "t_stop_s": 0.0006,
+      "steady_window_s": [0.0004, 0.0006],
+      "description": "Precharged 12 V -> 24 V / 1 A steady-state slice with voltage-mode PI at 100 kHz"
+    }
+  ],
+  "assertions": [
+    { "id": "shoot_through", "metric": "shoot_through", "op": "==", "limit": 0, "severity": "hard", "unit": "samples" },
+    { "id": "isr_overruns", "metric": "isr_overruns", "op": "==", "limit": 0, "severity": "hard", "unit": "count" },
+    { "id": "vout_mean", "metric": "vout_mean", "op": "between", "min": 23.6, "max": 24.4, "severity": "hard", "unit": "V" },
+    { "id": "vout_p2p", "metric": "vout_p2p", "op": "<=", "limit": 0.3, "severity": "hard", "unit": "V" }
+  ],
+  "notes": "Steady-state starter. The netlist precharges Lb i_init=2.067 A, Cout v_init=23.97 V and PWM init_pcmd=0.5155 so the 0.6 ms run has no start-up transient. For the 0 -> 24 V soft-start, see configs/boost_mna_netlist.json and topologies/boost_mna/sim_spec.json."
+}

@@ -1,6 +1,6 @@
 # SIM_YS MCP
 
-Run the local stdio server from the extracted R21 folder with Python
+Run the local stdio server from a trusted full SIM_YS source checkout with Python
 3.10 or later. Install the optional MCP dependencies and start the stable CLI
 entrypoint; no separate MCP SDK is required. The simulation tools use the
 existing C runner build workflow.
@@ -14,11 +14,17 @@ pip install -e '.[mcp]'
 sim-ys mcp
 ```
 
-With dependencies installed, this edition exposes 15 tools. The seven System SIL
-tools are `sim_capabilities`, `sim_project_inspect`, `sim_system_prepare`,
-`sim_system_run`, `sim_inspect_event`, `sim_system_explore` and `sim_system_handoff`.
-See [registration](../../DC/SYSTEM_SIL_R19.md) and [exploration](../../DC/SYSTEM_SIL_R20_R21.md).
-Set `SIM_YS_DISABLE_SIL=1` only for compatibility with the eight base tools.
+Discover tools with `tools/list`. For System SIL, start with `sim_capabilities({})`.
+Match the user-specified firmware alias. On `outcome=OK`, copy
+`data.intake.arguments`, fill the listed `needs` and call `data.intake.tool`.
+Python clients can use `tools.sil_service.client.next_call(response, **answers)`
+to construct `tools/call` parameters from the full `sil.v1` response without
+retyping hashes. If no tool is suggested, resolve the local prerequisite or inspect
+the result. Never infer permission from an alias. See the workspace setup,
+evidence limits and fallback for older clients in
+[System SIL R19](../../DC/SYSTEM_SIL_R19.md). The public edition deliberately
+continues to expose only the original eight tools. Set `SIM_YS_DISABLE_SIL=1`
+only to exercise the legacy eight-tool compatibility route.
 
 ## Client registration
 

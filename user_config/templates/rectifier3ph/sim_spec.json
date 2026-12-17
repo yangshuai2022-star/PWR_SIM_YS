@@ -1,0 +1,92 @@
+{
+  "$schema": "../../sim_spec.schema.json",
+  "schema": "sim_ys.sim_spec.v1",
+  "project_name": "template_three_phase_six_pulse_rectifier",
+  "topology": "three_phase_six_pulse_diode_rectifier_mna",
+  "runner": {
+    "kind": "mna_demo",
+    "entrypoint": "examples/mna_netlist_runner.c",
+    "config_path": "user_config/templates/rectifier3ph/netlist.json"
+  },
+  "locked_hardware": {
+    "elements.0.v_peak": {
+      "value": 325.0,
+      "unit": "V",
+      "description": "Phase-to-neutral peak voltage (230 Vrms)"
+    },
+    "elements.0.freq_hz": {
+      "value": 50.0,
+      "unit": "Hz",
+      "description": "Line frequency"
+    },
+    "elements.3.l": {
+      "value": 0.001,
+      "unit": "H",
+      "description": "Phase A line inductance"
+    },
+    "elements.12.c": {
+      "value": 0.001,
+      "unit": "F",
+      "description": "DC-link capacitance"
+    }
+  },
+  "tunable_surface": [
+    {
+      "path": "elements.13.r",
+      "kind": "config_param",
+      "min": 200.0,
+      "max": 500.0,
+      "unit": "ohm",
+      "description": "DC load resistance"
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "nominal",
+      "mode": "open-loop",
+      "overrides": {},
+      "t_stop_s": 0.02,
+      "steady_window_s": [
+        0.015,
+        0.02
+      ],
+      "description": "Precharged 230 Vrms/50 Hz three-phase six-pulse diode bridge into 1 mF // 300 ohm load"
+    }
+  ],
+  "assertions": [
+    {
+      "id": "shoot_through",
+      "metric": "shoot_through",
+      "op": "==",
+      "limit": 0,
+      "severity": "hard",
+      "unit": "samples"
+    },
+    {
+      "id": "isr_overruns",
+      "metric": "isr_overruns",
+      "op": "==",
+      "limit": 0,
+      "severity": "hard",
+      "unit": "count"
+    },
+    {
+      "id": "vout_mean",
+      "metric": "vout_mean",
+      "op": "between",
+      "min": 490.0,
+      "max": 540.0,
+      "severity": "hard",
+      "unit": "V"
+    },
+    {
+      "id": "vout_p2p",
+      "metric": "vout_p2p",
+      "op": "<=",
+      "limit": 35.0,
+      "severity": "hard",
+      "unit": "V"
+    }
+  ],
+  "notes": "Open-loop three-phase diode rectifier slice. No dsp_bindings/control; the source neutral and DC return share ground (4-wire equivalent). Precharged DC link 540 V avoids a long start-up transient. For an active front end / Vienna rectifier, replace diodes with controlled switches and add phase-shifted gate modulation in a future topology."
+}

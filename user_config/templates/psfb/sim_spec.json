@@ -1,0 +1,46 @@
+{
+  "$schema": "../../sim_spec.schema.json",
+  "schema": "sim_ys.sim_spec.v1",
+  "project_name": "template_psfb_400v_to_12v",
+  "topology": "phase_shifted_full_bridge_mna",
+  "runner": {
+    "kind": "mna_demo",
+    "entrypoint": "examples/mna_netlist_runner.c",
+    "config_path": "user_config/templates/psfb/netlist.json"
+  },
+  "locked_hardware": {
+    "elements.0.v": { "value": 400.0, "unit": "V", "description": "Nominal primary DC bus" },
+    "elements.7.ratio": { "value": 0.0625, "unit": "1", "description": "Transformer turns ratio" },
+    "elements.7.l_mag": { "value": 0.001, "unit": "H", "description": "Transformer magnetizing inductance" },
+    "elements.9.l": { "value": 2e-05, "unit": "H", "description": "Output filter inductor" },
+    "elements.10.c": { "value": 0.0022, "unit": "F", "description": "Output capacitor" },
+    "elements.11.r": { "value": 0.48, "unit": "ohm", "description": "Nominal 300 W load at 12 V" },
+    "dsp_bindings.clock_hz": { "value": 200000000, "unit": "Hz" },
+    "dsp_bindings.modulators.0.max_pwm_count": { "value": 1000, "unit": "count" },
+    "dsp_bindings.modulators.0.red_counts_a": { "value": 20, "unit": "count" },
+    "dsp_bindings.modulators.0.fed_counts_a": { "value": 20, "unit": "count" },
+    "dsp_bindings.modulators.0.red_counts_b": { "value": 20, "unit": "count" },
+    "dsp_bindings.modulators.0.fed_counts_b": { "value": 20, "unit": "count" }
+  },
+  "tunable_surface": [
+    { "path": "control.kp", "kind": "config_param", "min": 0.01, "max": 0.05, "unit": "phase_shift/V", "description": "Phase-shift proportional gain" },
+    { "path": "control.ki", "kind": "config_param", "min": 2.0, "max": 20.0, "unit": "phase_shift/(V*s)", "description": "Phase-shift integral gain" }
+  ],
+  "scenarios": [
+    {
+      "id": "nominal",
+      "mode": "closed-loop",
+      "overrides": {},
+      "t_stop_s": 0.0006,
+      "steady_window_s": [0.0004, 0.0006],
+      "description": "Precharged 400 V -> 12 V / 300 W steady-state slice with voltage_ps_pi at 100 kHz"
+    }
+  ],
+  "assertions": [
+    { "id": "shoot_through", "metric": "shoot_through", "op": "==", "limit": 0, "severity": "hard", "unit": "samples" },
+    { "id": "isr_overruns", "metric": "isr_overruns", "op": "==", "limit": 0, "severity": "hard", "unit": "count" },
+    { "id": "vout_mean", "metric": "vout_mean", "op": "between", "min": 11.6, "max": 12.4, "severity": "hard", "unit": "V" },
+    { "id": "vout_p2p", "metric": "vout_p2p", "op": "<=", "limit": 0.5, "severity": "hard", "unit": "V" }
+  ],
+  "notes": "Derived from the independent TIDM-02000 PSFB demonstration (demo/ti_digitalpower_sdk/tidm_02000_psfb). This starter uses the generic voltage_ps_pi controller instead of the demo's feedforward runner, and precharges Lout=24.75 A and Cout=11.86 V for a 0.6 ms steady-state slice. The 8 ms demo reaches 11.86 V / 0.048 V p2p in its 6-8 ms window."
+}

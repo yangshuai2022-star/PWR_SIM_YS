@@ -28,7 +28,10 @@ static const struct {
     {"mode_change", "user"},
     {"custom", "user"},
     {"adc_trigger_overrun", "adc"},
-    {"adc_schedule_failure", "adc"}
+    {"adc_schedule_failure", "adc"},
+    {"isr_preempt", "pie"},
+    {"shared_race", "pie"},
+    {"flight_trigger", "flight"}
 };
 
 void dsp_event_trace_init(DspEventTrace *tr)
@@ -190,12 +193,15 @@ size_t dsp_event_trace_format_json(const DspEventTrace *tr, char *buf, size_t ca
         ",\"adc_trigger_overruns\":%" PRIu64 ",\"adc_schedule_failures\":%" PRIu64
         ",\"comp_trips\":%" PRIu64 ",\"cbc_trips\":%" PRIu64
         ",\"ost_trips\":%" PRIu64 ",\"isr_overruns\":%" PRIu64
+        ",\"isr_preemptions\":%" PRIu64 ",\"shared_races\":%" PRIu64
+        ",\"flight_triggers\":%" PRIu64
         ",\"user_events\":%" PRIu64 ",\"total_events\":%" PRIu64
         ",\"dropped_events\":%" PRIu64 "},\"events\":[",
         s->duty_updates, s->duty_high_clamps, s->duty_low_clamps, s->adc_samples,
         s->adc_clip_high, s->adc_clip_low, s->adc_trigger_overruns,
         s->adc_schedule_failures, s->comp_trips, s->cbc_trips,
-        s->ost_trips, s->isr_overruns, s->user_events, s->total_events, s->dropped_events);
+        s->ost_trips, s->isr_overruns, s->isr_preemptions, s->shared_races,
+        s->flight_triggers, s->user_events, s->total_events, s->dropped_events);
     if (header_len < 0 || (size_t)header_len >= cap ||
         cap - (size_t)header_len < sizeof("]}")) {
         buf[0] = '\0';

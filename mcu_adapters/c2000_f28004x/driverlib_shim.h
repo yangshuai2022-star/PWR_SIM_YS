@@ -9,6 +9,18 @@
 extern "C" {
 #endif
 
+/* Wire C28x DINT/EINT intrinsics and shared-variable instrumentation to active DspSubsystem */
+#undef DINT
+#undef EINT
+#define DINT dsp_cpu_dint_active()
+#define EINT dsp_cpu_eint_active()
+
+#define SIM_C2000_IER_ENABLE(mask)         dsp_cpu_enable_ier_active((uint16_t)(mask))
+#define SIM_C2000_IER_DISABLE(mask)        dsp_cpu_disable_ier_active((uint16_t)(mask))
+#define SIM_C2000_SHARED_READ(id, tag)     dsp_shared_read_active((uint32_t)(id), (tag))
+#define SIM_C2000_SHARED_WRITE(id, tag)    dsp_shared_write_active((uint32_t)(id), (tag))
+#define SIM_C2000_FLIGHT_TRIGGER(id, tag)  dsp_flight_recorder_trigger_active((uint32_t)(id), (tag))
+
 #define EPWM1_BASE       0x00004000U
 #define EPWM2_BASE       0x00004100U
 #define EPWM3_BASE       0x00004200U
@@ -24,6 +36,9 @@ extern "C" {
 #define CMPSS3_BASE      0x00005CC0U
 #define CMPSS4_BASE      0x00005CE0U
 #define XBAR_BASE        0x00007920U
+#define CPUTIMER0_BASE   0x00000C00U
+#define CPUTIMER1_BASE   0x00000C08U
+#define CPUTIMER2_BASE   0x00000C10U
 
 typedef enum {
     EPWM_COUNTER_MODE_UP = 0, EPWM_COUNTER_MODE_UP_DOWN = 2
@@ -84,6 +99,7 @@ typedef enum {
 } ADC_Channel;
 typedef enum {
     ADC_TRIGGER_SW_ONLY = 0,
+    ADC_TRIGGER_CPU1_TINT0 = 1, ADC_TRIGGER_CPU1_TINT1 = 2, ADC_TRIGGER_CPU1_TINT2 = 3,
     ADC_TRIGGER_EPWM1_SOCA = 5, ADC_TRIGGER_EPWM1_SOCB,
     ADC_TRIGGER_EPWM2_SOCA, ADC_TRIGGER_EPWM2_SOCB,
     ADC_TRIGGER_EPWM3_SOCA, ADC_TRIGGER_EPWM3_SOCB,
@@ -134,6 +150,7 @@ enum {
     SIM_F28004X_ADC_A = 0, SIM_F28004X_ADC_C = 1, SIM_F28004X_ADC_B = 2,
     SIM_F28004X_SOC_COUNT = 16, SIM_F28004X_ADC_INT_COUNT = 4,
     SIM_F28004X_CMPSS_COUNT = 4, SIM_F28004X_XBAR_TRIP_COUNT = 8,
+    SIM_F28004X_TIMER_COUNT = 3,
     SIM_F28004X_UNMAPPED = 255
 };
 
@@ -145,6 +162,7 @@ typedef struct {
     uint8_t cmp[SIM_F28004X_CMPSS_COUNT][2];
     uint8_t dac[SIM_F28004X_CMPSS_COUNT][2];
     DspCompConfig comp_input[SIM_F28004X_CMPSS_COUNT][2];
+    uint8_t timer[SIM_F28004X_TIMER_COUNT];
     double sysclk_hz;
     double vdda_v;
     double vdac_v;
@@ -183,7 +201,33 @@ typedef struct {
     uint8_t source;
     uint8_t enabled;
     uint8_t flag;
+    uint8_t has_prio;
+    uint8_t priority;
+    uint16_t ier_bit;
 } SimF28004xAdcInt;
+
+typedef struct {
+    uint32_t period_counts;
+    uint16_t prescaler;
+    uint8_t running;
+    uint8_t irq_enabled;
+    uint8_t overflow_flag;
+    uint8_t has_prio;
+    uint8_t priority;
+    uint16_t ier_bit;
+    double delay_s;
+    void (*isr)(void *user);
+    void *user;
+} SimF28004xTimer;
+
+typedef struct {
+    void (*isr)(void *user);
+    void *user;
+    double delay_s;
+    uint8_t priority;
+    uint16_t ier_bit;
+    uint8_t bound;
+} SimF28004xTzInt;
 
 typedef struct {
     DspSubsystem *dsp;
@@ -194,9 +238,14 @@ typedef struct {
     uint16_t soc_sample_window[SIM_F28004X_ADC_COUNT][SIM_F28004X_SOC_COUNT];
     SimF28004xAdcInt adc_int[SIM_F28004X_ADC_COUNT][SIM_F28004X_ADC_INT_COUNT];
     SimF28004xAdcInt *adc_int_owner[DSP_MAX_ADC_INTS];
+    SimF28004xTimer timers[SIM_F28004X_TIMER_COUNT];
+    SimF28004xTimer *timer_owner[DSP_MAX_TIMERS];
+    SimF28004xTzInt tz_int[SIM_F28004X_EPWM_COUNT];
     uint8_t xbar_enabled[SIM_F28004X_XBAR_TRIP_COUNT];
     uint8_t xbar_configured[SIM_F28004X_XBAR_TRIP_COUNT];
     uint8_t xbar_or_low[SIM_F28004X_XBAR_TRIP_COUNT];
+    uint8_t pie_preempt_enabled;
+    uint8_t pie_auto_nest_eint;
     const char *error;
     int ready;
 } SimF28004xContext;
@@ -204,12 +253,22 @@ typedef struct {
 extern const uint32_t sim_f28004x_pwm_bases[SIM_F28004X_EPWM_COUNT];
 extern const uint32_t sim_f28004x_adc_result_bases[SIM_F28004X_ADC_COUNT];
 extern const uint32_t sim_f28004x_cmpss_bases[SIM_F28004X_CMPSS_COUNT];
+extern const uint32_t sim_f28004x_timer_bases[SIM_F28004X_TIMER_COUNT];
 
 void sim_f28004x_init(SimF28004xContext *ctx, DspSubsystem *dsp);
 SimF28004xContext *sim_f28004x_bind(SimF28004xContext *ctx);
 int sim_f28004x_apply_config(SimF28004xContext *ctx);
 int sim_f28004x_bind_adc_isr(SimF28004xContext *ctx, uint32_t base, ADC_IntNumber interrupt,
                             double delay_s, void (*isr)(void *user), void *user);
+int sim_f28004x_bind_timer_isr(SimF28004xContext *ctx, uint32_t timer_base,
+                               double delay_s, void (*isr)(void *user), void *user);
+int sim_f28004x_bind_tz_isr(SimF28004xContext *ctx, uint32_t epwm_base,
+                            double delay_s, void (*isr)(void *user), void *user);
+int sim_f28004x_enable_pie_preemption(SimF28004xContext *ctx, int auto_nest_eint);
+int sim_f28004x_set_adc_isr_priority(SimF28004xContext *ctx, uint32_t base,
+                                     ADC_IntNumber interrupt, uint8_t priority, uint16_t ier_bit);
+int sim_f28004x_set_timer_isr_priority(SimF28004xContext *ctx, uint32_t timer_base,
+                                       uint8_t priority, uint16_t ier_bit);
 
 void EPWM_setTimeBasePeriod(uint32_t base, uint16_t period);
 uint16_t EPWM_getTimeBasePeriod(uint32_t base);
@@ -263,6 +322,23 @@ void CMPSS_configRamp(uint32_t base, uint16_t maxRampVal, uint16_t decrementVal,
 void XBAR_setEPWMMuxConfig(XBAR_TripNum trip, XBAR_EPWMMuxConfig muxConfig);
 void XBAR_enableEPWMMux(XBAR_TripNum trip, uint32_t muxes);
 void XBAR_disableEPWMMux(XBAR_TripNum trip, uint32_t muxes);
+
+/* CPUTimer & PIE Interrupt DriverLib shims:
+   Hardware period is (periodCount + 1) * (prescaler + 1) / sysclk_hz. */
+void CPUTimer_setPeriod(uint32_t base, uint32_t periodCount);
+void CPUTimer_setPreScaler(uint32_t base, uint16_t prescaler);
+void CPUTimer_stopTimer(uint32_t base);
+void CPUTimer_startTimer(uint32_t base);
+void CPUTimer_reloadTimerCounter(uint32_t base);
+void CPUTimer_enableInterrupt(uint32_t base);
+void CPUTimer_disableInterrupt(uint32_t base);
+bool CPUTimer_getTimerOverflowStatus(uint32_t base);
+void CPUTimer_clearOverflowFlag(uint32_t base);
+
+bool Interrupt_enableMaster(void);
+bool Interrupt_disableMaster(void);
+void Interrupt_enablePIEGroup(uint16_t groupMask);
+void Interrupt_disablePIEGroup(uint16_t groupMask);
 
 #ifdef __cplusplus
 }

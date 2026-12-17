@@ -943,7 +943,7 @@ def launch_companion(
     if app is None:
         app = ScopeApplication(sys.argv[:1])
     app.setApplicationName("SIM_YS AI Companion")
-    pg.setConfigOptions(foreground="#b9cadb", antialias=False)
+    pg.setConfigOptions(foreground="#b9cadb", antialias=True)
     win = CompanionWindow(project_dir=project_dir, repo_root=repo_root, cpu=cpu)
     win.show()
     return app.exec()
