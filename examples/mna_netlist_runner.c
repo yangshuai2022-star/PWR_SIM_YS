@@ -740,6 +740,7 @@ int main(int argc, char **argv)
         results[i] = 1;
     }
 
+    int job_i;
 #ifdef _OPENMP
     int threads = opt.threads;
     if (threads <= 0) {
@@ -749,8 +750,8 @@ int main(int argc, char **argv)
     if (threads > 0) omp_set_num_threads(threads);
 #pragma omp parallel for schedule(dynamic)
 #endif
-    for (size_t i = 0; i < count; ++i) {
-        results[i] = run_one_netlist(&jobs[i], summaries[i], 1024u);
+    for (job_i = 0; job_i < (int)count; ++job_i) {
+        results[job_i] = run_one_netlist(&jobs[job_i], summaries[job_i], 1024u);
     }
 
     int rc = 0;

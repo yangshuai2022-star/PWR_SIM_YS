@@ -60,6 +60,9 @@ def _netlist(scenario: str) -> dict:
              "c": 52.7e-9 * 1.33 * 1.33, "r_esr": 0.01, "v_init": 0.0},
             {"type": "resistor", "name": "RsecReturn", "p": "sec_return",
              "n": "recv_b", "r": 0.01},
+            # Reference the floating secondary common mode while the rectifier is off.
+            {"type": "capacitor", "name": "CsecCommonMode", "p": "recv_a", "n": "0",
+             "c": 1e-9, "r_esr": 0.0, "v_init": 0.0},
         ]
     else:
         elements += [
