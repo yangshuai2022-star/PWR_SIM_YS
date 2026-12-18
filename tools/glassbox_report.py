@@ -107,6 +107,16 @@ def _resolve_inputs(target: Path, spec_path: Path | None = None) -> tuple[dict, 
         if sp.is_file():
             spec = _read_json(sp)
             spec_dir = sp.parent
+    if spec is None and spec_path is None:
+        for fallback_dir in (base, base.parent, base.parent.parent):
+            cand = fallback_dir / "sim_spec.json"
+            if cand.is_file():
+                try:
+                    spec = _read_json(cand)
+                    spec_dir = cand.parent
+                    break
+                except (OSError, ValueError):
+                    pass
     return summary, base, diagnoses, spec, spec_dir
 
 
@@ -454,7 +464,14 @@ def generate_glassbox_report(
         except (OSError, ValueError):
             plugin_dir = None
 
-    search_dirs = [base, spec_dir, cfg_path.parent if cfg_path else None, plugin_dir]
+    search_dirs = [
+        base,
+        spec_dir,
+        cfg_path.parent if cfg_path else None,
+        plugin_dir,
+        base.parent,
+        base.parent.parent,
+    ]
     confirmation = _discover_json_artifact(confirmation_path, "param_confirmation.json", search_dirs)
     ctrl_prov = _discover_json_artifact(controller_provenance_path, "controller_provenance.json", search_dirs)
 

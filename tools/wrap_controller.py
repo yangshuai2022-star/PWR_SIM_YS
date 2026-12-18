@@ -76,6 +76,9 @@ def _generate_wrapper_c(
     il_ch: int,
     u_min: float,
     u_max: float,
+    output_target: str = "pwm",
+    dac_ch: int = 0,
+    max_duty: float = 0.85,
 ) -> str:
     il_read = (
         f"    if (adc != NULL && adc->channel_count > (size_t){il_ch}) {{ g_il = adc->values[{il_ch}]; }}\n"
@@ -94,11 +97,36 @@ def _generate_wrapper_c(
     else:
         state_decl = ""
         reset_body = f"    {reset_fn}();\n" if reset_fn else ""
-        call_expr = f"{run_fn}(g_vref, g_vout)" if signature == "vref_vout" else f"{run_fn}(g_vref - g_vout)"
+        if signature == "vref_vout_il":
+            call_expr = f"{run_fn}(g_vref, g_vout, g_il)"
+        elif signature == "vref_vout":
+            call_expr = f"{run_fn}(g_vref, g_vout)"
+        else:
+            call_expr = f"{run_fn}(g_vref - g_vout)"
         step_body = (
             f"    double y_out = {call_expr};\n"
             f"    if (y_out > {u_max:.17g}) {{ y_out = {u_max:.17g}; }}\n"
             f"    if (y_out < {u_min:.17g}) {{ y_out = {u_min:.17g}; }}\n"
+        )
+
+    if output_target == "dac":
+        out_body = (
+            f"        out->dac_count = (size_t){dac_ch + 1};\n"
+            f"        out->dac_v[{dac_ch}] = y_out;\n"
+        )
+    elif output_target == "pwm_and_dac":
+        out_body = (
+            "        out->pwm_count = 1u;\n"
+            f"        out->duty[0] = {max_duty:.17g};\n"
+            "        out->gate_enable[0] = 1u;\n"
+            f"        out->dac_count = (size_t){dac_ch + 1};\n"
+            f"        out->dac_v[{dac_ch}] = y_out;\n"
+        )
+    else:
+        out_body = (
+            "        out->pwm_count = 1u;\n"
+            "        out->duty[0] = y_out;\n"
+            "        out->gate_enable[0] = 1u;\n"
         )
 
     return (
@@ -138,9 +166,7 @@ def _generate_wrapper_c(
         "    (void)time_s;\n"
         f"{step_body}"
         "    if (out != NULL) {\n"
-        "        out->pwm_count = 1u;\n"
-        "        out->duty[0] = y_out;\n"
-        "        out->gate_enable[0] = 1u;\n"
+        f"{out_body}"
         "    }\n"
         "}\n\n"
         "static const SimControllerVTable g_wrapped_vt = {\n"
@@ -177,6 +203,24 @@ def _attach_to_netlist(netlist_path: Path, plugin_binary: Path) -> str:
     return str(netlist_path.resolve())
 
 
+def _infer_default_il_ch(attach_netlist: Path | None, signature: str, il_ch: int | None) -> int:
+    if il_ch is not None:
+        return il_ch
+    if signature == "vref_vout_il":
+        return 2
+    if attach_netlist is not None:
+        nl_path = attach_netlist.expanduser().resolve()
+        if nl_path.is_file():
+            try:
+                doc = json.loads(nl_path.read_text(encoding="utf-8"))
+                adcs = ((doc.get("dsp_bindings") or {}).get("adc")) if isinstance(doc, dict) else None
+                if isinstance(adcs, list) and len(adcs) >= 2:
+                    return 2
+            except (OSError, ValueError):
+                pass
+    return -1
+
+
 def wrap_controller(
     *,
     header: Path,
@@ -190,9 +234,12 @@ def wrap_controller(
     plugin_name: str | None = None,
     vout_ch: int = 0,
     vref_ch: int = 1,
-    il_ch: int = -1,
+    il_ch: int | None = None,
     u_min: float = 0.02,
     u_max: float = 0.90,
+    output_target: str = "pwm",
+    dac_ch: int = 0,
+    max_duty: float = 0.85,
     attach_netlist: Path | None = None,
     build: bool = True,
 ) -> dict[str, Any]:
@@ -206,6 +253,11 @@ def wrap_controller(
 
     if mode == "custom_fn" and not run_fn:
         raise ValueError("--run-fn is required when --mode custom_fn")
+    if output_target not in ("pwm", "dac", "pwm_and_dac"):
+        raise ValueError(f"Unsupported output_target {output_target!r} (expected pwm, dac, or pwm_and_dac)")
+    if dac_ch < 0 or dac_ch >= 8:
+        raise ValueError("dac_ch must be in 0..7")
+    eff_il_ch = _infer_default_il_ch(attach_netlist, signature, il_ch)
     if mode == "user_ctrl":
         run_sym = "USER_CTRL_Run"
         reset_sym: str | None = "USER_CTRL_Reset"
@@ -227,9 +279,12 @@ def wrap_controller(
         signature=signature,
         vout_ch=vout_ch,
         vref_ch=vref_ch,
-        il_ch=il_ch,
+        il_ch=eff_il_ch,
         u_min=u_min,
         u_max=u_max,
+        output_target=output_target,
+        dac_ch=dac_ch,
+        max_duty=max_duty,
     )
     wrapper_c.write_text(wrapper_text, encoding="utf-8")
 
@@ -287,9 +342,12 @@ def wrap_controller(
         "signal_mapping": {
             "vout_ch": vout_ch,
             "vref_ch": vref_ch,
-            "il_ch": il_ch,
+            "il_ch": eff_il_ch,
             "u_min": u_min,
             "u_max": u_max,
+            "output_target": output_target,
+            "dac_ch": dac_ch,
+            "max_duty": max_duty,
         },
         "attached_netlist": attached,
     }
@@ -305,8 +363,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mode", choices=("user_ctrl", "custom_fn"), default="user_ctrl")
     parser.add_argument("--run-fn", default="USER_CTRL_Run", help="Step function name (for --mode custom_fn)")
     parser.add_argument("--reset-fn", default=None, help="Optional reset function name (for --mode custom_fn)")
-    parser.add_argument("--signature", choices=("vref_vout", "err"), default="vref_vout",
-                        help="Custom run function argument convention")
+    parser.add_argument("--signature", choices=("vref_vout", "vref_vout_il", "err"), default="vref_vout",
+                        help="Custom run function argument convention (vref_vout_il for dual-loop/current control)")
     parser.add_argument("--extra-src", dest="extra_srcs", action="append", default=[], type=Path,
                         help="Additional user .c source file(s) to compile (repeatable)")
     parser.add_argument("-I", "--include-dir", dest="include_dirs", action="append", default=[], type=Path,
@@ -314,9 +372,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--name", help="Plugin identifier (default: derived from header filename)")
     parser.add_argument("--vout-ch", type=int, default=0)
     parser.add_argument("--vref-ch", type=int, default=1)
-    parser.add_argument("--il-ch", type=int, default=-1)
+    parser.add_argument("--il-ch", type=int, default=None,
+                        help="Inductor/current ADC slot in SimAdcFrame (auto-defaults to 2 for vref_vout_il or multi-ADC netlist)")
     parser.add_argument("--u-min", type=float, default=0.02)
     parser.add_argument("--u-max", type=float, default=0.90)
+    parser.add_argument("--output-target", choices=("pwm", "dac", "pwm_and_dac"), default="pwm",
+                        help="Actuation target: pwm (VMC/avg current), dac (PCMC peak-current ref), or pwm_and_dac")
+    parser.add_argument("--dac-ch", type=int, default=0, help="DAC channel 0..7 when --output-target uses dac")
+    parser.add_argument("--max-duty", type=float, default=0.85, help="PWM duty clamp when --output-target=pwm_and_dac")
     parser.add_argument("--attach-netlist", type=Path, help="Set control.kind='sil_plugin' & plugin_path in netlist.json")
     parser.add_argument("--no-build", action="store_true", help="Generate wrapper C & provenance only")
     parser.add_argument("--json", action="store_true", help="Print JSON summary")
@@ -338,6 +401,9 @@ def main(argv: list[str] | None = None) -> int:
             il_ch=args.il_ch,
             u_min=args.u_min,
             u_max=args.u_max,
+            output_target=args.output_target,
+            dac_ch=args.dac_ch,
+            max_duty=args.max_duty,
             attach_netlist=args.attach_netlist,
             build=not args.no_build,
         )

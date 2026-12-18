@@ -2,9 +2,9 @@
   "$schema": "../../mna_netlist.schema.json",
   "schema": "sim_ys.mna_netlist.v1",
   "name": "template_three_phase_two_level_inverter",
-  "description": "Open-loop three-phase two-level inverter: 200 V DC, three half-bridges, 100 kHz PWM with 0/120/240 deg carrier phase, star RL load (1 mH + 2 ohm per phase). Probes include line-line Vab and phase-A current.",
+  "description": "Closed-loop three-phase two-level inverter: 200 V DC, three half-bridges, 100 kHz PWM with 0/120/240 deg carrier phase, star RL load (1 mH + 2 ohm per phase), and sampled 3-phase SPWM current-amplitude PI loop.",
   "simulation": {
-    "t_stop_s": 0.0005,
+    "t_stop_s": 0.002,
     "sample_period_s": 1e-06,
     "rtol": 1e-05,
     "max_step_s": 5e-06
@@ -54,7 +54,63 @@
           "prescale": 1
         }
       }
+    ],
+    "adc": [
+      {
+        "soc_id": 0,
+        "sig_id": 0,
+        "mod_ch": 0,
+        "trigger": "soca",
+        "acq_time_s": 1e-7,
+        "conv_delay_s": 3e-7,
+        "v_ref_v": 3.3,
+        "phys_span": 80.0,
+        "zero_pu": 0.5,
+        "adc_bits": 12,
+        "input_is_phys": true
+      },
+      {
+        "soc_id": 1,
+        "sig_id": 1,
+        "mod_ch": 0,
+        "trigger": "soca",
+        "acq_time_s": 1e-7,
+        "conv_delay_s": 3.2e-7,
+        "v_ref_v": 3.3,
+        "phys_span": 80.0,
+        "zero_pu": 0.5,
+        "adc_bits": 12,
+        "input_is_phys": true
+      },
+      {
+        "soc_id": 2,
+        "sig_id": 2,
+        "mod_ch": 0,
+        "trigger": "soca",
+        "acq_time_s": 1e-7,
+        "conv_delay_s": 3.4e-7,
+        "v_ref_v": 3.3,
+        "phys_span": 80.0,
+        "zero_pu": 0.5,
+        "adc_bits": 12,
+        "input_is_phys": true
+      }
     ]
+  },
+  "control": {
+    "kind": "threephase_spwm_pi",
+    "mod_ch": 0,
+    "soc_id": 0,
+    "ref_v": 12.0,
+    "start_ref_v": 0.0,
+    "softstart_s": 0.0004,
+    "f_out_hz": 1000.0,
+    "kp": 0.015,
+    "ki": 120.0,
+    "u_min": 0.0,
+    "u_max": 0.90,
+    "u_init": 0.0,
+    "exec_delay_s": 4e-6
   },
   "elements": [
     {
@@ -153,6 +209,11 @@
       "n": "0",
       "r": 1000000.0
     }
+  ],
+  "signals": [
+    { "sig_id": 0, "kind": "elem_i", "elem": "La", "gain": 1.0, "offset": 0.0 },
+    { "sig_id": 1, "kind": "elem_i", "elem": "Lb", "gain": 1.0, "offset": 0.0 },
+    { "sig_id": 2, "kind": "elem_i", "elem": "Lc", "gain": 1.0, "offset": 0.0 }
   ],
   "probes": [
     {

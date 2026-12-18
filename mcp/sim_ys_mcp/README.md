@@ -92,6 +92,7 @@ eight-tool route).
 | `sim_describe_topology` | Return per-topology parameter schema (`core` / `topology` / `optional`) and engineer prompt questions. |
 | `sim_init_topology` | Instantiate a parameterized MNA topology with `topology.svg` and `param_confirmation.md` / `.json`. |
 | `sim_import_header` | Read-only extract C firmware `.h` constants with `file:line` provenance, optional scaffold, and drift audit. |
+| `sim_wrap_controller` | Wrap unmodified user C controller `.h`/`.c` into a `sil_abi` plugin with `file:line` + SHA-256 provenance and optional netlist attach. |
 
 Start with `sim_validate` and pass the absolute path to
 `user_config/projects/demo_buck_48v12v` as `project_dir`. Then call

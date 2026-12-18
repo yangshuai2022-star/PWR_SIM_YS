@@ -101,9 +101,10 @@ def _list_templates() -> int:
         print(f"  {kind:<{width}}  {_template_summary(kind, directory)}")
     print()
     print("Usage:")
-    print("  sim-ys init-topology <kind> <target_dir> [--force] [--validate]")
+    print("  sim-ys init-topology --describe <kind|all>")
+    print("  sim-ys init-topology <kind> <target_dir> [--set key=value ...] [--interactive] [--force] [--validate]")
     print("  python tools/init_topology.py --list")
-    print("  python tools/init_topology.py <kind> <target_dir> [--force] [--validate]")
+    print("  python tools/init_topology.py <kind> <target_dir> [--set key=value ...] [--force] [--validate]")
     return 0
 
 
@@ -198,6 +199,16 @@ def _render_svg_file(netlist: dict[str, object], svg_path: Path) -> str | None:
     return str(svg_path)
 
 
+def _group_satisfied(group: str, collected: dict[str, object]) -> bool:
+    if not group:
+        return False
+    if group == "turns":
+        return "turns_ratio" in collected or ("np_turns" in collected and "ns_turns" in collected)
+    if group == "load":
+        return any(k in collected for k in ("iout_a", "pout_w", "r_load_ohm"))
+    return False
+
+
 def _prompt_interactive(kind: str, existing: dict[str, object]) -> dict[str, object]:
     schema = tp.describe_topology(kind)
     collected = dict(existing)
@@ -205,7 +216,10 @@ def _prompt_interactive(kind: str, existing: dict[str, object]) -> dict[str, obj
     for tier in ("core", "topology"):
         for item in schema["parameters"][tier]:
             key = item["key"]
-            if key in collected:
+            group = str(item.get("group") or "")
+            if key in collected or _group_satisfied(group, collected):
+                continue
+            if group == "turns" and key == "turns_ratio" and ("np_turns" in collected or "ns_turns" in collected):
                 continue
             hint = f"{item['default_hint']}"
             if item.get("choices"):

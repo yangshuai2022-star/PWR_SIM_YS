@@ -11,11 +11,13 @@
 typedef struct {
     uint32_t mod_ch;
     uint32_t soc_id;
+    int current_mode;
     double ref_v;
     double kp_rad_per_v;
     double ki_rad_per_v_s;
     double ff_rad;
     double integral_rad;
+    double meas_filt;
     double min_rad;
     double max_rad;
     double sample_period_s;
@@ -69,7 +71,12 @@ static void phase_voltage_isr(DspSubsystem *dsp, uint32_t int_id, double time_s,
     (void)int_id;
     (void)time_s;
     PhaseController *controller = context;
-    double error_v = controller->ref_v - dsp_adc_read_phys(dsp, controller->soc_id);
+    double meas = dsp_adc_read_phys(dsp, controller->soc_id);
+    if (controller->current_mode) {
+        controller->meas_filt = (controller->samples == 0u) ? meas : (0.85 * controller->meas_filt + 0.15 * meas);
+        meas = controller->meas_filt;
+    }
+    double error_v = controller->ref_v - meas;
     double candidate = controller->integral_rad +
         controller->ki_rad_per_v_s * controller->sample_period_s * error_v;
     double command = controller->ff_rad + controller->kp_rad_per_v * error_v + candidate;
@@ -151,6 +158,10 @@ static int read_control(const SimJsonValue *root, PhaseController *controller, i
         sim_json_get_double(control, "ki_rad_per_v_s", &controller->ki_rad_per_v_s) != 1 ||
         sim_json_get_double(control, "min_phase_rad", &controller->min_rad) != 1 ||
         sim_json_get_double(control, "max_phase_rad", &controller->max_rad) != 1) return 0;
+    const char *mode_s = NULL;
+    if (sim_json_get_string(control, "mode", &mode_s) > 0 && strcmp(mode_s, "current") == 0) {
+        controller->current_mode = 1;
+    }
     controller->mod_ch = (uint32_t)mod_ch;
     controller->soc_id = (uint32_t)soc_id;
     controller->ff_rad = controller->phase_rad;

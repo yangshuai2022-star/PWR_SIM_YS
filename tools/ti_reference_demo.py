@@ -182,31 +182,98 @@ def find_run(output_root: Path, run_id: str) -> dict:
     return report
 
 
+def _format_demo_list(models: list[dict]) -> str:
+    if not models:
+        return "No TI reference demos installed."
+    id_w = max(len(m["id"]) for m in models)
+    des_w = max(len(m["design_id"]) for m in models)
+    lines = [f"Available TI Reference Power Demos ({len(models)} models):"]
+    for m in models:
+        sc_ids = ", ".join(s["id"] for s in m["scenarios"])
+        lines.append(f"  {m['id']:<{id_w}}  {m['design_id']:<{des_w}}  scenarios: {sc_ids}")
+    first = models[0]
+    first_sc = first["scenarios"][0]["id"]
+    lines.append("")
+    lines.append("Quick run (omit --scenario to run the first scenario):")
+    lines.append(f"  sim-ys demo run {first['id']} --scenario {first_sc}")
+    lines.append("  sim-ys demo list --json   # full metadata JSON")
+    return "\n".join(lines)
+
+
+def _format_demo_run(report: dict) -> str:
+    lines = [
+        f"Demo Run: {report['demo_id']} / {report['scenario_id']} -> {report['status']}",
+        f"  Design   : {report['design_id']}",
+        f"  Report   : {report['report_path']}",
+    ]
+    if report.get("wfs_path"):
+        lines.append(f"  Waveform : {report['wfs_path']}")
+    checks = report.get("checks") or []
+    if checks:
+        passed = sum(1 for c in checks if isinstance(c, dict) and c.get("passed") is True)
+        lines.append(f"  Checks   : {passed}/{len(checks)} passed")
+    metrics = report.get("metrics") or {}
+    if metrics:
+        preview = ", ".join(
+            f"{k}={v:.4g}" if isinstance(v, float) else f"{k}={v}"
+            for k, v in list(metrics.items())[:6]
+        )
+        lines.append(f"  Metrics  : {preview}")
+    if report.get("error"):
+        lines.append(f"  Error    : {report['error']}")
+    if report.get("wfs_path"):
+        lines.append(f"Next: sim-ys scope {report['wfs_path']}")
+    return "\n".join(lines)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("list", help="List the installed reference models")
+    p_list = commands.add_parser("list", help="List the installed reference models")
+    p_list.add_argument("--json", action="store_true", help="Print full JSON catalog")
     run = commands.add_parser("run", help="Solve one scenario and save WFS and metrics")
     run.add_argument("demo")
-    run.add_argument("--scenario", required=True)
-    run.add_argument("--output-root", type=Path, default=DEFAULT_OUT)
+    run.add_argument("--scenario", default=None, help="Scenario ID (defaults to first declared scenario)")
+    run.add_argument("--output-root", "--out-dir", dest="output_root", type=Path, default=DEFAULT_OUT)
+    run.add_argument("--open", "--open-scope", dest="open_scope", action="store_true",
+                     help="Open the recorded .wfs directly in Waveform Scope")
+    run.add_argument("--json", action="store_true", help="Print machine-readable JSON report")
     verify = commands.add_parser("verify", help="Run every installed demo scenario")
-    verify.add_argument("--output-root", type=Path, default=DEFAULT_OUT)
+    verify.add_argument("--output-root", "--out-dir", dest="output_root", type=Path, default=DEFAULT_OUT)
     args = parser.parse_args(argv)
     try:
         if args.command == "list":
             result = list_demos()
-            failed = False
-        elif args.command == "run":
-            result = run_demo(args.demo, args.scenario, args.output_root)
-            failed = result["status"] != "PASS"
-        else:
-            models = list_demos()
-            reports = (run_demo(model["id"], scenario["id"], args.output_root)
-                       for model in models for scenario in model["scenarios"])
-            result = [{field: report[field] for field in ("demo_id", "scenario_id", "status", "report_path")}
-                      for report in reports]
-            failed = not result or any(report["status"] != "PASS" for report in result)
+            if args.json:
+                print(json.dumps(result, indent=2, ensure_ascii=False))
+            else:
+                print(_format_demo_list(result))
+            return 0
+        if args.command == "run":
+            scenario_id = args.scenario
+            if scenario_id is None:
+                manifest_path = DEMOS / args.demo / "demo.json"
+                if not manifest_path.is_file():
+                    raise ValueError(f"没有这个 TI 参考仿真：{args.demo}")
+                demo_doc, _ = _load_demo(manifest_path)
+                scenario_id = demo_doc["scenarios"][0]["id"]
+            result = run_demo(args.demo, scenario_id, args.output_root)
+            if args.json:
+                print(json.dumps(result, indent=2, ensure_ascii=False))
+            else:
+                print(_format_demo_run(result))
+            if args.open_scope and result.get("wfs_path") and Path(result["wfs_path"]).is_file():
+                subprocess.run(
+                    [sys.executable, str(ROOT / "tools" / "open_scope.py"), result["wfs_path"]],
+                    cwd=ROOT, check=False,
+                )
+            return int(result["status"] != "PASS")
+        models = list_demos()
+        reports = (run_demo(model["id"], scenario["id"], args.output_root)
+                   for model in models for scenario in model["scenarios"])
+        result = [{field: report[field] for field in ("demo_id", "scenario_id", "status", "report_path")}
+                  for report in reports]
+        failed = not result or any(report["status"] != "PASS" for report in result)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     print(json.dumps(result, indent=2))

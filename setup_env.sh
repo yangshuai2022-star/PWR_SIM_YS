@@ -3,19 +3,23 @@ set -euo pipefail
 
 # One-click Python environment installer for SIM_YS / PWR_SIM_YS (macOS & Linux).
 # Usage:
-#   ./setup_env.sh          # Standard setup (auto-installs Python 3.12 if missing)
-#   ./setup_env.sh --cn     # Use Tsinghua PyPI mirror for faster installs in China
+#   ./setup_env.sh              # Full setup incl. lightweight PySide6-Essentials Scope GUI (~140 MB)
+#   ./setup_env.sh --headless   # Fast CLI + MCP + AI Agent setup without Qt GUI (~26 MB, ~5 s)
+#   ./setup_env.sh --cn         # Use Tsinghua PyPI mirror for faster installs in China
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT_DIR"
 
 USE_CN_MIRROR=0
+HEADLESS=0
 for arg in "$@"; do
     case "$arg" in
         --cn|--china-mirror) USE_CN_MIRROR=1 ;;
+        --headless|--no-gui) HEADLESS=1 ;;
         -h|--help)
-            echo "Usage: ./setup_env.sh [--cn]"
-            echo "  --cn   Use Tsinghua PyPI mirror (https://pypi.tuna.tsinghua.edu.cn/simple)"
+            echo "Usage: ./setup_env.sh [--cn] [--headless]"
+            echo "  --cn        Use Tsinghua PyPI mirror (https://pypi.tuna.tsinghua.edu.cn/simple)"
+            echo "  --headless  Skip Qt/PySide6 Scope GUI deps (~26 MB, ideal for CLI/MCP/CI)"
             exit 0
             ;;
     esac
@@ -106,8 +110,13 @@ else
     echo "[3/4] Installing Python dependencies & editable sim-ys package ..."
 fi
 
-.venv/bin/python -m pip install "${PIP_ARGS[@]}" --upgrade pip setuptools wheel >/dev/null
-.venv/bin/python -m pip install "${PIP_ARGS[@]}" -r requirements.txt
+.venv/bin/python -m pip install ${PIP_ARGS[@]+"${PIP_ARGS[@]}"} --upgrade pip setuptools wheel >/dev/null
+if [ "$HEADLESS" -eq 1 ]; then
+    echo "      (--headless: skipping PySide6-Essentials/pyqtgraph GUI packages)"
+    .venv/bin/python -m pip install ${PIP_ARGS[@]+"${PIP_ARGS[@]}"} "numpy>=1.24" "scipy>=1.11" "jsonschema>=4.18" "pycparser>=2.21"
+else
+    .venv/bin/python -m pip install ${PIP_ARGS[@]+"${PIP_ARGS[@]}"} -r requirements.txt
+fi
 .venv/bin/python -m pip install --no-build-isolation --no-deps -e .
 
 if [ "$(uname -s)" = "Darwin" ]; then
@@ -118,7 +127,11 @@ else
 fi
 
 echo "--- Self-check ---"
-.venv/bin/python -c "import numpy, pyqtgraph, PySide6, jsonschema, pycparser; print('Python stack OK: numpy', numpy.__version__, '| PySide6', PySide6.__version__, '| jsonschema', jsonschema.__version__)"
+if [ "$HEADLESS" -eq 1 ]; then
+    .venv/bin/python -c "import importlib.metadata as m, numpy, scipy, jsonschema, pycparser; print('Python headless stack OK: numpy', numpy.__version__, '| scipy', scipy.__version__, '| jsonschema', m.version('jsonschema'))"
+else
+    .venv/bin/python -c "import importlib.metadata as m, numpy, pyqtgraph, PySide6, jsonschema, pycparser; print('Python stack OK: numpy', numpy.__version__, '| PySide6', PySide6.__version__, '| jsonschema', m.version('jsonschema'))"
+fi
 .venv/bin/sim-ys info
 
 if [ -x "$ROOT_DIR/bin/buck_vmc_sim" ]; then

@@ -2,7 +2,7 @@
   "$schema": "../../mna_netlist.schema.json",
   "schema": "sim_ys.mna_netlist.v1",
   "name": "template_llc_halfbridge_48v_mna",
-  "description": "Open-loop 48 V half-bridge LLC at 100 kHz near series resonance, with a diode full-wave secondary and a 24 ohm load. An RC snubber on the switch node damps the switching transition so the short run stays numerically well conditioned.",
+  "description": "Closed-loop 48 V half-bridge LLC at 100 kHz near series resonance with sampled output-voltage PFM PI regulation, diode full-wave secondary, and a 24 ohm load.",
   "simulation": {
     "t_stop_s": 0.001,
     "sample_period_s": 5e-7
@@ -19,9 +19,36 @@
         "init_pcmd": 0.5,
         "init_duty_cmd": 0.5,
         "red_counts": 20,
-        "fed_counts": 20
+        "fed_counts": 20,
+        "soca": { "src": "zero", "prescale": 1 }
+      }
+    ],
+    "adc": [
+      {
+        "soc_id": 0,
+        "sig_id": 0,
+        "mod_ch": 0,
+        "trigger": "soca",
+        "acq_time_s": 1e-7,
+        "conv_delay_s": 3e-7,
+        "v_ref_v": 3.3,
+        "phys_span": 48.0,
+        "zero_pu": 0.0,
+        "adc_bits": 12,
+        "input_is_phys": true
       }
     ]
+  },
+  "control": {
+    "kind": "voltage_pfm_pi",
+    "mod_ch": 0,
+    "soc_id": 0,
+    "ref_v": 23.0,
+    "start_ref_v": 23.0,
+    "softstart_s": 0.0,
+    "kp": 0.015,
+    "ki": 40.0,
+    "exec_delay_s": 4e-6
   },
   "elements": [
     { "type": "vdc", "name": "Vin", "p": "vin", "n": "0", "v": 48, "r_ser": 0.02 },
@@ -30,7 +57,7 @@
     { "type": "inductor", "name": "Lr", "p": "tank", "n": "pri", "l": 1.5e-5, "r_ser": 0.05 },
     { "type": "transformer", "name": "T1", "p_pos": "pri", "p_neg": "0", "s_pos": "sec_a", "s_neg": "sec_b", "ratio": 1, "l_mag": 9e-5, "r_mag": 0.05 },
     { "type": "diode_bridge", "name": "Rect", "ac_p": "sec_a", "ac_n": "sec_b", "dc_p": "vout", "dc_n": "0", "vf": 0.4, "g_on": 50, "g_off": 1e-8 },
-    { "type": "capacitor", "name": "Cout", "p": "vout", "n": "0", "c": 4.7e-5, "r_esr": 0.025, "v_init": 20 },
+    { "type": "capacitor", "name": "Cout", "p": "vout", "n": "0", "c": 4.7e-5, "r_esr": 0.025, "v_init": 23.0 },
     { "type": "resistor", "name": "Rload", "p": "vout", "n": "0", "r": 24 },
     { "type": "resistor", "name": "Rsn", "p": "sw", "n": "sn", "r": 10 },
     { "type": "capacitor", "name": "Csn", "p": "sn", "n": "0", "c": 4e-9 }

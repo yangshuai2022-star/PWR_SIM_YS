@@ -485,6 +485,113 @@ def run_matrix(spec_path: Path, *, scenarios: list[str] | None = None, workers: 
     return summary
 
 
+def _extract_primary_artifacts(summary: dict) -> tuple[str | None, str | None, str | None, str | None]:
+    """Return (wfs_path, diag_path, zoom_str, out_dir_hint) prioritizing the first failing scenario."""
+    scenarios = summary.get("scenarios", [])
+    ordered = sorted(scenarios, key=lambda item: item.get("verdict") == "PASS")
+    for sc in ordered:
+        wfs = sc.get("wfs_path")
+        dp_raw = sc.get("diagnosis_path")
+        zoom_str = None
+        out_dir_hint = None
+        if dp_raw:
+            dp = Path(dp_raw)
+            out_dir_hint = str(dp.resolve().parent.parent)
+            if dp.is_file():
+                try:
+                    diag = json.loads(dp.read_text(encoding="utf-8"))
+                    if not wfs:
+                        art = diag.get("artifacts")
+                        if isinstance(art, dict) and art.get("wfs_path"):
+                            wfs = art["wfs_path"]
+                    windows = diag.get("suggested_zoom_windows") or []
+                    if windows and isinstance(windows[0], dict):
+                        t0 = windows[0].get("t_start_s")
+                        t1 = windows[0].get("t_stop_s")
+                        if isinstance(t0, (int, float)) and isinstance(t1, (int, float)) and t0 < t1:
+                            zoom_str = f"{t0:g},{t1:g}"
+                except (OSError, ValueError):
+                    pass
+        if wfs or dp_raw:
+            return wfs, str(dp_raw) if dp_raw else None, zoom_str, out_dir_hint
+    return None, None, None, None
+
+
+def _format_matrix_summary(summary: dict) -> str:
+    lines = [
+        f"SIM_YS Run: {summary.get('project_name', '?')} -> {summary.get('verdict', '?')} "
+        f"({summary.get('passed_count', 0)}/{summary.get('total_count', 0)} scenarios passed)",
+    ]
+    for sc in summary.get("scenarios", []):
+        margin = sc.get("worst_hard_margin")
+        margin_s = f"margin={margin:+.4g}" if isinstance(margin, (int, float)) else "margin=n/a"
+        trust = sc.get("solver_trust")
+        trust_notes = None
+        diag: dict | None = None
+        dp_raw = sc.get("diagnosis_path")
+        if dp_raw:
+            dp = Path(dp_raw)
+            if dp.is_file():
+                try:
+                    diag = json.loads(dp.read_text(encoding="utf-8"))
+                    st = diag.get("solver_trust")
+                    if isinstance(st, dict):
+                        trust = trust or st.get("status")
+                        trust_notes = st.get("notes")
+                    elif isinstance(st, str) and trust is None:
+                        trust = st
+                except (OSError, ValueError):
+                    diag = None
+        verdict = sc.get("verdict", "?")
+        lines.append(f"  - {sc.get('scenario_id', '?'):<24} {verdict:<11} trust={trust or '?':<9} {margin_s}")
+        if verdict != "PASS" and isinstance(diag, dict):
+            failed_asserts = [a for a in diag.get("assertions", []) if isinstance(a, dict) and not a.get("passed", True)]
+            for a in failed_asserts[:4]:
+                sev = a.get("severity", "hard")
+                meas = a.get("measured")
+                meas_s = f"{meas:.4g}" if isinstance(meas, (int, float)) else str(meas)
+                op = a.get("op", "")
+                if op == "between":
+                    tgt = f"[{a.get('min')}, {a.get('max')}]"
+                else:
+                    tgt = f"{op} {a.get('limit')}".strip()
+                m_val = a.get("margin")
+                m_str = f" (margin={m_val:+.4g})" if isinstance(m_val, (int, float)) else ""
+                lines.append(f"      FAIL [{sev}] {a.get('id', a.get('metric', '?'))}: measured={meas_s}, target {tgt}{m_str}")
+            if trust_notes:
+                lines.append(f"      Solver note: {trust_notes}")
+            eye = diag.get("physics_eye")
+            if isinstance(eye, dict):
+                tags = eye.get("tags") or eye.get("flags") or []
+                if isinstance(tags, list) and tags:
+                    lines.append(f"      Physics Eye: {', '.join(str(t) for t in tags[:5])}")
+            windows = diag.get("suggested_zoom_windows") or []
+            if windows and isinstance(windows[0], dict):
+                w0 = windows[0]
+                t0, t1 = w0.get("t_start_s"), w0.get("t_stop_s")
+                if isinstance(t0, (int, float)) and isinstance(t1, (int, float)):
+                    label = w0.get("label") or w0.get("reason") or "focus"
+                    lines.append(f"      Suggested zoom ({label}): {t0:g} .. {t1:g} s")
+    wfs_first, diag_first, zoom_first, out_dir_hint = _extract_primary_artifacts(summary)
+    report_html = summary.get("report_html") or summary.get("glassbox_report_path")
+    if report_html:
+        lines.append(f"  HTML Report : {report_html}")
+    if wfs_first:
+        lines.append(f"  Waveform    : {wfs_first}")
+    lines.append("Next:")
+    if wfs_first:
+        scope_cmd = f"sim-ys scope {wfs_first}"
+        if diag_first:
+            scope_cmd += f" --diagnosis {diag_first}"
+        if zoom_first and summary.get("verdict") != "PASS":
+            scope_cmd += f" --zoom {zoom_first}"
+        lines.append(f"  {scope_cmd}")
+    if out_dir_hint and not report_html:
+        lines.append(f"  sim-ys report {out_dir_hint}")
+    lines.append("  (pass --json for full machine-readable summary)")
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--spec", type=Path, required=True)
@@ -497,6 +604,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="Replay the nominal transient (or first selected transient) at one tenth the relative tolerance")
     parser.add_argument("--report", action="store_true",
                         help="Also generate a self-contained glassbox_signoff.html evidence report in out-dir")
+    parser.add_argument("--open", "--open-scope", dest="open_scope", action="store_true",
+                        help="Open the resulting waveform directly in Waveform Scope after completion")
+    fmt = parser.add_mutually_exclusive_group()
+    fmt.add_argument("--json", action="store_true", help="Always print compact JSON summary")
+    fmt.add_argument("--summary", action="store_true", help="Print human-readable summary table")
     args = parser.parse_args(argv)
     try:
         summary = run_matrix(args.spec, scenarios=[item.strip() for item in args.scenarios.split(",")]
@@ -506,7 +618,19 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError, KeyError) as exc:
         print(f"Matrix failed: {exc}", file=sys.stderr)
         return 1
-    print(compact_json(summary))
+    if args.summary or (sys.stdout.isatty() and not args.json):
+        print(_format_matrix_summary(summary))
+    else:
+        print(compact_json(summary))
+    if args.open_scope:
+        wfs_first, diag_first, zoom_first, _ = _extract_primary_artifacts(summary)
+        if wfs_first and Path(wfs_first).is_file():
+            cmd = [sys.executable, str(ROOT / "tools" / "open_scope.py"), wfs_first]
+            if diag_first:
+                cmd.extend(["--diagnosis", diag_first])
+            if zoom_first and summary.get("verdict") != "PASS":
+                cmd.extend(["--zoom", zoom_first])
+            subprocess.run(cmd, cwd=ROOT, check=False)
     return 0 if summary["verdict"] == "PASS" else 1
 
 

@@ -27,7 +27,7 @@ Traditional GUI simulators (PLECS / SIMPLIS / Simulink / LTspice) were built for
   - **Declarative `scope_config.json` Protocol** + `sim-ys-scope` CLI so external simulations customize pages, panes, Y-axis locks, and math channels via JSON without touching Scope source code;
   - **High-Contrast Amber Zoom Scrubber** (`Shift` + drag for 10× ultra-fine pan, `F9` hide/show), **default-hidden directory bar** (`F8`/`Ctrl+L`), **Zen Mode (`F11`)**, **Double-Click Pane Maximize (`Z`)**, **Per-Pane Y-Axis Lock**, **Horizontal Y1/Y2 Cursors (`H`)**, **On-Canvas Measurement HUD (`F7`)**, **Safe AST Math Channels (`Ctrl+M`: `vds * ids`, `moving_avg`, `rms_window`)**, **sin(x)/x reconstruction**, and **bilingual menus**.
 - **Integrated 3D Magnetic Co-Simulation**: OpenMagnetics/MAS 7-family real cores, `128³` zero-aliasing `2n-FFT` solver with distributed gaps, 3D-iGSE core loss, Litz/foil AC copper loss, and Dual-3D A/B compare inside Scope.
-- **AI-First Contracts & MCP Server**: `sim_spec.v1` hardware lockouts + `< 4 KB` `diagnosis.v1` causal reports + 240-pt Virtual FRA auto-tuning + 8-tool `sim-ys-mcp` server with `BudgetGuard`.
+- **AI-First Contracts & Zero-API-Key MCP Server**: `sim_spec.v1` hardware lockouts + `< 4 KB` `diagnosis.v1` causal reports + guided parametric topology compiler (SVG + confirmation card) + read-only C header import/drift audit + unmodified C controller `sil_abi` wrapper + 12-tool local `sim-ys-mcp` server with `BudgetGuard` & Glass-Box provenance sign-off.
 
 ---
 
@@ -50,6 +50,37 @@ cd PWR_SIM_YS
 ```
 
 > **For AI Agents**: Point Claude Code / Codex / Cursor / Antigravity at this repo — [AGENTS.md](AGENTS.md) Section 0 instructs the agent to run `./setup_env.sh` and `sim-ys preflight` automatically on first run.
+
+---
+
+## 3-Minute AI Assistant Setup (Zero API Key · 100% Local · Model-Agnostic)
+
+- **Zero API Key · Zero Source Upload**: `PWR_SIM_YS` never requests an LLM API key and never uploads schematics, netlists, or firmware source code. Connect your trusted AI client (Claude Code / Cursor / Codex / Antigravity or any local/enterprise MCP host) over local `stdio` (`sim-ys mcp`); all simulations execute locally.
+- **No C Compiler Needed to Start**: Running MNA templates or the 15 TI reference demos from the precompiled Open-Core release requires **no C compiler** (CMake + C99 is needed only for custom C plants or SIL plugins).
+
+```sh
+# 1. Offline local self-check (Python, deps, core ABI, and MCP stdio handshake)
+.venv/bin/sim-ys mcp doctor
+
+# 2. Print ready-to-paste client configs (Windows: use .venv\Scripts\sim-ys.exe)
+.venv/bin/sim-ys mcp config --client all
+
+# 3. Safe dry-run preview and one-command merge into your client config (e.g. Cursor)
+.venv/bin/sim-ys mcp install --client cursor
+.venv/bin/sim-ys mcp install --client cursor --apply
+```
+
+Once connected, open this folder in your AI assistant and paste:
+
+```text
+Run a 100% local end-to-end verification using the local sim-ys MCP tools (do not fabricate any numbers):
+1. Call sim_validate on user_config/projects/demo_buck_48v12v;
+2. Call sim_run on nominal_load_step;
+3. Call sim_inspect_window on 0.007..0.00705 s to verify vout_v, shoot-through, and deadtime;
+4. Call sim_pack_review to generate an offline Glass-Box HTML sign-off report, and list the exact files, key metrics, and solver health.
+```
+
+See [`mcp/sim_ys_mcp/README.md`](mcp/sim_ys_mcp/README.md) for full MCP tool and client details.
 
 ---
 

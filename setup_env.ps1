@@ -1,5 +1,6 @@
 param(
-    [switch]$CN
+    [switch]$CN,
+    [switch]$Headless
 )
 
 $ErrorActionPreference = "Stop"
@@ -59,11 +60,20 @@ if ($CN) {
 }
 
 & ".venv\Scripts\python.exe" -m pip install @PipArgs --upgrade pip setuptools wheel | Out-Null
-& ".venv\Scripts\python.exe" -m pip install @PipArgs -r requirements.txt
+if ($Headless) {
+    Write-Host "      (-Headless: skipping PySide6-Essentials/pyqtgraph GUI packages)"
+    & ".venv\Scripts\python.exe" -m pip install @PipArgs "numpy>=1.24" "scipy>=1.11" "jsonschema>=4.18" "pycparser>=2.21"
+} else {
+    & ".venv\Scripts\python.exe" -m pip install @PipArgs -r requirements.txt
+}
 & ".venv\Scripts\python.exe" -m pip install --no-build-isolation --no-deps -e .
 
 Write-Host "[4/4] Verifying Python stack & Windows x64 core binary (lib\sim_ys_core.dll) ..."
-& ".venv\Scripts\python.exe" -c "import numpy, pyqtgraph, PySide6, jsonschema, pycparser; print('Python stack OK: numpy', numpy.__version__, '| PySide6', PySide6.__version__, '| jsonschema', jsonschema.__version__)"
+if ($Headless) {
+    & ".venv\Scripts\python.exe" -c "import importlib.metadata as m, numpy, scipy, jsonschema, pycparser; print('Python headless stack OK: numpy', numpy.__version__, '| scipy', scipy.__version__, '| jsonschema', m.version('jsonschema'))"
+} else {
+    & ".venv\Scripts\python.exe" -c "import importlib.metadata as m, numpy, pyqtgraph, PySide6, jsonschema, pycparser; print('Python stack OK: numpy', numpy.__version__, '| PySide6', PySide6.__version__, '| jsonschema', m.version('jsonschema'))"
+}
 
 if (Test-Path "lib\sim_ys_core.dll") {
     & ".venv\Scripts\sim-ys.exe" info

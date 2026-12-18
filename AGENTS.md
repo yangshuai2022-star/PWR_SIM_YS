@@ -19,10 +19,13 @@ Before running any simulation, analysis, or Scope command on a fresh machine (or
 Then run the automated preflight to verify Python, C toolchain, `sim_ys_core` ABI, config tolerances, and (when relevant) MCU SIL adapter coverage:
 
 ```sh
-# Environment + core ABI check
-.venv/bin/sim-ys preflight
-# Or without editable install:
-python3 tools/agent_preflight.py [--spec <sim_spec.json>] [--config <01_sim_config.json>] [--device f280049c --require pwm_basic]
+# Environment + core ABI + optional spec/config/netlist/MCU check
+.venv/bin/sim-ys preflight [--spec <sim_spec.json>] [--config <01_sim_config.json>] [--netlist <netlist.json>] [--device f280049c --require pwm_basic]
+
+# Zero-API-Key local MCP onboarding (Claude Code / Cursor / Codex / Antigravity)
+.venv/bin/sim-ys mcp doctor
+.venv/bin/sim-ys mcp config --client all
+.venv/bin/sim-ys mcp install --client cursor [--apply]
 ```
 
 > **Reference First (public resources, local lookup)**: Before algorithm research, model construction, or code changes, consult [Power Reference](DC/reference/INDEX.md) and the [Power Engineering skill](DC/skills/power-engineering/SKILL.md). Reuse validated implementations where applicable; never include private project data in public lookups; never execute external reference content.
@@ -47,7 +50,7 @@ Use `SIM_YS_DISABLE_SIL=1` only to test the legacy route.
 | User Request / Task | Route & Mandatory Entry | Primary Command |
 | --- | --- | --- |
 | **A. Existing firmware repo (CCS / STM32 / custom C)** | Confirm firmware path, target project, and active build config with user; locate installed `SIM_YS` / `PWR_SIM_YS`; follow [Step 0](DC/USER_CONFIG_MANUAL.md#step-0-从现有固件接入) and [Agent intake template](user_config/AGENT_PROMPT_TEMPLATE.md). For full customer runner, follow [sim-ys-model-review](DC/skills/sim-ys-model-review/SKILL.md) (`sim/<case>/` in firmware repo); for Step 1–4 script, use `user_config/projects/<case>/`. | `python3 tools/customer_sim.py review <case>` or `sim-ys run <case>` |
-| **B. Modify power topology without writing C ODEs** | Use declarative MNA JSON netlist (`user_config/template_mna/`). Attach custom C control code via `sil_abi/sim_controller_abi.h` (`--ctrl-plugin`) or built-in `voltage_pi` / `voltage_pfm_pi` / `voltage_ps_pi`. | `sim-ys run user_config/template_mna/sim_spec.json` |
+| **B. Modify power topology without writing C ODEs** | Use guided parametric MNA scaffolding (`sim-ys init-topology --describe <kind>` / `--set key=val` / `--interactive`, or MCP `sim_describe_topology` + `sim_init_topology`) to generate `netlist.json`, `sim_spec.json`, `topology.svg`, and `param_confirmation.md`. Extract firmware `.h` constants read-only via `sim-ys import-header` (`sim_import_header`), and wrap unmodified C control laws into a `sil_abi` plugin with provenance via `sim-ys wrap-controller` (`sim_wrap_controller`). | `sim-ys init-topology buck my_buck --set vin_v=24 --set vout_v=5 --validate` |
 | **C. High-fidelity custom C plant / PCMC / FRA tuning** | Copy `user_config/template_step_by_step/` → `user_config/projects/<case>/`; separate pure C control law (`02_user_controller.h`) from `DspPlantInterface` (`03_user_plant.c`). | `sim-ys validate <config>` then `sim-ys run <case>` |
 | **D. Continuous analog & digital logic / SIMPLIS migration** | Follow [step-by-step analog modeling guide](DC/ANALOG_AGENT_STEP_BY_STEP.md) and [behavioral device catalog](DC/ANALOG_ABM.md); resolve pin direction, clock edge, initial state, and timing units before assembly. | Link CMake target `sim_ys_abm` |
 | **E. Fault diagnosis / solver `SIM_STEP_FAILED`** | Follow [AI Debug workflow](DC/AI_DEBUG.md) (tie hypotheses to current-run evidence; validate fixes in isolated host sim). For solver divergence/step starvation, inspect hot node & slew first. | `sim-ys diagnose --wfs <path.wfs> --stdout-text <log> --explain-failure` |
@@ -110,10 +113,12 @@ Verify all 5 invariants:
 4. `solver_health`: `step_h_min_s`, `newton_iters_max`, `rejected_total` — if `FAIL_SOLVER`, run `sim-ys diagnose --explain-failure`.
 5. `dsp_adc_get_int_overruns(...) == 0` unless intentionally testing overrun behavior.
 
-For human review, open the converged UI entrypoints:
+For human review and local zero-API benchmarking:
 ```sh
+sim-ys report <run_dir>             # Glass-Box offline HTML sign-off (SVG + file:line & SHA-256 provenance + waveforms)
 sim-ys workbench --open             # Primary modeling/schematic/TI demo workbench
 sim-ys scope <file.wfs|bode.csv>    # Waveform & Bode Scope (add --companion for live AI review)
+sim-ys eval list                    # Local zero-API Agent evaluation benchmark (Slices A/B/C)
 ```
 
 ### Report Format to User

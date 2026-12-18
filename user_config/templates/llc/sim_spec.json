@@ -21,15 +21,18 @@
     "dsp_bindings.modulators.0.red_counts": { "value": 20, "unit": "count" },
     "dsp_bindings.modulators.0.fed_counts": { "value": 20, "unit": "count" }
   },
-  "tunable_surface": [],
+  "tunable_surface": [
+    { "path": "control.kp", "kind": "config_param", "min": 0.001, "max": 0.2, "unit": "pcmd/V", "description": "PFM voltage-loop proportional gain" },
+    { "path": "control.ki", "kind": "config_param", "min": 1.0, "max": 500.0, "unit": "pcmd/(V*s)", "description": "PFM voltage-loop integral gain" }
+  ],
   "scenarios": [
     {
       "id": "nominal",
-      "mode": "open-loop",
+      "mode": "closed-loop",
       "overrides": {},
       "t_stop_s": 0.001,
       "steady_window_s": [0.0008, 0.001],
-      "description": "Open-loop 100 kHz half-bridge LLC with diode rectifier and 24 ohm load"
+      "description": "Closed-loop PFM PI 100 kHz half-bridge LLC regulating 23 V with diode rectifier and 24 ohm load"
     }
   ],
   "assertions": [

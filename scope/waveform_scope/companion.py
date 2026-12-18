@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass, field
 import json
+import os
 import shlex
 from pathlib import Path
 import subprocess
@@ -272,58 +273,66 @@ def find_project_artifacts(
     }
 
 
+FIRST_RUN_MCP_PROMPT = (
+    "请通过本地 sim-ys MCP 工具执行以下纯本地闭环验证（不要编造任何数值）：\n"
+    "1. 调用 sim_validate 检查 user_config/projects/demo_buck_48v12v；\n"
+    "2. 调用 sim_run 运行 nominal_load_step 工况；\n"
+    "3. 调用 sim_inspect_window 核查稳态区间（0.007~0.00705 s）的 vout_v、直通与死区时间；\n"
+    "4. 调用 sim_pack_review 生成离线 HTML 验收报告，并列出实际调用的文件路径、关键指标与求解器健康状态。"
+)
+
+
 def build_mcp_snippets(repo_root: Path, python_exe: str | None = None) -> dict[str, str]:
-    py = (python_exe or sys.executable).replace("\\", "/")
-    script = (repo_root.resolve() / "python/sim_ys/mcp_server.py").as_posix()
+    root = repo_root.resolve()
+    venv_cli = root / (".venv/Scripts/sim-ys.exe" if os.name == "nt" else ".venv/bin/sim-ys")
+    if python_exe is None and venv_cli.is_file():
+        cmd = venv_cli.as_posix()
+        args = ["mcp"]
+        cwd_line = f"cwd = {json.dumps(root.as_posix(), ensure_ascii=False)}\n"
+        env_obj = None
+    else:
+        cmd = (python_exe or sys.executable).replace("\\", "/")
+        args = ["-m", "sim_ys.cli", "mcp"]
+        cwd_line = f"cwd = {json.dumps(root.as_posix(), ensure_ascii=False)}\n"
+        env_obj = {"PYTHONPATH": os.pathsep.join([root.as_posix(), (root / "python").as_posix(), (root / "scope").as_posix()])}
+
+    claude_cmd = " ".join([
+        "claude mcp add --transport stdio sim-ys --",
+        shlex.quote(cmd),
+        *(shlex.quote(a) for a in args),
+    ])
+    json_entry: dict[str, object] = {"command": cmd, "args": args, "cwd": root.as_posix()}
+    if env_obj:
+        json_entry["env"] = env_obj
+    json_payload = json.dumps({"mcpServers": {"sim-ys": json_entry}}, indent=2, ensure_ascii=False)
+    codex_lines = [
+        "[mcp_servers.sim-ys]",
+        f"command = {json.dumps(cmd, ensure_ascii=False)}",
+        f"args = {json.dumps(args, ensure_ascii=False)}",
+        cwd_line.rstrip(),
+        "tool_timeout_sec = 900",
+    ]
     return {
-        "Claude Code": (
-            f"claude mcp add --transport stdio sim-ys -- {shlex.quote(py)} {shlex.quote(script)}"
-        ),
-        "Codex (~/.codex/config.toml)": (
-            "[mcp_servers.sim-ys]\n"
-            f"command = {json.dumps(py, ensure_ascii=False)}\n"
-            f"args = {json.dumps([script], ensure_ascii=False)}\n"
-            "tool_timeout_sec = 900"
-        ),
-        "Cursor (.cursor/mcp.json)": json.dumps(
-            {
-                "mcpServers": {
-                    "sim-ys": {
-                        "command": py,
-                        "args": [script],
-                    }
-                }
-            },
-            indent=2,
-            ensure_ascii=False,
-        ),
-        "Antigravity (mcp_config.json)": json.dumps(
-            {
-                "mcpServers": {
-                    "sim-ys": {
-                        "command": py,
-                        "args": [script],
-                    }
-                }
-            },
-            indent=2,
-            ensure_ascii=False,
-        ),
+        "Claude Code": claude_cmd,
+        "Codex (~/.codex/config.toml)": "\n".join(codex_lines),
+        "Cursor (.cursor/mcp.json)": json_payload,
+        "Antigravity (mcp_config.json)": json_payload,
     }
 
 
 class McpConfigDialog(QtWidgets.QDialog):
-    """Focused 4-client MCP setup popup for SIM_YS Companion."""
+    """Focused 4-client zero-API-key MCP setup popup for SIM_YS Companion."""
 
     def __init__(self, repo_root: Path, parent: QtWidgets.QWidget | None = None) -> None:
         super().__init__(parent)
         self._repo_root = repo_root
-        self.setWindowTitle("连接你的 AI 大脑（sim-ys-mcp）")
-        self.resize(700, 420)
+        self.setWindowTitle("连接你的 AI 助手（零 API Key · 100% 本地 sim-ys mcp）")
+        self.resize(740, 460)
 
         layout = QtWidgets.QVBoxLayout(self)
         hint = QtWidgets.QLabel(
-            "只需在你的 AI 客户端中配置一次 sim-ys-mcp；之后在 AI 客户端里下达调参/验证指令，本伴侣窗会自动刷新波形与红绿验收卡。"
+            "零 API Key · 100% 纯本地运行，不上传任何源码或网表。也可在终端执行 "
+            "`sim-ys mcp doctor` 体检或 `sim-ys mcp install --client cursor --apply` 一键写入配置。"
         )
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -343,18 +352,21 @@ class McpConfigDialog(QtWidgets.QDialog):
 
         footer = QtWidgets.QHBoxLayout()
         self._status = QtWidgets.QLabel("就绪")
-        test_btn = QtWidgets.QPushButton("验证 sim-ys-mcp 连通性")
+        prompt_btn = QtWidgets.QPushButton("复制首跑验证 Prompt")
+        prompt_btn.clicked.connect(lambda: self._copy(FIRST_RUN_MCP_PROMPT, "首跑验证 Prompt"))
+        test_btn = QtWidgets.QPushButton("验证 sim-ys mcp 连通性")
         test_btn.clicked.connect(self._verify_mcp)
         close_btn = QtWidgets.QPushButton("关闭")
         close_btn.clicked.connect(self.accept)
         footer.addWidget(self._status, 1)
+        footer.addWidget(prompt_btn)
         footer.addWidget(test_btn)
         footer.addWidget(close_btn)
         layout.addLayout(footer)
 
     def _copy(self, text: str, name: str) -> None:
         QtWidgets.QApplication.clipboard().setText(text)
-        self._status.setText(f"已复制 {name} 配置")
+        self._status.setText(f"已复制 {name}")
 
     def _verify_mcp(self) -> None:
         messages = [
@@ -365,10 +377,18 @@ class McpConfigDialog(QtWidgets.QDialog):
             {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
         ]
         try:
+            env = {
+                **os.environ,
+                "PYTHONPATH": os.pathsep.join([
+                    str(self._repo_root),
+                    str(self._repo_root / "python"),
+                    str(self._repo_root / "scope"),
+                ]),
+            }
             proc = subprocess.run(
-                [sys.executable, str(self._repo_root / "python/sim_ys/mcp_server.py")],
+                [sys.executable, "-m", "sim_ys.cli", "mcp"],
                 input="".join(json.dumps(m) + "\n" for m in messages),
-                cwd=self._repo_root, capture_output=True, text=True, timeout=15, check=True,
+                cwd=self._repo_root, env=env, capture_output=True, text=True, timeout=15, check=True,
             )
             replies = [json.loads(line) for line in proc.stdout.splitlines()]
             names = {t["name"] for t in replies[-1]["result"]["tools"]}

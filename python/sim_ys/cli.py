@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import os
 from pathlib import Path
@@ -14,27 +15,53 @@ from ._core import abi_version, find_core_library, find_repo_root, version_strin
 
 USAGE = """Usage: sim-ys <command> [args...]
 
-Core commands:
+Quickstart (first 60 seconds):
+  sim-ys preflight                       Verify Python, core ABI, and optional toolchain
+  sim-ys demo list                       Browse 15 built-in power electronics demos
+  sim-ys init-topology buck my_buck -i   Interactive guided parametric topology wizard
+  sim-ys mcp doctor                      Connect Claude/Cursor/Codex/Antigravity (zero API key)
+
+1. Run & Inspect (which UI to pick: `scope` = waveforms/Bode, `scope --companion` = live AI watcher, `workbench` = browser demo/schematic hub):
   info                       Show Python, C toolchain, and sim_ys_core ABI status
-  preflight [args...]        Run environment, spec, config, and MCU SIL preflight
-  run <target> [args...]     Run sim_spec.json, project dir, or MNA netlist.json
-  demo <list|run|verify>     List, run, or verify built-in TI reference power demos
-  migrate <src> --out <dst>  Convert legacy/MNA/demo config into sim_spec.v1
+  preflight [args...]        Environment, spec, config, netlist (--netlist), and MCU SIL check
+  demo <list|run|verify>     List, run, or verify built-in TI reference power demos (add --open)
+  run <target> [args...]     Run sim_spec.json, project dir, or MNA netlist.json (add --open)
+  corner <netlist|dir>       Parallel Vin/Load/L/C corner sweep matrix + HTML traffic-light report
+  scope [wfs|--companion]    Desktop Waveform & Bode Scope (add --companion for live AI review)
+  workbench [args...]        Browser Modeling, Schematic & TI Demo Workbench (add --open)
+
+2. Build & Import Your Model:
+  init-topology <kind> <dir> [--describe <kind>] [--set k=v] [--interactive]  Scaffold & compile params
+  import-header <h...>       Read-only C header constant extraction (file:line) & drift audit
+  wrap-controller            Wrap unmodified C control code into sil_abi plugin + provenance
   validate <path>            Validate sim_spec / user config / MNA netlist (schema + topology)
-  init-topology <kind> <dir> [--describe <kind>] [--set k=v] [--interactive]  Scaffold & parameterize topology
-  import-header <h...> [args...]  Extract C header macros (file:line) to params or audit drift
-  wrap-controller --header <h> --out-dir <d>  Wrap user C control law into sil_abi plugin with provenance
-  eval <list|prepare|grade|report>  Run zero-API local Agent evaluation benchmark harness
+  migrate <src> --out <dst>  Convert legacy/MNA/demo config into sim_spec.v1
+
+3. AI Assistant (Zero API Key · 100% Local):
+  mcp [doctor|config|install]  Local stdio MCP server & client auto-config
+  eval <list|prepare|grade|report>  Local zero-API Agent evaluation benchmark harness
+
+4. Analysis, Sign-Off & Maintainer:
   analyze <wfs> [args...]    Headless waveform & gate-pair deadtime/ripple check
   diagnose [args...]         Produce diagnosis.v1 (with solver failure explanation)
-  report <run_dir> [args...] Build offline Glass-Box HTML sign-off report (Layers 1-3)
-  vv [args...]               Run reproducible V&V accuracy & convergence benchmarks
+  report <run_dir> [args...] Offline Glass-Box HTML sign-off report (Layers 1-3 + provenance)
+  vv [args...]               Reproducible V&V accuracy & convergence benchmarks
   ams <inspect|modules|assert|fixedpoint|signoff>  Mixed-signal RTL & DFMEA verification suite
-  workbench [args...]        Launch the primary SIM_YS modeling & review Workbench
-  scope [wfs|--companion]    Launch Waveform Scope (supports --diagnosis & --zoom)
-  mcp [doctor|config|install]  Run local stdio MCP server or configure AI clients (zero API key)
-  release-check [args...]    Run isolated Open-Core public release build & gate check
+  release-check [args...]    Isolated Open-Core public release build & gate check
 """
+
+_COMMAND_HINTS = {
+    "doctor": "sim-ys mcp doctor",
+    "install": "sim-ys mcp install --client cursor",
+    "config": "sim-ys mcp config --client all",
+    "init": "sim-ys init-topology --list",
+    "topology": "sim-ys init-topology --list",
+    "wrap": "sim-ys wrap-controller --help",
+    "import": "sim-ys import-header --help",
+    "list": "sim-ys demo list  or  sim-ys init-topology --list",
+    "test": "sim-ys vv",
+    "check": "sim-ys preflight",
+}
 
 
 def _sub_env(root: Path) -> dict[str, str]:
@@ -113,7 +140,7 @@ def _cmd_run(args: list[str]) -> int:
         print("  sim-ys run <sim_spec.json> [run_matrix args...]")
         print("  sim-ys run <project_dir> [--mode closed-loop|open-loop] [--fra] [--open-scope]")
         print("  sim-ys run <netlist.json> [--t-stop S] [--wfs-out PATH] [--ctrl-plugin LIB]")
-        print("                 [--svg-out PATH] [--no-svg]")
+        print("                 [--svg-out PATH] [--no-svg] [--open]")
         return 0
     if args[0].startswith("-"):
         return _run_tool("tools/run_matrix.py", args)
@@ -138,10 +165,14 @@ def _cmd_run(args: list[str]) -> int:
             runner_args: list[str] = []
             svg_out: Path | None = None
             render_svg = True
+            open_scope = False
             i = 0
             while i < len(rest):
                 if rest[i] == "--no-svg":
                     render_svg = False
+                    i += 1
+                elif rest[i] in ("--open", "--open-scope"):
+                    open_scope = True
                     i += 1
                 elif rest[i] == "--svg-out" and i + 1 < len(rest):
                     svg_out = Path(rest[i + 1])
@@ -178,7 +209,25 @@ def _cmd_run(args: list[str]) -> int:
                 repo / "build" / f"mna_netlist_runner{exe_ext}",
             ):
                 if cand.is_file():
+                    wfs_out = None
+                    for idx, tok in enumerate(runner_args):
+                        if tok == "--wfs-out" and idx + 1 < len(runner_args):
+                            wfs_out = runner_args[idx + 1]
+                    if open_scope and wfs_out is None:
+                        stem = first.stem if first.stem != "netlist" else first.parent.name
+                        auto_wfs = repo / "build" / "runs" / f"{stem}.wfs"
+                        auto_wfs.parent.mkdir(parents=True, exist_ok=True)
+                        wfs_out = str(auto_wfs)
+                        runner_args.extend(["--wfs-out", wfs_out])
                     proc = subprocess.run([str(cand), "--netlist", str(first), *runner_args], env=_sub_env(repo))
+                    if proc.returncode == 0:
+                        if open_scope and wfs_out and Path(wfs_out).is_file():
+                            _run_tool("tools/open_scope.py", [wfs_out], root=repo)
+                        elif sys.stderr.isatty():
+                            if wfs_out:
+                                print(f"Next: sim-ys scope {wfs_out}  |  sim-ys analyze {wfs_out}", file=sys.stderr)
+                            else:
+                                print("Tip: add --wfs-out out.wfs (or --open) to save and inspect waveforms", file=sys.stderr)
                     return proc.returncode
             print("sim-ys: mna_netlist_runner not built; run 'cmake --build build_cmake --target mna_netlist_runner'",
                   file=sys.stderr)
@@ -242,6 +291,7 @@ def main(argv: list[str] | None = None) -> int:
         "analyze": "tools/analyze_wfs.py",
         "diagnose": "tools/diagnose_run.py",
         "report": "tools/glassbox_report.py",
+        "corner": "tools/corner_sweep.py",
         "vv": "tools/vv_benchmark.py",
         "workbench": "tools/open_workbench.py",
         "release-check": "tools/verify_public_release.py",
@@ -251,7 +301,16 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "mcp":
         from .mcp_cli import dispatch_mcp
         return dispatch_mcp(rest)
-    print(f"sim-ys: unknown command {cmd!r}\n\n{USAGE.strip()}", file=sys.stderr)
+    all_cmds = sorted({*dispatch, *tool_map, "mcp"})
+    suggestion = _COMMAND_HINTS.get(cmd.lower())
+    if suggestion is None:
+        matches = difflib.get_close_matches(cmd.lower(), all_cmds, n=1, cutoff=0.55)
+        if matches:
+            suggestion = f"sim-ys {matches[0]}"
+    print(f"sim-ys: unknown command {cmd!r}", file=sys.stderr)
+    if suggestion:
+        print(f"Did you mean: {suggestion}", file=sys.stderr)
+    print("Run 'sim-ys --help' to see all commands.", file=sys.stderr)
     return 2
 
 

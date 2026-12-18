@@ -58,11 +58,10 @@ def _netlist(scenario: str) -> dict:
              "l": (25e-6 / 13.0) / (1.33 * 1.33), "r_ser": 0.01},
             {"type": "capacitor", "name": "Crs", "p": "rs_l", "n": "recv_a",
              "c": 52.7e-9 * 1.33 * 1.33, "r_esr": 0.01, "v_init": 0.0},
+            {"type": "resistor", "name": "RsecCommonMode", "p": "recv_a",
+             "n": "0", "r": 4700.0},
             {"type": "resistor", "name": "RsecReturn", "p": "sec_return",
              "n": "recv_b", "r": 0.01},
-            # Reference the floating secondary common mode while the rectifier is off.
-            {"type": "capacitor", "name": "CsecCommonMode", "p": "recv_a", "n": "0",
-             "c": 1e-9, "r_esr": 0.0, "v_init": 0.0},
         ]
     else:
         elements += [
@@ -85,7 +84,7 @@ def _netlist(scenario: str) -> dict:
     elements += [
         {"type": "diode_bridge", "name": "ReceiveRect", "ac_p": "recv_a",
          "ac_n": "recv_b", "dc_p": "vout", "dc_n": "0", "vf": 0.05,
-         "g_on": 500.0 if forward else 100.0, "g_off": 1e-8},
+         "g_on": 100.0, "g_off": 1e-8},
         {"type": "capacitor", "name": "Cout", "p": "vout", "n": "0",
          "c": 1e-3, "r_esr": 0.01, "v_init": ref_v * (0.98 if forward else 0.995)},
         {"type": "resistor", "name": "Rload", "p": "vout", "n": "0", "r": load_r},
@@ -94,7 +93,7 @@ def _netlist(scenario: str) -> dict:
         "schema": "sim_ys.mna_netlist.v1",
         "name": f"TIDM-02002 independent CLLLC {scenario}",
         "description": "Independent public-parameter model; receiving bridge uses a low-drop rectifier equivalent.",
-        "simulation": {"t_stop_s": 0.004 if forward else 0.0002,
+        "simulation": {"t_stop_s": 0.004 if forward else 0.0005,
                        "sample_period_s": 1e-7},
         "dsp_bindings": {
             "clock_hz": 200_000_000,
@@ -114,8 +113,11 @@ def _netlist(scenario: str) -> dict:
         },
         "control": {
             "kind": "voltage_pfm_pi", "mod_ch": 0, "soc_id": 0,
-            "ref_v": ref_v, "start_ref_v": ref_v * 0.98, "softstart_s": 5e-4,
-            "kp": 0.006 if forward else 0.0045, "ki": 3.0,
+            "ref_v": ref_v,
+            "start_ref_v": ref_v * 0.98 if forward else ref_v,
+            "softstart_s": 5e-4 if forward else 0.0,
+            "kp": 0.006 if forward else 0.004,
+            "ki": 3.0,
             "exec_delay_s": 3e-7,
         },
         "elements": elements,
@@ -139,8 +141,6 @@ def _netlist(scenario: str) -> dict:
              "kind": "adc_phys", "unit": "V", "soc_id": 0},
         ],
     }
-    if not forward:
-        del netlist["control"]
     return netlist
 
 
@@ -209,11 +209,12 @@ def run(scenario: str, output: Path) -> dict:
     netlist_path.write_text(json.dumps(_netlist(scenario), indent=2) + "\n", encoding="utf-8")
     executable = build("mna_netlist_runner", output)
     wfs = (output / "result.wfs").resolve()
-    stop_s = 0.004 if scenario == "forward_400_to_300" else 0.0002
-    steady_start = 0.003 if scenario == "forward_400_to_300" else 0.0001
+    stop_s = 0.004 if scenario == "forward_400_to_300" else 0.0005
+    steady_start = 0.003 if scenario == "forward_400_to_300" else 0.0003
     stdout = invoke([executable, "--netlist", netlist_path, "--wfs-out", wfs,
                      "--t-stop", str(stop_s), "--steady-start", str(steady_start),
-                     "--steady-stop", str(stop_s)], output / "run.log", 220)
+                     "--steady-stop", str(stop_s),
+                     "--rtol", "2e-5", "--atol-v", "2e-4", "--atol-i", "2e-5"], output / "run.log", 220)
     metrics = _native_metrics(stdout) | _wave_metrics(wfs, scenario, steady_start)
     reference = 300.0 if scenario == "forward_400_to_300" else 400.0
     expected_direction = ("primary_to_secondary" if scenario == "forward_400_to_300"
@@ -247,10 +248,10 @@ def run(scenario: str, output: Path) -> dict:
         _check("isr_overruns", metrics["isr_overruns"] == 0,
                metrics["isr_overruns"], "0"),
     ]
-    if scenario == "forward_400_to_300":
-        checks.insert(3, _check("sampled_control", metrics["controller_updates"] >= 1200,
-                               metrics["controller_updates"],
-                               ">= 1200 PWM-triggered ADC/ISR updates"))
+    min_updates = 1200 if scenario == "forward_400_to_300" else 150
+    checks.insert(3, _check("sampled_control", metrics["controller_updates"] >= min_updates,
+                           metrics["controller_updates"],
+                           f">= {min_updates} PWM-triggered ADC/ISR updates"))
     status = "PASS" if all(check["passed"] for check in checks) else "FAIL"
     return {"status": status, "wfs_path": str(wfs), "metrics": metrics,
             "checks": checks}

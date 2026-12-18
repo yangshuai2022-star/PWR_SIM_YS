@@ -224,6 +224,50 @@ def validate_mna_netlist_dict(netlist: object, base_dir: Path | None = None) -> 
             elif soc_cfg.get("src", "none") == "none":
                 errors.append(_fmt(f"{label}.trigger", f"modulator {adc['mod_ch']}.{trigger}.src is 'none'; ADC trigger will never fire"))
 
+    # ---- DACs, comparators, XBAR ---------------------------------------
+    dacs: dict[int, dict] = {}
+    for index, dac in enumerate(bindings.get("dac", ()) if isinstance(bindings, dict) else ()):
+        label = f"dsp_bindings.dac[{index}]"
+        did = dac["dac_id"]
+        if did in dacs:
+            errors.append(_fmt(f"{label}.dac_id", f"duplicate dac_id {did}"))
+        else:
+            dacs[did] = dac
+        if dac.get("ramp_sync", "none") != "none":
+            smod = dac.get("sync_mod_id", 0)
+            if smod not in mods:
+                errors.append(_fmt(f"{label}.sync_mod_id", f"no modulator configured for sync_mod_id {smod}"))
+
+    comps: dict[int, dict] = {}
+    for index, cmp_cfg in enumerate(bindings.get("comp", ()) if isinstance(bindings, dict) else ()):
+        label = f"dsp_bindings.comp[{index}]"
+        cid = cmp_cfg["comp_id"]
+        if cid in comps:
+            errors.append(_fmt(f"{label}.comp_id", f"duplicate comp_id {cid}"))
+        else:
+            comps[cid] = cmp_cfg
+        if cmp_cfg["pos_sig_id"] not in sig_ids:
+            errors.append(_fmt(f"{label}.pos_sig_id", f"sig_id {cmp_cfg['pos_sig_id']} is not defined in signals"))
+        neg_src = cmp_cfg.get("neg_src", "fixed")
+        if neg_src == "dac":
+            nid = cmp_cfg.get("neg_id", 0)
+            if nid not in dacs:
+                errors.append(_fmt(f"{label}.neg_id", f"DAC {nid} is not configured in dsp_bindings.dac"))
+        elif neg_src == "signal":
+            nid = cmp_cfg.get("neg_id")
+            if nid is None or nid not in sig_ids:
+                errors.append(_fmt(f"{label}.neg_id", f"sig_id {nid} is not defined in signals"))
+        leb_mod = cmp_cfg.get("bind_leb_mod_id", -1)
+        if leb_mod >= 0 and leb_mod not in mods:
+            errors.append(_fmt(f"{label}.bind_leb_mod_id", f"no modulator configured for bind_leb_mod_id {leb_mod}"))
+
+    for index, rule in enumerate(bindings.get("xbar", ()) if isinstance(bindings, dict) else ()):
+        label = f"dsp_bindings.xbar[{index}]"
+        if rule["comp_id"] not in comps:
+            errors.append(_fmt(f"{label}.comp_id", f"comparator {rule['comp_id']} is not configured in dsp_bindings.comp"))
+        if rule["mod_ch"] not in mods:
+            errors.append(_fmt(f"{label}.mod_ch", f"no modulator configured for mod_ch {rule['mod_ch']}"))
+
     # ---- probes --------------------------------------------------------
     probe_ids: set[str] = set()
     for index, probe in enumerate(probes):
@@ -270,6 +314,14 @@ def validate_mna_netlist_dict(netlist: object, base_dir: Path | None = None) -> 
             errors.append(_fmt(f"{label}.mod_ch", f"no modulator configured for mod_ch {control['mod_ch']}"))
         if control["soc_id"] not in socs:
             errors.append(_fmt(f"{label}.soc_id", f"ADC SOC {control['soc_id']} is not configured"))
+        for idx, esoc in enumerate(control.get("extra_socs", ())):
+            if esoc not in socs:
+                errors.append(_fmt(f"{label}.extra_socs[{idx}]", f"ADC SOC {esoc} is not configured"))
+        if "eoc_soc" in control and control["eoc_soc"] not in socs:
+            errors.append(_fmt(f"{label}.eoc_soc", f"ADC SOC {control['eoc_soc']} is not configured"))
+        for idx, mch in enumerate(control.get("mod_chs", ())):
+            if mch not in mods:
+                errors.append(_fmt(f"{label}.mod_chs[{idx}]", f"no modulator configured for mod_ch {mch}"))
         kind = control["kind"]
         if mod is not None:
             if kind == "voltage_pi" and mod["kind"] != "pwm":
@@ -281,6 +333,18 @@ def validate_mna_netlist_dict(netlist: object, base_dir: Path | None = None) -> 
                     errors.append(_fmt(f"{label}.kind", "voltage_pfm_pi requires pfm_dir='period_inc'"))
             elif kind == "voltage_ps_pi" and mod["kind"] != "ps":
                 errors.append(_fmt(f"{label}.kind", f"voltage_ps_pi requires a ps modulator; mod_ch {control['mod_ch']} is {mod['kind']}"))
+            elif kind == "voltage_pcmc_pi":
+                if mod["kind"] != "pwm":
+                    errors.append(_fmt(f"{label}.kind", f"voltage_pcmc_pi requires a pwm modulator; mod_ch {control['mod_ch']} is {mod['kind']}"))
+                did = control.get("dac_id", 0)
+                if did not in dacs:
+                    errors.append(_fmt(f"{label}.dac_id", f"DAC {did} is not configured in dsp_bindings.dac"))
+            elif kind == "threephase_spwm_pi":
+                if mod["kind"] != "pwm":
+                    errors.append(_fmt(f"{label}.kind", f"threephase_spwm_pi requires pwm modulators; mod_ch {control['mod_ch']} is {mod['kind']}"))
+                pwm_mods = [m for m in mods.values() if m["kind"] == "pwm"]
+                if len(pwm_mods) < 3:
+                    errors.append(_fmt(f"{label}.kind", "threephase_spwm_pi requires at least 3 pwm modulators"))
             if kind == "sil_plugin" and "plugin_path" not in control:
                 warnings.append(_fmt(f"{label}.plugin_path", "missing; supply --ctrl-plugin <lib> or add plugin_path"))
         if kind != "sil_plugin":

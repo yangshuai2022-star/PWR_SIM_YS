@@ -4,7 +4,7 @@
   "design_id": "TIDM-02002",
   "title": "TIDM-02002 independent bidirectional CLLLC switching model",
   "topology": "bidirectional full-bridge CLLLC resonant DC-DC",
-  "control_mode": "forward sampled voltage PFM PI and reverse fixed-frequency PFM",
+  "control_mode": "bidirectional sampled output-voltage PFM PI",
   "target_device": "TMS320F280049C",
   "reference_url": "https://www.ti.com/tool/TIDM-02002",
   "fidelity": "independent switching MNA with both resonant L/C branches and magnetizing inductance; receiving active bridge is represented by a low-drop rectifier",

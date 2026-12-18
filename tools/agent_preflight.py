@@ -19,6 +19,7 @@ for _p in (ROOT, ROOT / "python", ROOT / "scope"):
 from sim_ys import abi_version, find_core_library, version_string
 from tools.c_toolchain import detect_c_compiler
 from tools.mcu_adapter_preflight import preflight as mcu_preflight
+from tools import validate_mna_netlist
 from tools.validate_sim_spec import validate_sim_spec_file
 from tools.validate_user_config import validate_project_config
 
@@ -45,10 +46,19 @@ def _audit_numerical_tolerances(config_path: Path) -> list[dict]:
     return findings
 
 
+def _is_mna_netlist_file(path: Path) -> bool:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    return isinstance(data, dict) and data.get("schema") == "sim_ys.mna_netlist.v1"
+
+
 def run_preflight(
     *,
     spec: Path | None = None,
     config: Path | None = None,
+    netlist: Path | None = None,
     device: str | None = None,
     require: list[str] | None = None,
 ) -> dict:
@@ -61,13 +71,16 @@ def run_preflight(
 
     pkg_status = {
         name: importlib.util.find_spec(name) is not None
-        for name in ("numpy", "scipy", "PySide6", "pyqtgraph")
+        for name in ("numpy", "scipy", "PySide6", "pyqtgraph", "jsonschema", "pycparser")
     }
     if not pkg_status["numpy"]:
         blockers.append("Missing required Python package: numpy")
     for opt in ("scipy", "PySide6", "pyqtgraph"):
         if not pkg_status[opt]:
             warnings.append(f"Optional package '{opt}' not installed (required for FRA/Scope GUI).")
+    for opt in ("jsonschema", "pycparser"):
+        if not pkg_status[opt]:
+            warnings.append(f"Optional package '{opt}' not installed (required for MCP/System SIL).")
 
     cc_raw = detect_c_compiler()
     cc = (
@@ -95,6 +108,10 @@ def run_preflight(
         blockers.extend(f"sim_spec: {e}" for e in errs)
         warnings.extend(f"sim_spec: {w}" for w in warns)
 
+    if config is not None and netlist is None and _is_mna_netlist_file(config):
+        netlist = config
+        config = None
+
     config_report = None
     if config is not None:
         errs, warns = validate_project_config(config)
@@ -104,6 +121,28 @@ def run_preflight(
         warnings.extend(f"config: {w}" for w in warns)
         for item in tol_findings:
             (blockers if item["level"] == "error" else warnings).append(f"tolerance: {item['message']}")
+
+    netlist_report = None
+    if netlist is not None:
+        nl_errs, nl_warns = validate_mna_netlist.validate_mna_netlist_file(netlist)
+        topo_checked = False
+        if not nl_errs:
+            runner = validate_mna_netlist._find_runner(None)
+            if runner is not None:
+                t_errs, t_warns = validate_mna_netlist.check_topology(netlist, runner)
+                nl_errs.extend(t_errs)
+                nl_warns.extend(t_warns)
+                topo_checked = True
+            else:
+                nl_warns.append("topology: mna_netlist_runner not built; skipped C topology check")
+        netlist_report = {
+            "path": str(netlist),
+            "topology_checked": topo_checked,
+            "errors": nl_errs,
+            "warnings": nl_warns,
+        }
+        blockers.extend(f"netlist: {e}" for e in nl_errs)
+        warnings.extend(f"netlist: {w}" for w in nl_warns)
 
     mcu_report = None
     if device is not None:
@@ -127,6 +166,7 @@ def run_preflight(
         "core": core_info,
         "spec": spec_report,
         "config": config_report,
+        "netlist": netlist_report,
         "mcu_sil": mcu_report,
         "blockers": blockers,
         "warnings": warnings,
@@ -136,14 +176,21 @@ def run_preflight(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--spec", type=Path, help="Optional sim_spec.json to validate")
-    parser.add_argument("--config", type=Path, help="Optional 01_sim_config.json to validate & tolerance-audit")
+    parser.add_argument("--config", type=Path, help="Optional 01_sim_config.json (or MNA netlist.json) to validate & audit")
+    parser.add_argument("--netlist", type=Path, help="Optional sim_ys.mna_netlist.v1 JSON to validate (schema + physical + topology)")
     parser.add_argument("--device", help="Optional MCU target (e.g. f280049c, f280039c) for SIL preflight")
     parser.add_argument("--require", action="append", default=[], metavar="CAPABILITY",
                         help="Required MCU SIL capability (repeatable, used with --device)")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
     args = parser.parse_args(argv)
 
-    report = run_preflight(spec=args.spec, config=args.config, device=args.device, require=args.require)
+    report = run_preflight(
+        spec=args.spec,
+        config=args.config,
+        netlist=args.netlist,
+        device=args.device,
+        require=args.require,
+    )
     if args.json:
         print(json.dumps(report, indent=2, ensure_ascii=False))
     else:
@@ -152,6 +199,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  Core ABI  : v{report['core']['abi_version']} ({report['core']['version']}) @ {report['core']['library']}")
         print(f"  C Compiler: {report['c_compiler'] or 'not found'}")
         print(f"  Packages  : {', '.join(f'{k}={v}' for k, v in report['packages'].items())}")
+        if report["netlist"]:
+            nl = report["netlist"]
+            print(f"  Netlist   : {nl['path']} (errors={len(nl['errors'])}, warnings={len(nl['warnings'])}, topo={nl['topology_checked']})")
         if report["mcu_sil"]:
             m = report["mcu_sil"]
             print(f"  MCU SIL   : {m['device']} -> {m['status']} ({m['qualification']})")

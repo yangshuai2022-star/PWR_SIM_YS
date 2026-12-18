@@ -140,6 +140,28 @@ TOPOLOGY_PARAM_SCHEMAS: dict[str, tuple[ParamSpec, ...]] = {
         ParamSpec("t_stop_s", "optional", "s", "float", "仿真总时长", "Simulation duration", "0.6 ms", "仿真时长是多少 (如 0.6ms / 2ms)?"),
         *_SIM_RESOLUTION_SPECS,
     ),
+    "buck_pcmc": (
+        ParamSpec("vin_v", "core", "V", "float", "输入母线电压 Vin", "Input DC voltage", "48 V", "输入直流母线电压 Vin 是多少 (如 24V / 48V)?"),
+        ParamSpec("vout_v", "core", "V", "float", "目标输出电压 Vout", "Target output voltage", "12 V", "目标输出电压 Vout 是多少 (必须小于 Vin)?"),
+        _COMMON_LOAD_SPECS[0],
+        _COMMON_LOAD_SPECS[1],
+        _COMMON_LOAD_SPECS[2],
+        ParamSpec("fsw_hz", "core", "Hz", "float", "开关频率 fsw", "Switching frequency", "100 kHz", "开关频率 fsw 是多少 (如 100kHz / 200kHz)?"),
+        ParamSpec("l_h", "topology", "H", "float", "滤波电感 Lf", "Filter inductor", "22 uH", "主功率滤波电感 Lf 感值是多少 (如 10uH / 22uH)?"),
+        ParamSpec("c_f", "topology", "F", "float", "输出电容 Cout", "Output capacitor", "220 uF", "输出电容 Cout 容值是多少 (如 220uF)?"),
+        ParamSpec("deadtime_ns", "topology", "ns", "float", "上下管死区时间", "Complementary deadtime", "50 ns", "互补驱动死区时间是多少 (如 50ns)?"),
+        ParamSpec("sense_gain_v_per_a", "topology", "V/A", "float", "电流采样增益 Rsense*G", "Current sense gain", "0.2 V/A", "电流采样等效增益 (V/A, 默认 0.2 V/A)?"),
+        ParamSpec("slope_v_per_s", "optional", "V/s", "float", "斜坡补偿斜率", "Slope compensation ramp", "auto (>=0.65*m2)", "斜坡补偿斜率 (V/s, 留空自动按 0.65*m2 计算)?"),
+        ParamSpec("ocp_limit_a", "optional", "A", "float", "硬件 OST 过流阈值", "Hardware OST OCP limit", "auto (2.5*Iout)", "硬件比较器 OST 锁存过流阈值 (A)?"),
+        ParamSpec("r_l_ohm", "optional", "ohm", "float", "电感 DCR", "Inductor DCR", "20 mohm", "电感直流电阻 DCR 是多少?"),
+        ParamSpec("esr_ohm", "optional", "ohm", "float", "输出电容 ESR", "Output capacitor ESR", "25 mohm", "输出电容 ESR 是多少?"),
+        ParamSpec("deadtime_s", "optional", "s", "float", "死区时间 (秒)", "Deadtime in seconds", "50e-9 s", "以秒为单位的死区时间"),
+        ParamSpec("clock_hz", "optional", "Hz", "float", "DSP PWM 时钟", "DSP PWM clock", "200 MHz", "DSP 定时器时钟频率 (默认 200MHz)?"),
+        ParamSpec("kp", "optional", "V/V", "float", "外环比例 Kp", "Outer voltage PI Kp", "0.25", "PCMC 外环比例 Kp"),
+        ParamSpec("ki", "optional", "V/(V*s)", "float", "外环积分 Ki", "Outer voltage PI Ki", "180.0", "PCMC 外环积分 Ki"),
+        ParamSpec("t_stop_s", "optional", "s", "float", "仿真总时长", "Simulation duration", "0.8 ms", "仿真时长是多少 (如 0.8ms / 2ms)?"),
+        *_SIM_RESOLUTION_SPECS,
+    ),
     "boost": (
         ParamSpec("vin_v", "core", "V", "float", "输入电压 Vin", "Input DC voltage", "12 V", "输入电压 Vin 是多少 (如 12V / 24V)?"),
         ParamSpec("vout_v", "core", "V", "float", "目标输出电压 Vout", "Target output voltage", "24 V", "目标升压输出电压 Vout 是多少 (必须大于 Vin)?"),
@@ -911,6 +933,8 @@ def compile_topology_params(
 
     if kind == "buck":
         _compile_buck(netlist, spec, params, entries)
+    elif kind == "buck_pcmc":
+        _compile_buck_pcmc(netlist, spec, params, entries)
     elif kind == "boost":
         _compile_boost(netlist, spec, params, entries)
     elif kind == "psfb":
@@ -1040,6 +1064,103 @@ def _compile_buck(netlist: dict[str, Any], spec: dict[str, Any], params: dict[st
          "source": "COMPUTED" if "vout_v" in params else "DEFAULT_ASSUMED", "formula": "nice_span(max(1.8*vout_v, 10))"},
         {"param": "init_pcmd", "target": "dsp_bindings.modulators.0.init_pcmd", "value": mod["init_pcmd"], "display": f"{mod['init_pcmd']:.4f}", "unit": "duty",
          "source": "COMPUTED", "formula": "(vout_v + i_load*r_ser) / vin_v"},
+    ])
+
+
+def _compile_buck_pcmc(netlist: dict[str, Any], spec: dict[str, Any], params: dict[str, Any], entries: list[dict[str, Any]]) -> None:
+    vin_el = _find_elem(netlist, "Vin", "vdc")
+    lf_el = _find_elem(netlist, "Lf", "inductor")
+    cout_el = _find_elem(netlist, "Cout", "capacitor")
+    rload_el = _find_elem(netlist, "Rload", "resistor")
+    ctrl = netlist["control"]
+    adc0 = netlist["dsp_bindings"]["adc"][0]
+    adc1 = netlist["dsp_bindings"]["adc"][1]
+    dac0 = netlist["dsp_bindings"]["dac"][0]
+    comp1 = netlist["dsp_bindings"]["comp"][1]
+    sig1 = next(s for s in netlist["signals"] if s["sig_id"] == 1)
+
+    vin_v = float(params.get("vin_v", vin_el["v"]))
+    vout_v = float(params.get("vout_v", ctrl["ref_v"]))
+    if vout_v >= vin_v:
+        raise ValueError(f"Buck PCMC requires vout_v ({vout_v:g} V) < vin_v ({vin_v:g} V).")
+
+    r_load, load_src, load_formula = _resolve_load(params, vout_v, float(rload_el["r"]))
+    i_load = vout_v / r_load
+
+    vin_el["v"] = vin_v
+    if "l_h" in params:
+        lf_el["l"] = float(params["l_h"])
+    if "r_l_ohm" in params:
+        lf_el["r_ser"] = float(params["r_l_ohm"])
+    lf_el["i_init"] = round(i_load, 6)
+
+    if "c_f" in params:
+        cout_el["c"] = float(params["c_f"])
+    if "esr_ohm" in params:
+        cout_el["r_esr"] = float(params["esr_ohm"])
+    cout_el["v_init"] = vout_v
+    rload_el["r"] = round(r_load, 6)
+
+    fsw_hz = _apply_dsp_timing(netlist, params, entries)
+    l_val = float(lf_el["l"])
+    d_nom = (vout_v + i_load * float(lf_el.get("r_ser", 0.0))) / vin_v
+    di_pp = max(0.05, vout_v * (1.0 - d_nom) / (l_val * fsw_hz))
+    i_peak_nom = i_load + 0.5 * di_pp
+
+    if "sense_gain_v_per_a" in params:
+        sense_gain = float(params["sense_gain_v_per_a"])
+        if sense_gain <= 0:
+            raise ValueError("sense_gain_v_per_a must be > 0")
+    else:
+        sense_gain = float(sig1.get("gain", 0.2))
+        if i_peak_nom * sense_gain > 2.2:
+            sense_gain = round(1.5 / i_peak_nom, 4)
+    sig1["gain"] = sense_gain
+
+    m2_v_per_s = (vout_v / l_val) * sense_gain
+    slope = float(params["slope_v_per_s"]) if "slope_v_per_s" in params else round(max(0.65 * m2_v_per_s, 1000.0), 1)
+    if slope < 0:
+        raise ValueError("slope_v_per_s must be >= 0")
+    t_on_nom = d_nom / fsw_hz
+    v_dac_init = min(max(i_peak_nom * sense_gain + slope * t_on_nom, 0.15), 2.8)
+    dac0["slope_v_per_s"] = slope
+    dac0["init_v"] = round(v_dac_init, 4)
+
+    ocp_a = float(params["ocp_limit_a"]) if "ocp_limit_a" in params else round(max(2.5 * i_load, i_peak_nom * 1.8), 2)
+    comp1["fixed_v"] = round(min(3.2, max(ocp_a * sense_gain, v_dac_init + 0.4)), 4)
+
+    ctrl["ref_v"] = vout_v
+    ctrl["start_ref_v"] = vout_v
+    ctrl["u_min"] = 0.1
+    ctrl["u_max"] = round(min(3.1, max(2.8, comp1["fixed_v"] - 0.1)), 4)
+    if "kp" in params:
+        ctrl["kp"] = float(params["kp"])
+    if "ki" in params:
+        ctrl["ki"] = float(params["ki"])
+    _ensure_tunable_bounds(spec, "control.kp", float(ctrl["kp"]))
+    _ensure_tunable_bounds(spec, "control.ki", float(ctrl["ki"]))
+
+    adc0["phys_span"] = _nice_span(max(1.8 * vout_v, 10.0))
+    adc1["phys_span"] = _nice_span(max(2.5 * i_peak_nom, 5.0))
+    _set_assertion_bounds(spec, vout_v, 0.03, 0.25, 0.03)
+
+    entries.extend([
+        {"param": "vin_v", "target": "elements.Vin.v", "value": vin_v, "display": f"{vin_v:g} V", "unit": "V",
+         "source": "USER_GIVEN" if "vin_v" in params else "DEFAULT_ASSUMED", "formula": "input"},
+        {"param": "vout_v", "target": "control.ref_v", "value": vout_v, "display": f"{vout_v:g} V", "unit": "V",
+         "source": "USER_GIVEN" if "vout_v" in params else "DEFAULT_ASSUMED", "formula": "input"},
+        {"param": "r_load_ohm", "target": "elements.Rload.r", "value": rload_el["r"], "display": f"{rload_el['r']:g} ohm ({i_load:g} A)", "unit": "ohm",
+         "source": load_src, "formula": load_formula},
+        {"param": "l_h", "target": "elements.Lf.l", "value": l_val, "display": f"{l_val * 1e6:g} uH", "unit": "H",
+         "source": "USER_GIVEN" if "l_h" in params else "DEFAULT_ASSUMED", "formula": "input"},
+        {"param": "c_f", "target": "elements.Cout.c", "value": cout_el["c"], "display": f"{cout_el['c'] * 1e6:g} uF", "unit": "F",
+         "source": "USER_GIVEN" if "c_f" in params else "DEFAULT_ASSUMED", "formula": "input"},
+        {"param": "sense_gain_v_per_a", "target": "signals.1.gain", "value": sense_gain, "display": f"{sense_gain:g} V/A", "unit": "V/A",
+         "source": "USER_GIVEN" if "sense_gain_v_per_a" in params else "COMPUTED", "formula": "current sense scaling"},
+        {"param": "slope_v_per_s", "target": "dsp_bindings.dac.0.slope_v_per_s", "value": slope, "display": f"{slope / 1e3:.1f} kV/s", "unit": "V/s",
+         "source": "USER_GIVEN" if "slope_v_per_s" in params else "COMPUTED", "formula": "0.65 * (Vout / Lf) * sense_gain"},
+        {"param": "dac_init_v", "target": "dsp_bindings.dac.0.init_v", "value": dac0["init_v"], "display": f"{dac0['init_v']:.3f} V", "unit": "V",
+         "source": "COMPUTED", "formula": "i_peak * sense_gain + slope * t_on"},
     ])
 
 
@@ -1258,8 +1379,21 @@ def _compile_llc(
         cout_el["c"] = float(params["c_f"])
     if "esr_ohm" in params:
         cout_el["r_esr"] = float(params["esr_ohm"])
-    cout_el["v_init"] = round(0.92 * vout_nom, 4)
+    cout_el["v_init"] = round(vout_nom, 4)
     rload_el["r"] = round(r_load, 6)
+    ctrl = netlist.get("control")
+    if isinstance(ctrl, dict) and ctrl.get("kind") == "voltage_pfm_pi":
+        ctrl["ref_v"] = round(vout_nom, 4)
+        ctrl["start_ref_v"] = round(vout_nom, 4)
+        if "kp" in params:
+            ctrl["kp"] = float(params["kp"])
+        if "ki" in params:
+            ctrl["ki"] = float(params["ki"])
+        _ensure_tunable_bounds(spec, "control.kp", float(ctrl["kp"]))
+        _ensure_tunable_bounds(spec, "control.ki", float(ctrl["ki"]))
+    adcs = (netlist.get("dsp_bindings") or {}).get("adc") or []
+    if adcs:
+        adcs[0]["phys_span"] = _nice_span(max(1.8 * vout_nom, 10.0))
 
     fsw_hz = _apply_dsp_timing(netlist, params, entries, is_pfm=True)
     lr_val = float(lr_el["l"])
@@ -1323,6 +1457,19 @@ def _compile_dab(netlist: dict[str, Any], spec: dict[str, Any], params: dict[str
         cout_el["r_esr"] = float(params["esr_ohm"])
     cout_el["v_init"] = round(vout_nom, 4)
     rload_el["r"] = round(r_load, 6)
+    ctrl = netlist.get("control")
+    if isinstance(ctrl, dict) and ctrl.get("kind") == "voltage_ps_pi":
+        ctrl["ref_v"] = round(vout_nom, 4)
+        ctrl["start_ref_v"] = round(vout_nom, 4)
+        if "kp" in params:
+            ctrl["kp"] = float(params["kp"])
+        if "ki" in params:
+            ctrl["ki"] = float(params["ki"])
+        _ensure_tunable_bounds(spec, "control.kp", float(ctrl["kp"]))
+        _ensure_tunable_bounds(spec, "control.ki", float(ctrl["ki"]))
+    adcs = (netlist.get("dsp_bindings") or {}).get("adc") or []
+    if adcs:
+        adcs[0]["phys_span"] = _nice_span(max(1.8 * vout_nom, 10.0))
 
     if "phase_shift_deg" in params:
         deg = float(params["phase_shift_deg"])

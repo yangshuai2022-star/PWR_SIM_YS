@@ -85,37 +85,22 @@ print on every sample.
 
 ## 2. `SimAdcFrame` — what the plugin actually receives
 
-`voltage_pi_isr()` in `examples/mna_netlist_runner.c` builds the frame as follows (fixed layout,
-independent of how many ADCs are declared in the netlist):
+`voltage_pi_isr()` in `examples/mna_netlist_runner.c` builds a backward-compatible multi-channel frame:
 
 | Frame field | Runner value |
 | --- | --- |
 | `sample_index` | 0-based ISR counter (number of completed updates before this one). |
-| `time_s` | Time at which the ISR callback executes: end of conversion = cycle zero + `acq_time_s` + `conv_delay_s` (template: zero + 0.4 us). It is **not** the sample-and-hold time (+0.1 us), and it does not include `control.exec_delay_s` (that delays the commit of writes issued by the callback; see §4). |
-| `channel_count` | Always `2`. |
-| `values[0]` | Physical value of ADC SOC `control.soc_id` after quantization: `(raw_code / 2^adc_bits - zero_pu) * phys_span`. In `template_mna`: Vout in volts, 12-bit over `phys_span = 24.0` V, i.e. `raw_code * 24 / 4096` (~5.86 mV/LSB). |
-| `raw_codes[0]` | Raw ADC code of SOC `control.soc_id` (12-bit in the template). |
-| `values[1]` | **Reference voltage, not an ADC channel.** `start_ref_v + min(1, t / softstart_s) * (ref_v - start_ref_v)` evaluated at ISR time. Template: 0 V -> 12 V over `softstart_s = 2 ms`, then 12 V. |
-| `raw_codes[1]` | `0` (unused). |
-| `values[2..15]`, `raw_codes[2..15]` | `0`. |
+| `time_s` | Time at which the ISR callback executes: latest end-of-conversion among the controller's SOCs sharing the trigger (or explicit `control.eoc_soc`), ensuring every channel in the frame has a fresh current-cycle conversion before `on_adc_sample`. |
+| `channel_count` | `2 + extra_soc_count` (2 for single-ADC netlists; up to `SIM_ABI_MAX_ADC = 16`). |
+| `values[0]`, `raw_codes[0]` | Primary ADC SOC `control.soc_id` (e.g. Vout in volts, 12-bit quantized). |
+| `values[1]` | Soft-start reference `start_ref_v + min(1, t / softstart_s) * (ref_v - start_ref_v)` (`raw_codes[1] = 0`). |
+| `values[2..N-1]`, `raw_codes[2..N-1]` | Additional configured ADC SOCs (e.g. inductor current `iL`, input voltage `Vin`) in the order of `control.extra_socs` if specified, otherwise all other configured SOCs in ascending `soc_id` order. |
 
 Consequences to keep in mind:
 
-- **ADC channel ordering is fixed by the runner**: `values[0]` = "the one physical ADC selected by
-  `control.soc_id`", `values[1]` = soft-start reference. A plugin that treats `values[1]` as a
-  second ADC channel will see a ramp instead of a measurement.
-- `sample_vmc_plugin.c` matches this contract: `vout = adc->values[0]`, `vref = adc->values[1]`.
-- To change *what* `values[0]` measures, edit the netlist, not the plugin: `control.soc_id` selects
-  the ADC entry in `dsp_bindings.adc[]`; that entry's `sig_id` selects an entry in `signals[]`
-  (`node_v` or `elem_i`, value = `raw * gain + offset`); the ADC's `input_is_phys`, `phys_span`,
-  `adc_bits`, `zero_pu` set the quantization/units. With `input_is_phys: true` the signal value is
-  the physical quantity itself (template: `vout` in volts, `gain = 1`, `offset = 0`).
-- **Only one physical measurement is exposed in `values[]`.** If a controller needs several
-  quantities (e.g. Vout + iL for peak-current mode), the current `mna_netlist_runner` cannot pass
-  them all: you would extend the runner (or use a runner that feeds them, e.g. `buck_vmc_sim`) —
-  adding extra ADC entries to the netlist alone does not add them to the plugin frame.
-- The ADC is actually quantized (`dsp_adc_quantize_soc`), so `values[0]` is a 12-bit approximation,
-  not the exact circuit voltage.
+- **Single-ADC backward compatibility**: `sample_vmc_plugin.c` reads `vout = adc->values[0]`, `vref = adc->values[1]` and continues to work unchanged on both single-ADC and multi-ADC netlists.
+- **Dual-loop / average-current mode**: declare a second ADC SOC in `dsp_bindings.adc[]` (e.g. `soc_id: 1` bound to an `elem_i` signal on `Lf`), then wrap your C controller with `sim-ys wrap-controller --mode custom_fn --signature vref_vout_il` (or `USER_CTRL_Run` which receives `g_il` automatically from `values[2]`).
+- **Hardware PCMC**: declare `dsp_bindings.dac[]` (with `ramp_sync: "mod_on"` + `slope_v_per_s`), `dsp_bindings.comp[]` (`neg_src: "dac"`, `leb_s`, `prop_delay_s`), and `dsp_bindings.xbar[]` (`action: "pre_db_cbc_reset"` / `"post_db_ost_off"`), and wrap your outer voltage loop with `sim-ys wrap-controller --output-target dac`.
 
 ---
 
@@ -125,13 +110,11 @@ Consequences to keep in mind:
 
 | Field | Behaviour |
 | --- | --- |
-| `pwm_count` | If `> 0`, the runner writes `duty[0]` to modulator `control.mod_ch`. If `0`, **nothing is written** (the previous command stays active); it does not mean "duty = 0". |
-| `duty[0]` | Normalised command. For a PWM modulator (`template_mna`): duty fraction in `[0, 1]`. It is clamped first to `[0, 1]`, then to the modulator's `min_duty..max_duty` (template: `0.02..0.90`). For a PFM or phase-shift modulator the runner forwards it as the PFM/phase-shift `pcmd` instead (`dsp_pfm_set_pcmd` / `dsp_ps_set_pcmd`). |
-| `duty[1..7]` | Ignored. |
+| `pwm_count`, `duty[0..7]` | Writes `duty[k]` (`0 <= k < pwm_count`) to modulator `control.mod_chs[k]` (or `[control.mod_ch, other configured modulators...]`). For `pwm_count == 0` (typical in PCMC `--output-target dac`), PWM duty stays at `init_pcmd` (`max_duty`) while hardware COMP+XBAR terminates each cycle. |
+| `dac_count`, `dac_v[0..7]`, `dac_codes[0..7]` | For each configured DAC `d < dac_count`, writes `dsp_dac_set_v(dsp, d, act.dac_v[d])` (or `dsp_dac_set_code` if `dac_codes[d] != 0 && dac_v[d] == 0`), staged by `control.exec_delay_s` and shadow-loaded per `dsp_bindings.dac[].load_mode`. |
+| `fault_flags` | Non-zero trips a latched one-shot shutdown (`dsp_tz_force_ost`) on `control.mod_ch`. |
 | `period_s[]` | Ignored (PWM period comes from `dsp_bindings.modulators[]`). |
-| `gate_enable[]` | Ignored (modulator enable comes from the netlist `init_enable`, default on). |
-| `dac_count`, `dac_v[]`, `dac_codes[]` | Ignored. |
-| `fault_flags` | Ignored. |
+| `gate_enable[]` | Ignored (modulator enable comes from `init_enable`, default on; use `fault_flags` or XBAR OST for trip-off). |
 
 Command timing in `template_mna`:
 

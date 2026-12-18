@@ -231,7 +231,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--static-source", action="store_true", help="Link internal core/*.c (private repo only).")
     parser.add_argument("--validate-only", action="store_true", help="Validate 01_sim_config.json & 02_user_controller.h without compiling.")
     recording = parser.add_mutually_exclusive_group()
-    recording.add_argument("--record", choices=("fast", "standard", "fine"), help="500 ns, 50 ns or 5 ns + solver steps")
+    recording.add_argument("--record", choices=("fast", "standard", "fine", "ultra"), help="500 ns, 50 ns, 5 ns or 1 ns (ultra) + solver steps")
     recording.add_argument("--detail-window", type=float, nargs=2, metavar=("START_S", "STOP_S"),
                            help="Replay from a warm checkpoint with finer integration and recording")
     args = parser.parse_args(argv)

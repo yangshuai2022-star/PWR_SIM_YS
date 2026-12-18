@@ -2083,6 +2083,91 @@ static int load_adc(DspCircuitBridge *br, const SimJsonValue *obj)
     return dsp_adc_config_soc(br->dsp, (uint32_t)soc, &cfg);
 }
 
+static int load_dac(DspCircuitBridge *br, const SimJsonValue *obj)
+{
+    const char *const load_modes[] = {"zero", "period", "immediate"};
+    const char *const ramp_syncs[] = {"none", "mod_zero", "mod_on"};
+    DspDacConfig cfg = dsp_dac_default_config();
+    int dac_id = json_int_def(obj, "dac_id", -1, DSP_MAX_DACS);
+    if (dac_id < 0 || br->dsp->dacs[dac_id].configured) return 0;
+    int lm = json_choice(obj, "load_mode", (int)cfg.load_mode, load_modes, 3);
+    int rs = json_choice(obj, "ramp_sync", (int)cfg.ramp_sync, ramp_syncs, 3);
+    if (lm < 0 || rs < 0) return 0;
+    cfg.load_mode = (DspShadowLoadMode)lm;
+    cfg.ramp_sync = (DspDacRampSync)rs;
+    cfg.dac_bits = json_int_def(obj, "dac_bits", cfg.dac_bits, 33);
+    cfg.v_ref_v = json_num_def(obj, "v_ref_v", cfg.v_ref_v);
+    cfg.phys_full_scale = json_num_def(obj, "phys_full_scale", cfg.v_ref_v);
+    cfg.init_v = json_num_def(obj, "init_v", cfg.init_v);
+    cfg.settling_delay_s = json_num_def(obj, "settling_delay_s", cfg.settling_delay_s);
+    cfg.slope_v_per_s = json_num_def(obj, "slope_v_per_s", cfg.slope_v_per_s);
+    cfg.min_v = json_num_def(obj, "min_v", cfg.min_v);
+    int sync_mod = json_int_def(obj, "sync_mod_id", 0, DSP_MAX_MODULATORS);
+    if (sync_mod < 0) return 0;
+    if (cfg.ramp_sync != DSP_DAC_SYNC_NONE && !br->dsp->mods[sync_mod].configured) return 0;
+    cfg.sync_mod_id = (uint32_t)sync_mod;
+    return dsp_dac_config(br->dsp, (uint32_t)dac_id, &cfg);
+}
+
+static int load_comp(DspCircuitBridge *br, const SimJsonValue *obj)
+{
+    const char *const neg_srcs[] = {"fixed", "dac", "signal"};
+    DspCompConfig cfg = dsp_comp_default_config();
+    int cmp_id = json_int_def(obj, "comp_id", -1, DSP_MAX_COMPS);
+    int pos_sig = json_int_def(obj, "pos_sig_id", -1, DSP_CKT_MAX_SIG_BINDINGS);
+    int neg_src = json_choice(obj, "neg_src", (int)cfg.neg_src, neg_srcs, 3);
+    if (cmp_id < 0 || pos_sig < 0 || neg_src < 0 ||
+        br->dsp->comps[cmp_id].configured || !br->sig_map[pos_sig].used) {
+        return 0;
+    }
+    cfg.pos_sig_id = (uint32_t)pos_sig;
+    cfg.neg_src = (DspCompNegSrc)neg_src;
+    if (cfg.neg_src == DSP_COMP_NEG_DAC) {
+        int neg_id = json_int_def(obj, "neg_id", 0, DSP_MAX_DACS);
+        if (neg_id < 0 || !br->dsp->dacs[neg_id].configured) return 0;
+        cfg.neg_id = (uint32_t)neg_id;
+    } else if (cfg.neg_src == DSP_COMP_NEG_SIGNAL) {
+        int neg_id = json_int_def(obj, "neg_id", -1, DSP_CKT_MAX_SIG_BINDINGS);
+        if (neg_id < 0 || !br->sig_map[neg_id].used) return 0;
+        cfg.neg_id = (uint32_t)neg_id;
+    } else {
+        cfg.fixed_v = json_num_def(obj, "fixed_v", cfg.fixed_v);
+    }
+    cfg.v_hyst_v = json_num_def(obj, "v_hyst_v", cfg.v_hyst_v);
+    cfg.prop_delay_s = json_num_def(obj, "prop_delay_s", cfg.prop_delay_s);
+    cfg.leb_s = json_num_def(obj, "leb_s", cfg.leb_s);
+    int leb_mod = -1;
+    int leb_st = sim_json_get_int(obj, "bind_leb_mod_id", &leb_mod);
+    if (leb_st < 0 || leb_mod < -1 || leb_mod >= DSP_MAX_MODULATORS) return 0;
+    if (leb_mod >= 0 && !br->dsp->mods[leb_mod].configured) return 0;
+    cfg.bind_leb_mod_id = leb_mod;
+    if (sim_json_get_bool(obj, "invert", &cfg.invert) < 0) return 0;
+    return dsp_comp_config(br->dsp, (uint32_t)cmp_id, &cfg);
+}
+
+static int load_xbar(DspCircuitBridge *br, const SimJsonValue *obj)
+{
+    const char *const polarities[] = {"rising", "falling", "level_high"};
+    const char *const actions[] = {
+        "none", "pre_db_cbc_reset", "pre_db_cbc_set", "pre_db_toggle",
+        "pfm_restart", "post_db_ost_off", "post_db_cbc_off"
+    };
+    int cmp_id = json_int_def(obj, "comp_id", -1, DSP_MAX_COMPS);
+    int mod_ch = json_int_def(obj, "mod_ch", -1, DSP_MAX_MODULATORS);
+    int pol = json_choice(obj, "polarity", (int)DSP_XBAR_EDGE_RISING, polarities, 3);
+    int act = json_choice(obj, "action", -1, actions, 7);
+    if (cmp_id < 0 || mod_ch < 0 || pol < 0 || act <= 0 ||
+        !br->dsp->comps[cmp_id].configured || !br->dsp->mods[mod_ch].configured) {
+        return 0;
+    }
+    DspXbarRule rule;
+    rule.comp_id = (uint32_t)cmp_id;
+    rule.mod_id = (uint32_t)mod_ch;
+    rule.polarity = (DspXbarPolarity)pol;
+    rule.action = (DspXbarAction)act;
+    return dsp_xbar_bind(br->dsp, &rule);
+}
+
 static int load_mosfet_params(const SimJsonValue *obj, SimCktMosfetParams *mp,
                               SimCktChargePoint *points, size_t capacity)
 {
@@ -2372,6 +2457,39 @@ int dsp_ckt_load_netlist_json(DspCircuitBridge *br, const char *json_path,
             for (size_t i = 0; i < adc->count; ++i) {
                 if (!load_adc(br, &adc->items[i])) {
                     if (err_buf && err_cap) snprintf(err_buf, err_cap, "Invalid dsp_bindings.adc[%zu]", i);
+                    sim_json_free(root);
+                    return 0;
+                }
+            }
+        }
+        const SimJsonValue *dac = sim_json_get(bindings, "dac");
+        if (dac != NULL) {
+            if (dac->type != SIM_JSON_ARRAY) goto bad_bindings;
+            for (size_t i = 0; i < dac->count; ++i) {
+                if (!load_dac(br, &dac->items[i])) {
+                    if (err_buf && err_cap) snprintf(err_buf, err_cap, "Invalid dsp_bindings.dac[%zu]", i);
+                    sim_json_free(root);
+                    return 0;
+                }
+            }
+        }
+        const SimJsonValue *comp = sim_json_get(bindings, "comp");
+        if (comp != NULL) {
+            if (comp->type != SIM_JSON_ARRAY) goto bad_bindings;
+            for (size_t i = 0; i < comp->count; ++i) {
+                if (!load_comp(br, &comp->items[i])) {
+                    if (err_buf && err_cap) snprintf(err_buf, err_cap, "Invalid dsp_bindings.comp[%zu]", i);
+                    sim_json_free(root);
+                    return 0;
+                }
+            }
+        }
+        const SimJsonValue *xbar = sim_json_get(bindings, "xbar");
+        if (xbar != NULL) {
+            if (xbar->type != SIM_JSON_ARRAY) goto bad_bindings;
+            for (size_t i = 0; i < xbar->count; ++i) {
+                if (!load_xbar(br, &xbar->items[i])) {
+                    if (err_buf && err_cap) snprintf(err_buf, err_cap, "Invalid dsp_bindings.xbar[%zu]", i);
                     sim_json_free(root);
                     return 0;
                 }

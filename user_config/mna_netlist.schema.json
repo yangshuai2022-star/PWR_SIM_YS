@@ -410,6 +410,164 @@
         "sig_id"
       ]
     },
+    "dac": {
+      "type": "object",
+      "properties": {
+        "dac_id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 7
+        },
+        "load_mode": {
+          "type": "string",
+          "enum": [
+            "zero",
+            "period",
+            "immediate"
+          ]
+        },
+        "dac_bits": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32
+        },
+        "v_ref_v": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "phys_full_scale": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "init_v": {
+          "type": "number"
+        },
+        "settling_delay_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "ramp_sync": {
+          "type": "string",
+          "enum": [
+            "none",
+            "mod_zero",
+            "mod_on"
+          ]
+        },
+        "sync_mod_id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 7
+        },
+        "slope_v_per_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "min_v": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "dac_id"
+      ]
+    },
+    "comp": {
+      "type": "object",
+      "properties": {
+        "comp_id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 7
+        },
+        "pos_sig_id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 31
+        },
+        "neg_src": {
+          "type": "string",
+          "enum": [
+            "fixed",
+            "dac",
+            "signal"
+          ]
+        },
+        "neg_id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 31
+        },
+        "fixed_v": {
+          "type": "number"
+        },
+        "v_hyst_v": {
+          "type": "number",
+          "minimum": 0
+        },
+        "prop_delay_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "leb_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "bind_leb_mod_id": {
+          "type": "integer",
+          "minimum": -1,
+          "maximum": 7
+        },
+        "invert": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "comp_id",
+        "pos_sig_id"
+      ]
+    },
+    "xbar": {
+      "type": "object",
+      "properties": {
+        "comp_id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 7
+        },
+        "mod_ch": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 7
+        },
+        "polarity": {
+          "type": "string",
+          "enum": [
+            "rising",
+            "falling",
+            "level_high"
+          ]
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "pre_db_cbc_reset",
+            "pre_db_cbc_set",
+            "pre_db_toggle",
+            "pfm_restart",
+            "post_db_ost_off",
+            "post_db_cbc_off"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "comp_id",
+        "mod_ch",
+        "action"
+      ]
+    },
     "dsp_bindings": {
       "type": "object",
       "properties": {
@@ -429,6 +587,27 @@
           "maxItems": 16,
           "items": {
             "$ref": "#/definitions/adc"
+          }
+        },
+        "dac": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/definitions/dac"
+          }
+        },
+        "comp": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/definitions/comp"
+          }
+        },
+        "xbar": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/definitions/xbar"
           }
         }
       },
@@ -879,6 +1058,30 @@
             "plugin_path": {
               "type": "string",
               "minLength": 1
+            },
+            "extra_socs": {
+              "type": "array",
+              "maxItems": 14,
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 15
+              }
+            },
+            "eoc_soc": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 15
+            },
+            "mod_chs": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 8,
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 7
+              }
             }
           },
           "additionalProperties": false,
@@ -889,6 +1092,128 @@
             "start_ref_v",
             "softstart_s",
             "exec_delay_s"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "mod_ch": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 7
+            },
+            "soc_id": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 15
+            },
+            "dac_id": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 7
+            },
+            "ref_v": {
+              "type": "number"
+            },
+            "kp": {
+              "type": "number"
+            },
+            "ki": {
+              "type": "number"
+            },
+            "u_min": {
+              "type": "number"
+            },
+            "u_max": {
+              "type": "number"
+            },
+            "start_ref_v": {
+              "type": "number"
+            },
+            "softstart_s": {
+              "type": "number",
+              "minimum": 0
+            },
+            "exec_delay_s": {
+              "type": "number",
+              "minimum": 0
+            },
+            "kind": {
+              "const": "voltage_pcmc_pi"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "mod_ch",
+            "soc_id",
+            "ref_v",
+            "kp",
+            "ki"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "mod_ch": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 7
+            },
+            "soc_id": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 15
+            },
+            "ref_v": {
+              "type": "number"
+            },
+            "f_out_hz": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "kp": {
+              "type": "number"
+            },
+            "ki": {
+              "type": "number"
+            },
+            "u_min": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "u_max": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "u_init": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "start_ref_v": {
+              "type": "number"
+            },
+            "softstart_s": {
+              "type": "number",
+              "minimum": 0
+            },
+            "exec_delay_s": {
+              "type": "number",
+              "minimum": 0
+            },
+            "kind": {
+              "const": "threephase_spwm_pi"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "mod_ch",
+            "soc_id",
+            "ref_v",
+            "kp",
+            "ki"
           ]
         }
       ]

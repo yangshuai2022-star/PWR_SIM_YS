@@ -1,0 +1,143 @@
+{
+  "$schema": "../../mna_netlist.schema.json",
+  "schema": "sim_ys.mna_netlist.v1",
+  "name": "template_buck_pcmc_48v_to_12v_mna",
+  "description": "Closed-loop 48 V to 12 V / 6 A synchronous Buck under true hardware Peak Current Mode Control (PCMC) at 100 kHz: outer voltage PI writes DAC0 peak-current threshold with slope compensation, hardware comparator COMP0 (150 ns LEB + 35 ns prop delay) terminates each cycle via XBAR pre_db_cbc_reset, and COMP1 provides latched hardware OCP OST protection.",
+  "simulation": {
+    "t_stop_s": 0.0012,
+    "sample_period_s": 5e-7
+  },
+  "dsp_bindings": {
+    "clock_hz": 200000000,
+    "modulators": [
+      {
+        "kind": "pwm",
+        "mod_ch": 0,
+        "count_mode": "up",
+        "max_pwm_count": 2000,
+        "red_counts": 10,
+        "fed_counts": 10,
+        "min_duty": 0.02,
+        "max_duty": 0.85,
+        "init_pcmd": 0.85,
+        "soca": { "src": "zero", "prescale": 1 }
+      }
+    ],
+    "adc": [
+      {
+        "soc_id": 0,
+        "sig_id": 0,
+        "mod_ch": 0,
+        "trigger": "soca",
+        "acq_time_s": 1e-7,
+        "conv_delay_s": 3e-7,
+        "v_ref_v": 3.3,
+        "phys_span": 24.0,
+        "zero_pu": 0.0,
+        "adc_bits": 12,
+        "input_is_phys": true
+      },
+      {
+        "soc_id": 1,
+        "sig_id": 2,
+        "mod_ch": 0,
+        "trigger": "soca",
+        "acq_time_s": 1e-7,
+        "conv_delay_s": 3.5e-7,
+        "v_ref_v": 3.3,
+        "phys_span": 20.0,
+        "zero_pu": 0.0,
+        "adc_bits": 12,
+        "input_is_phys": true
+      }
+    ],
+    "dac": [
+      {
+        "dac_id": 0,
+        "load_mode": "zero",
+        "dac_bits": 12,
+        "v_ref_v": 3.3,
+        "phys_full_scale": 3.3,
+        "init_v": 1.58,
+        "settling_delay_s": 0.0,
+        "ramp_sync": "mod_on",
+        "sync_mod_id": 0,
+        "slope_v_per_s": 70000.0,
+        "min_v": 0.0
+      }
+    ],
+    "comp": [
+      {
+        "comp_id": 0,
+        "pos_sig_id": 1,
+        "neg_src": "dac",
+        "neg_id": 0,
+        "v_hyst_v": 0.01,
+        "prop_delay_s": 35e-9,
+        "leb_s": 150e-9,
+        "bind_leb_mod_id": 0,
+        "invert": false
+      },
+      {
+        "comp_id": 1,
+        "pos_sig_id": 1,
+        "neg_src": "fixed",
+        "fixed_v": 3.0,
+        "v_hyst_v": 0.02,
+        "prop_delay_s": 35e-9,
+        "leb_s": 150e-9,
+        "bind_leb_mod_id": 0,
+        "invert": false
+      }
+    ],
+    "xbar": [
+      {
+        "comp_id": 0,
+        "mod_ch": 0,
+        "polarity": "rising",
+        "action": "pre_db_cbc_reset"
+      },
+      {
+        "comp_id": 1,
+        "mod_ch": 0,
+        "polarity": "rising",
+        "action": "post_db_ost_off"
+      }
+    ]
+  },
+  "control": {
+    "kind": "voltage_pcmc_pi",
+    "mod_ch": 0,
+    "soc_id": 0,
+    "dac_id": 0,
+    "ref_v": 12.0,
+    "start_ref_v": 12.0,
+    "softstart_s": 0.0,
+    "kp": 0.35,
+    "ki": 450.0,
+    "u_min": 0.2,
+    "u_max": 2.8,
+    "exec_delay_s": 4e-6
+  },
+  "elements": [
+    { "type": "vdc", "name": "Vin", "p": "vin", "n": "0", "v": 48.0, "r_ser": 0.01 },
+    { "type": "halfbridge", "name": "HB", "dc_p": "vin", "sw": "sw", "dc_n": "0", "mod_ch": 0, "g_on": 50.0, "coss_f": 5e-10 },
+    { "type": "inductor", "name": "Lf", "p": "sw", "n": "vout", "l": 2.2e-5, "r_ser": 0.02, "i_init": 6.0 },
+    { "type": "capacitor", "name": "Cout", "p": "vout", "n": "0", "c": 2.2e-4, "r_esr": 0.025, "v_init": 12.0 },
+    { "type": "resistor", "name": "Rload", "p": "vout", "n": "0", "r": 2.0 }
+  ],
+  "signals": [
+    { "sig_id": 0, "kind": "node_v", "p": "vout", "n": "0" },
+    { "sig_id": 1, "kind": "elem_i", "elem": "Lf", "gain": 0.2, "offset": 0.0, "clamp": true, "min": 0.0, "max": 3.3 },
+    { "sig_id": 2, "kind": "elem_i", "elem": "Lf", "gain": 1.0, "offset": 0.0 }
+  ],
+  "probes": [
+    { "id": "vout_v", "label": "Vout", "kind": "node_v", "p": "vout", "n": "0" },
+    { "id": "vsw_v", "label": "Switch node", "kind": "node_v", "p": "sw", "n": "0" },
+    { "id": "il_a", "label": "Inductor current", "kind": "elem_i", "elem": "Lf" },
+    { "id": "pwm_h", "label": "High-side gate", "kind": "gate", "mod_ch": 0, "pin": "A_H" },
+    { "id": "pwm_l", "label": "Low-side gate", "kind": "gate", "mod_ch": 0, "pin": "A_L" },
+    { "id": "adc_vout_v", "label": "Sampled Vout", "kind": "adc_phys", "unit": "V", "soc_id": 0 },
+    { "id": "adc_il_a", "label": "Sampled iL", "kind": "adc_phys", "unit": "A", "soc_id": 1 }
+  ]
+}

@@ -18,7 +18,16 @@ from uuid import uuid4
 
 import numpy as np
 
-from tools import analyze_wfs, compare_bench, header_param_import, init_topology, run_matrix, topology_params
+from tools import (
+    analyze_wfs,
+    compare_bench,
+    header_param_import,
+    init_topology,
+    run_matrix,
+    topology_params,
+    validate_mna_netlist,
+    wrap_controller,
+)
 from tools.diagnose_run import FRA_METRICS, _trace, compact_json
 from tools.validate_sim_spec import (
     _object_with_unique_keys, _override_leaves, _path_parts,
@@ -30,6 +39,7 @@ from tools.validate_user_config import validate_project_config
 ROOT = run_matrix.ROOT
 CONFIG = "01_sim_config.json"
 CONTROLLER = "02_user_controller.h"
+NETLIST = "netlist.json"
 SPEC = "sim_spec.json"
 PASS = "PASS"
 VERDICTS = ("FAIL_SOLVER", "FAIL_SAFETY", "FAIL_SPEC", PASS)
@@ -154,12 +164,31 @@ def _allowed_tunables(spec):
     return allowed
 
 
+def _resolve_mna_netlist_path(project: Path, spec_doc: dict | None) -> Path | None:
+    if isinstance(spec_doc, dict):
+        runner = spec_doc.get("runner")
+        if isinstance(runner, dict) and runner.get("kind") == "mna_demo":
+            cfg_rel = runner.get("config_path")
+            if isinstance(cfg_rel, str) and cfg_rel:
+                raw = Path(cfg_rel).expanduser()
+                if raw.is_absolute():
+                    return raw.resolve()
+                for anchor in (ROOT, project):
+                    cand = (anchor / raw).resolve()
+                    if cand.is_file():
+                        return cand
+                return (project / raw).resolve()
+    local_nl = project / NETLIST
+    return local_nl if local_nl.is_file() else None
+
+
 def sim_validate(project_dir, spec_path=None, dry_run=True):
-    """Validate the simulation specification and, where applicable, the user project."""
+    """Validate the simulation specification and, where applicable, the user project or MNA netlist."""
     project = _path(project_dir)
     path = _path(spec_path or SPEC, project)
     spec_errors, spec_warnings = validate_sim_spec_file(path)
-    runner_kind = None if spec_errors else _read_json(path)["runner"]["kind"]
+    spec_doc = None if spec_errors else _read_json(path)
+    runner_kind = None if spec_doc is None else spec_doc["runner"]["kind"]
     checks = {"sim_spec": {"errors": spec_errors, "warnings": spec_warnings}}
     preflight = None
     if runner_kind == "user_config" or (project / CONFIG).is_file():
@@ -172,6 +201,31 @@ def sim_validate(project_dir, spec_path=None, dry_run=True):
                 preflight = _physical_preflight(_read_json(project / CONFIG))
             except ValueError:
                 preflight = None
+    netlist_path = _resolve_mna_netlist_path(project, spec_doc)
+    if runner_kind == "mna_demo" or (netlist_path is not None and "user_config" not in checks):
+        if netlist_path is None or not netlist_path.is_file():
+            checks["mna_netlist"] = {
+                "path": str(netlist_path) if netlist_path else str(project / NETLIST),
+                "topology_checked": False,
+                "errors": [f"Missing MNA netlist: {netlist_path or (project / NETLIST)}"],
+                "warnings": [],
+            }
+        else:
+            nl_errors, nl_warnings = validate_mna_netlist.validate_mna_netlist_file(netlist_path)
+            topo_checked = False
+            if not nl_errors and dry_run:
+                runner = validate_mna_netlist._find_runner(None)
+                if runner is not None:
+                    t_errs, t_warns = validate_mna_netlist.check_topology(netlist_path, runner)
+                    nl_errors.extend(t_errs)
+                    nl_warnings.extend(t_warns)
+                    topo_checked = True
+            checks["mna_netlist"] = {
+                "path": str(netlist_path),
+                "topology_checked": topo_checked,
+                "errors": nl_errors,
+                "warnings": nl_warnings,
+            }
     result = {"status": "INVALID" if any(c["errors"] for c in checks.values()) else PASS,
               "project_dir": str(project), "spec_path": str(path), "checks": checks}
     if preflight is not None:
@@ -281,7 +335,7 @@ class BudgetGuard:
             yield _read_json(self.state_path) if self.state_path.exists() else {"iterations": 0}
 
     def capture(self):
-        names = {CONFIG, CONTROLLER} | {path.name for path in self.project.glob("ctrl_*.json")}
+        names = {CONFIG, CONTROLLER, NETLIST} | {path.name for path in self.project.glob("ctrl_*.json")}
         files = {}
         for name in sorted(names):
             path = self.project / name
@@ -685,7 +739,13 @@ def _table(columns, rows):
     return f"<table><thead><tr>{headings}</tr></thead><tbody>{body}</tbody></table>"
 
 
-def sim_pack_review(run_dir_or_summary, out_html=None):
+def sim_pack_review(
+    run_dir_or_summary,
+    out_html=None,
+    spec_path=None,
+    confirmation_path=None,
+    controller_provenance_path=None,
+):
     """Write a standalone Glass-Box HTML report for human review of simulation evidence."""
     from tools.glassbox_report import generate_glassbox_report
 
@@ -694,7 +754,15 @@ def sim_pack_review(run_dir_or_summary, out_html=None):
     output = _path(out_html) if out_html is not None else base / "review.html"
     summary_path = base / "matrix_summary.json"
     target = summary_path if summary_path.is_file() else (reports[0][1] if reports else base)
-    result = generate_glassbox_report(target, out_html=output)
+    result = generate_glassbox_report(
+        target,
+        out_html=output,
+        spec_path=_path(spec_path, ROOT) if spec_path is not None else None,
+        confirmation_path=_path(confirmation_path, ROOT) if confirmation_path is not None else None,
+        controller_provenance_path=(
+            _path(controller_provenance_path, ROOT) if controller_provenance_path is not None else None
+        ),
+    )
     result["run_id"] = document["run_id"]
     result["verdict"] = document["verdict"]
     result["scenario_count"] = len(reports)
@@ -858,6 +926,54 @@ def sim_import_header(
     }
 
 
+def sim_wrap_controller(
+    header,
+    out_dir,
+    mode="user_ctrl",
+    run_fn="USER_CTRL_Run",
+    reset_fn=None,
+    signature="vref_vout",
+    extra_srcs=None,
+    include_dirs=None,
+    plugin_name=None,
+    vout_ch=0,
+    vref_ch=1,
+    il_ch=None,
+    u_min=0.02,
+    u_max=0.90,
+    output_target="pwm",
+    dac_ch=0,
+    max_duty=0.85,
+    attach_netlist=None,
+    build=True,
+):
+    """Wrap unmodified user C controller code into a SIM_CONTROLLER_ABI_VERSION=1 plugin with provenance."""
+    try:
+        return wrap_controller.wrap_controller(
+            header=_path(header, ROOT),
+            out_dir=_path(out_dir, ROOT),
+            mode=mode,
+            run_fn=run_fn,
+            reset_fn=reset_fn if mode == "custom_fn" else "USER_CTRL_Reset",
+            signature=signature,
+            extra_srcs=[_path(p, ROOT) for p in (extra_srcs or ())],
+            include_dirs=[_path(p, ROOT) for p in (include_dirs or ())],
+            plugin_name=plugin_name,
+            vout_ch=int(vout_ch),
+            vref_ch=int(vref_ch),
+            il_ch=int(il_ch) if il_ch is not None else None,
+            u_min=float(u_min),
+            u_max=float(u_max),
+            output_target=output_target,
+            dac_ch=int(dac_ch),
+            max_duty=float(max_duty),
+            attach_netlist=_path(attach_netlist, ROOT) if attach_netlist is not None else None,
+            build=bool(build),
+        )
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        return {"status": "INVALID", "message": str(exc)}
+
+
 _STRING = {"type": "string", "minLength": 1}
 _NUMBER = {"type": "number"}
 _POSITIVE = {"type": "number", "exclusiveMinimum": 0}
@@ -906,6 +1022,17 @@ TOOL_SCHEMAS = [
           ["headers"], {"headers": {**_STRINGS, "minItems": 1}, "map_overrides": {"type": "object"},
           "topology": _STRING, "out_dir": _STRING, "compare_netlist": _STRING,
           "force": {"type": "boolean"}, "validate": {"type": "boolean"}, "render_svg": {"type": "boolean"}}),
+    _tool(sim_wrap_controller, "Wrap unmodified user C controller code into a sil_abi plugin with file:line and SHA-256 provenance.",
+          ["header", "out_dir"], {"header": _STRING, "out_dir": _STRING,
+          "mode": {"type": "string", "enum": ["user_ctrl", "custom_fn"]},
+          "run_fn": _STRING, "reset_fn": _STRING,
+          "signature": {"type": "string", "enum": ["vref_vout", "vref_vout_il", "err"]},
+          "extra_srcs": _STRINGS, "include_dirs": _STRINGS, "plugin_name": _STRING,
+          "vout_ch": {"type": "integer"}, "vref_ch": {"type": "integer"}, "il_ch": {"type": "integer"},
+          "u_min": _NUMBER, "u_max": _NUMBER,
+          "output_target": {"type": "string", "enum": ["pwm", "dac", "pwm_and_dac"]},
+          "dac_ch": {"type": "integer"}, "max_duty": _NUMBER,
+          "attach_netlist": _STRING, "build": {"type": "boolean"}}),
 ]
 
 

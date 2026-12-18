@@ -1,0 +1,42 @@
+{
+  "$schema": "../../sim_spec.schema.json",
+  "schema": "sim_ys.sim_spec.v1",
+  "project_name": "template_buck_pcmc_48v_to_12v",
+  "topology": "synchronous_buck_pcmc_mna",
+  "runner": {
+    "kind": "mna_demo",
+    "entrypoint": "examples/mna_netlist_runner.c",
+    "config_path": "user_config/templates/buck_pcmc/netlist.json"
+  },
+  "locked_hardware": {
+    "elements.0.v": { "value": 48.0, "unit": "V", "description": "Nominal DC bus" },
+    "elements.2.l": { "value": 2.2e-05, "unit": "H", "description": "Main inductor" },
+    "elements.3.c": { "value": 0.00022, "unit": "F", "description": "Output capacitor" },
+    "elements.4.r": { "value": 2.0, "unit": "ohm", "description": "Nominal load" },
+    "dsp_bindings.clock_hz": { "value": 200000000, "unit": "Hz" },
+    "dsp_bindings.modulators.0.max_pwm_count": { "value": 2000, "unit": "count" },
+    "dsp_bindings.modulators.0.red_counts": { "value": 10, "unit": "count" },
+    "dsp_bindings.modulators.0.fed_counts": { "value": 10, "unit": "count" }
+  },
+  "tunable_surface": [
+    { "path": "control.kp", "kind": "config_param", "min": 0.02, "max": 2.0, "unit": "V/V", "description": "PCMC outer voltage-loop proportional gain" },
+    { "path": "control.ki", "kind": "config_param", "min": 20.0, "max": 1000.0, "unit": "V/(V*s)", "description": "PCMC outer voltage-loop integral gain" }
+  ],
+  "scenarios": [
+    {
+      "id": "nominal",
+      "mode": "closed-loop",
+      "overrides": {},
+      "t_stop_s": 0.0012,
+      "steady_window_s": [0.0008, 0.0012],
+      "description": "Closed-loop 48 V -> 12 V / 6 A hardware PCMC Buck (DAC + slope + COMP LEB/35ns + XBAR CBC reset)"
+    }
+  ],
+  "assertions": [
+    { "id": "shoot_through", "metric": "shoot_through", "op": "==", "limit": 0, "severity": "hard", "unit": "samples" },
+    { "id": "isr_overruns", "metric": "isr_overruns", "op": "==", "limit": 0, "severity": "hard", "unit": "count" },
+    { "id": "vout_mean", "metric": "vout_mean", "op": "between", "min": 11.7, "max": 12.3, "severity": "hard", "unit": "V" },
+    { "id": "vout_p2p", "metric": "vout_p2p", "op": "<=", "limit": 0.25, "severity": "hard", "unit": "V" }
+  ],
+  "notes": "Hardware-faithful PCMC starter: PWM max duty stays at 0.85 while outer voltage PI updates DAC0 with 70 kV/s slope compensation and COMP0 terminates every switching cycle via XBAR pre_db_cbc_reset; COMP1 provides 15 A latched OST overcurrent protection."
+}

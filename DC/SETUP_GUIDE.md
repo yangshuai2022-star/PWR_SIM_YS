@@ -11,7 +11,7 @@
 | **macOS Apple Silicon (`arm64`)** | Xcode Command Line Tools (`xcode-select --install`) | **Python `>= 3.10`**（推荐 3.12） | 仓库自带 `lib/libsim_ys_core.dylib` 与预编译 `bin/*`；注意 **macOS 自带 `/usr/bin/python3` 为 3.9，不能运行 UI/工具链** |
 | **Windows 11 x64 (`x86_64`)** | Visual Studio 2022（C++ 桌面开发）或 Build Tools (`cl.exe`) | **Python `>= 3.10`**（推荐 3.12） | 需从 [Releases](https://github.com/yangshuai2022-star/PWR_SIM_YS/releases) 下载 `PWR_SIM_YS_windows_x64.zip` 覆盖解压 `lib/sim_ys_core.dll`、`lib/sim_ys_core.lib` 与 `bin/*.exe`（A 类仅运行 Python/预编译运行器可免装编译器） |
 
-Python 依赖清单见 [`requirements.txt`](../requirements.txt)：`numpy`、`scipy`、`PySide6`、`pyqtgraph`。
+Python 依赖清单见 [`requirements.txt`](../requirements.txt)：`numpy`、`scipy`、`PySide6`、`pyqtgraph`、`jsonschema`、`pycparser`（`./setup_env.sh` / `.\setup_env.ps1` 自动安装全部运行与本地 MCP 依赖）。
 
 ---
 
@@ -83,6 +83,9 @@ cd PWR_SIM_YS
    # 开环对照
    .venv/bin/python user_config/projects/my_buck/04_run_sim.py --mode open-loop
 
+   # 1 ns 超精细录波（--record 支持 fast=500ns / standard=50ns / fine=5ns / ultra=1ns）
+   .venv/bin/python user_config/projects/my_buck/04_run_sim.py --mode closed-loop --record ultra
+
    # 多核开关级虚拟扫频 (Virtual FRA) + 自动打开示波器（同时看波形与 Bode 图）
    .venv/bin/python user_config/projects/my_buck/04_run_sim.py --mode closed-loop --fra --open-scope
    ```
@@ -109,7 +112,23 @@ PYTHONPATH=.:scope .venv/bin/python tools/fra_sweep.py \
 
 ---
 
-## 6. B2 外部控制器动态库插件模式 (`--ctrl-plugin`)
+## 6. 零 API Key 本地 AI 助手接入（`sim-ys mcp`）与外部控制器插件
+
+无需提供任何大模型 API Key，也不上传源码/网表；本机一键体检并配置 Claude Code / Cursor / Codex / Antigravity：
+
+```sh
+.venv/bin/sim-ys mcp doctor
+.venv/bin/sim-ys mcp config --client all
+.venv/bin/sim-ys mcp install --client cursor --apply
+```
+
+直接封装未改写的 C 控制头文件为 `sil_abi` 插件并记录 `file:line` + SHA-256 溯源：
+
+```sh
+.venv/bin/sim-ys wrap-controller --header path/to/02_user_controller.h --out-dir out/wrapped --attach-netlist my_buck/netlist.json
+```
+
+### 手工编译 B2 外部控制器动态库插件 (`--ctrl-plugin`)
 
 无需重新编译功率级运行器，直接将控制算法编成独立插件加载到预编译 `./bin/buck_vmc_sim`：
 

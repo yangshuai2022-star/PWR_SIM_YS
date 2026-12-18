@@ -14,37 +14,44 @@
 | 非电气对象、热模型、自定义器件、复杂多物理耦合 | `user_config/template_step_by_step` → 编辑 `03_user_plant.c` | 使用公开 `DspPlantInterface` / `SimSolverConfig` SDK；能力最强、成本最高 |
 | 只改现有模板的电压/频率/L/C/负载/死区 | 复制模板，改参数 | 不需要改拓扑或 C 代码 |
 
-## 2. 30 秒快速开始
+## 2. 30 秒快速开始（macOS / Linux / Windows 通用）
 
-先确认仓库根目录和构建产物可用：
+先确保已初始化 `.venv` 并通过体检（公开预编译包无需手动编译 C；源码仓若尚未构建，再执行一次 `cmake --build build_cmake --target mna_netlist_runner`）：
 
-```powershell
-$main = "<本机 SIM_YS 根目录>"     # 例如 D:\Tools\SIM_YS
-$env:PATH = "$main\.deps\w64devkit\w64devkit\bin;$main\.deps\zlib-install\bin;$env:PATH"
-Set-Location $main
-cmake --build build_cmake --target mna_netlist_runner
+```sh
+# macOS / Linux（Windows PowerShell 将 .venv/bin/sim-ys 换为 .venv\Scripts\sim-ys.exe）
+./setup_env.sh               # 仅 CLI/MCP 可加 --headless（~26 MB）
+.venv/bin/sim-ys preflight
 ```
 
-从模板库新建一个工况：
+从模板库按工程参数直接生成工况（自动输出 `netlist.json`、`sim_spec.json`、`topology.svg` 与参数确认卡 `param_confirmation.md`）：
 
-```powershell
-sim-ys init-topology --list
-sim-ys init-topology buck my_buck
+```sh
+.venv/bin/sim-ys init-topology --list
+.venv/bin/sim-ys init-topology --describe buck
+.venv/bin/sim-ys init-topology buck my_buck --set vin_v=24 --set vout_v=5 --set iout_a=4 --set fsw_hz=200kHz --validate
+# 或交互式向导：.venv/bin/sim-ys init-topology buck my_buck --interactive --validate
 ```
 
-校验、看拓扑图、运行：
+已有 C 固件参数头文件时，可直接只读提取常量（保留精确 `file:line` 溯源）并做漂移核查：
 
-```powershell
-sim-ys validate my_buck\netlist.json
-sim-ys run my_buck\netlist.json --wfs-out my_buck\out\run.wfs
-sim-ys scope my_buck\out\run.wfs
+```sh
+.venv/bin/sim-ys import-header path/to/buck_cfg.h --topology buck --out-dir my_buck --validate
+.venv/bin/sim-ys import-header path/to/buck_cfg.h --compare-netlist my_buck/netlist.json
 ```
 
-如果模板带 `sim_spec.json`（推荐），走场景化入口：
+校验、运行并一键打开示波器（`--open` 自动保存 `.wfs` 并呼出 Scope）：
 
-```powershell
-sim-ys validate my_buck\sim_spec.json
-sim-ys run my_buck\sim_spec.json --verify-convergence --out-dir my_buck\out --ledger my_buck\out\ledger.jsonl
+```sh
+.venv/bin/sim-ys validate my_buck/netlist.json
+.venv/bin/sim-ys run my_buck/netlist.json --wfs-out my_buck/out/run.wfs --open
+```
+
+如果模板带 `sim_spec.json`（推荐），走场景化入口（失败时会在终端直接打印越界断言与建议缩放窗）：
+
+```sh
+.venv/bin/sim-ys validate my_buck/sim_spec.json
+.venv/bin/sim-ys run my_buck/sim_spec.json --out-dir my_buck/out --report --open
 ```
 
 `sim-ys run <netlist.json>` 会自动做两件事：
@@ -71,10 +78,10 @@ sim-ys run my_buck\sim_spec.json --verify-convergence --out-dir my_buck\out --le
 
 命令对应关系：
 
-```powershell
-python tools/init_topology.py --list
-python tools/init_topology.py buck .\my_buck
-sim-ys init-topology buck .\my_buck   # 等价封装
+```sh
+.venv/bin/sim-ys init-topology --list
+.venv/bin/sim-ys init-topology buck my_buck
+# 等价直接调用脚本：.venv/bin/python tools/init_topology.py buck my_buck
 ```
 
 `init_topology.py` 只复制模板文件并打印下一步，不修改仓库。
@@ -225,22 +232,32 @@ sim-ys init-topology buck .\my_buck   # 等价封装
 
 已有 `examples/sil_plugin/sample_vmc_plugin.c`（100 kHz Tustin 2P2Z）可直接挂到 `user_config/template_mna/netlist.json`，不需要改网表或核心代码。使用：
 
-```powershell
-# 构建仓库内置示例插件（CMake 目标）
+```sh
+# 构建仓库内置示例插件（CMake 目标；Windows 产物为 build_cmake/bin/libsample_vmc_plugin.dll，macOS 为 .dylib，Linux 为 .so）
 cmake --build build_cmake --target sample_vmc_plugin
-sim-ys run user_config/template_mna/netlist.json --t-stop 0.004 --ctrl-plugin build_cmake\bin\libsample_vmc_plugin.dll --wfs-out out\plugin.wfs
+.venv/bin/sim-ys run user_config/template_mna/netlist.json --t-stop 0.004 --ctrl-plugin build_cmake/lib/libsample_vmc_plugin.dylib --wfs-out out/plugin.wfs
 ```
 
-也可以不写 C：只提供 `control.kind = "sil_plugin"` + `plugin_path`（绝对路径），或直接用 `--ctrl-plugin` 覆盖。插件 ABI、ADC 通道映射（`values[0]=vout`，`values[1]=软启动参考`）、动作写回、常见失败模式见 [examples/sil_plugin/README.md](../examples/sil_plugin/README.md)。
+也可以不手写插件壳，直接用 `sim-ys wrap-controller`（或 MCP `sim_wrap_controller`）把未改写的 C 控制代码（`02_user_controller.h` 或自定义 `fn(vref, vout)` + `.c`）封装成 `SIM_CONTROLLER_ABI_VERSION=1` 插件、自动挂载到 `netlist.json`，并生成 `controller_provenance.json`（`file:line` + SHA-256，供 `sim-ys report` Glass-Box 报告展示）：
+
+```sh
+sim-ys wrap-controller --header path/to/my_ctrl.h --out-dir my_buck/wrapped --attach-netlist my_buck/netlist.json
+```
+
+或手动提供 `control.kind = "sil_plugin"` + `plugin_path`（绝对路径），或直接用 `--ctrl-plugin` 覆盖。插件 ABI、ADC 通道映射（`values[0]=vout`，`values[1]=软启动参考`）、动作写回、常见失败模式见 [examples/sil_plugin/README.md](../examples/sil_plugin/README.md)。
 
 适用场景：电流模式/PCMC、状态机、逐周期保护、非线性/自适应控制、外挂观测器。**简单的电压型 PWM/PFM/PS PI 优先用内置 `control`，不必写插件。**
 
-注意当前 `mna_netlist_runner` 的 `SimAdcFrame` 只提供 `values[0]`（`control.soc_id` 对应 ADC 的物理量）和 `values[1]`（软启动参考）；它不会把网表中其它 ADC 通道都暴露给插件。做电流模式/PCMC 时，要么给 runner 扩展 ADC 帧，要么用 `buck_vmc_sim` 等已有完整多通道宿主，或走手写 `03_user_plant.c`。
+`mna_netlist_runner` 支持**多通道 ADC + 双环 / 硬件 PCMC / OST 保护**：
+- `SimAdcFrame` 约定：`values[0]` = 主控 `control.soc_id`（如 `Vout`），`values[1]` = 软启动参考，`values[2..]` = 网表 `dsp_bindings.adc[]` 中其余已配置 SOC（或 `control.extra_socs` 显式顺序，如电感电流 `iL`、输入电压 `Vin`）；ISR 默认绑定到同触发源下最晚完成转换的 SOC（或 `control.eoc_soc`），确保所有通道均为本周期最新值。
+- `dsp_bindings` 支持声明式 `dac[]`（含斜坡补偿 `ramp_sync: "mod_on"` + `slope_v_per_s`）、`comp[]`（前沿消隐 `leb_s` + 传播延时 `prop_delay_s` + 迟滞 `v_hyst_v`）与 `xbar[]`（`pre_db_cbc_reset` 逐周期限流 / `post_db_ost_off` 过流锁存封波）。
+- 双环平均电流控制：`sim-ys wrap-controller --mode custom_fn --signature vref_vout_il --attach-netlist my_buck/netlist.json`（自动绑定 `il_ch=2`）。
+- 硬件 PCMC 峰值电流控制：`sim-ys wrap-controller --output-target dac --dac-ch 0 --attach-netlist my_buck_pcmc/netlist.json`（插件输出写 `out->dac_v[0]`，硬件 DAC+斜坡 → 比较器 → XBAR 完成逐周期关断）。
 
 ## 8. PLECS 导入
 
-```powershell
-python tools/plecs_import.py path\to\my.plecs --export-mna --out configs\my_mna_netlist.json
+```sh
+.venv/bin/python tools/plecs_import.py path/to/my.plecs --export-mna --out configs/my_mna_netlist.json
 ```
 
 导入器会把电气网络归并成节点、把 R/C/L/二极管/MOSFET/变压器/电源映射成 MNA 元件，并生成 `export_report` 与顶层 `warnings`/`unsupported_components`；CLI 会打印 Summary / Warnings / Manual follow-up。**不会自动生成控制、DSP 绑定、ADC 映射**。`export_report` 中重点关注：

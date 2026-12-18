@@ -61,6 +61,12 @@ def main(argv: list[str] | None = None) -> int:
             env_clean = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
             subprocess.run([sys.executable, "-m", "venv", "--system-site-packages", str(venv_dir)],
                            cwd=iso, env=env_clean, check=True)
+            if sys.prefix != sys.base_prefix:
+                import site
+                iso_sp = next(venv_dir.glob("lib/python*/site-packages"), venv_dir / "Lib/site-packages")
+                if iso_sp.is_dir():
+                    host_sp = [p for p in site.getsitepackages() if Path(p).is_dir()]
+                    (iso_sp / "_host_venv.pth").write_text("\n".join(host_sp) + "\n", encoding="utf-8")
             subprocess.run([str(venv_py), "-m", "pip", "install", "--no-build-isolation", "--no-deps", "-e", "."],
                            cwd=iso, env=env_clean, check=True)
             subprocess.run(

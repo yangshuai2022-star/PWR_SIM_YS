@@ -27,7 +27,7 @@
   - **声明式 `scope_config.json` 协议** + `sim-ys-scope` CLI，外部仿真只改 JSON 即可定制页面、窗格、Y 轴锁定与数学通道，无需触碰示波器源码；
   - **高对比度亮橙色 Zoom 精细进度条**（支持 `Shift` 10 倍超精细微调、`F9` 隐藏）、**默认隐藏目录栏**（`F8`/`Ctrl+L` 呼出）、**极简看图模式（`F11`）**、**双击窗格全屏（`Z`）**、**单窗格 Y 轴锁定**、**水平游标 `Y1/Y2`（`H`）**、**悬浮测量角标 HUD（`F7`）**、**AST 安全数学运算通道（`Ctrl+M`：`vds * ids` / `moving_avg` / `rms_window`）**、**sin(x)/x 保真重建**与**中英双语菜单**。
 - **一体化 3D 磁件联合仿真**：OpenMagnetics/MAS 七大家族实尺寸磁芯、`128³` 零混叠 `2n-FFT` 分布气隙求解、3D-iGSE 铁损与利兹/铜箔 AC 铜损，Scope 内双 3D A/B 冻结对比。
-- **AI-First 闭环契约与 MCP 服务**：`sim_spec.v1` 硬件红线契约 + `< 4 KB` `diagnosis.v1` 因果诊断 + 240 点 Virtual FRA 自动整定 + 8 原语 `sim-ys-mcp` 服务（带 `BudgetGuard` 越界回滚）。
+- **AI-First 闭环契约与零 API Key MCP 服务**：`sim_spec.v1` 硬件红线契约 + `< 4 KB` `diagnosis.v1` 因果诊断 + 引导式参数化拓扑编译（SVG + 参数确认卡）+ 只读 C 头文件参数导入/漂移核查 + 未改写 C 控制代码 `sil_abi` 自动封装 + 12 原语本地 `sim-ys-mcp` 服务（带 `BudgetGuard` 越界回滚与 Glass-Box 溯源报告）。
 
 ---
 

@@ -25,18 +25,21 @@
       "description": "Phase A load resistance"
     }
   },
-  "tunable_surface": [],
+  "tunable_surface": [
+    { "path": "control.kp", "kind": "config_param", "min": 0.001, "max": 0.2, "unit": "m/A", "description": "SPWM current-magnitude PI proportional gain" },
+    { "path": "control.ki", "kind": "config_param", "min": 1.0, "max": 400.0, "unit": "m/(A*s)", "description": "SPWM current-magnitude PI integral gain" }
+  ],
   "scenarios": [
     {
       "id": "nominal",
-      "mode": "open-loop",
+      "mode": "closed-loop",
       "overrides": {},
-      "t_stop_s": 0.0005,
+      "t_stop_s": 0.002,
       "steady_window_s": [
-        0.0003,
-        0.0005
+        0.001,
+        0.002
       ],
-      "description": "200 V DC, 3x half-bridge, 100 kHz PWM at 0/120/240 deg, star RL load"
+      "description": "Closed-loop 200 V DC 3-phase 2-level inverter (100 kHz 0/120/240 deg carriers, 1 kHz SPWM current PI)"
     }
   ],
   "assertions": [
@@ -60,8 +63,8 @@
       "id": "vout_mean",
       "metric": "vout_mean",
       "op": "between",
-      "min": -20.0,
-      "max": 20.0,
+      "min": -40.0,
+      "max": 40.0,
       "severity": "hard",
       "unit": "V"
     },
@@ -75,5 +78,5 @@
       "unit": "V"
     }
   ],
-  "notes": "Open-loop three-phase two-level inverter slice. Uses the new PWM phase_deg field to offset the three carriers by 0/120/240 deg. No ADC/control; star neutral is tied to ground through 1 Mohm."
+  "notes": "Closed-loop three-phase two-level inverter (1 kHz SPWM with 3-phase sampled current magnitude PI, 0.4 ms softstart, and 0/120/240 deg carrier offsets; star neutral tied to ground via 1 Mohm)."
 }

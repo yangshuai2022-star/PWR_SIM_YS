@@ -42,11 +42,27 @@ def _netlist(scenario: str) -> dict:
                 "red_counts_b": 12, "fed_counts_b": 12,
                 "soca": {"src": "zero", "prescale": 1},
             }],
-            "adc": [{
-                "soc_id": 0, "sig_id": 0, "mod_ch": 0, "trigger": "soca",
-                "adc_bits": 12, "input_is_phys": True, "phys_span": 10.0,
-                "acq_time_s": 1e-7, "conv_delay_s": 3e-7,
-            }],
+            "adc": [
+                {
+                    "soc_id": 0, "sig_id": 0, "mod_ch": 0, "trigger": "soca",
+                    "adc_bits": 12, "input_is_phys": True, "phys_span": 10.0,
+                    "acq_time_s": 1e-7, "conv_delay_s": 3e-7,
+                },
+                {
+                    "soc_id": 1, "sig_id": 1, "mod_ch": 0, "trigger": "soca",
+                    "adc_bits": 12, "input_is_phys": True, "phys_span": 40.0, "zero_pu": 0.5,
+                    "acq_time_s": 1e-7, "conv_delay_s": 3.2e-7,
+                },
+            ],
+        },
+        "control": {
+            "closed_loop": True,
+            "ref_bus_i_a": 2.5 if scenario == "bus_to_battery" else -2.5,
+            "init_pcmd": command,
+            "kp": 0.008,
+            "ki": 45.0,
+            "min_pcmd": -0.30,
+            "max_pcmd": 0.30,
         },
         "elements": [
             {"type": "vdc", "name": "Vbus", "p": "vbus", "n": "0", "v": 24.0,
@@ -75,10 +91,15 @@ def _netlist(scenario: str) -> dict:
             {"type": "capacitor", "name": "C4", "p": "sec_mid", "n": "0",
              "c": 1e-6, "r_esr": 0.01, "v_init": 24.0},
         ],
-        "signals": [{
-            "sig_id": 0, "kind": "elem_i", "elem": "Lr", "gain": 0.2,
-            "offset": 5.0, "clamp": True, "min": 0.0, "max": 10.0,
-        }],
+        "signals": [
+            {
+                "sig_id": 0, "kind": "elem_i", "elem": "Lr", "gain": 0.2,
+                "offset": 5.0, "clamp": True, "min": 0.0, "max": 10.0,
+            },
+            {
+                "sig_id": 1, "kind": "elem_i", "elem": "Vbus", "gain": 1.0, "offset": 0.0,
+            },
+        ],
         "probes": [
             {"id": "bus_current_a", "label": "24 V port source current", "kind": "elem_i",
              "elem": "Vbus"},
@@ -191,13 +212,13 @@ def run(scenario: str, output: Path) -> dict:
     stdout = invoke([executable, "--netlist", netlist_path, "--wfs-out", wfs,
                      "--t-stop", "0.001"], output / "run.log", 220)
     metrics = _native_metrics(stdout) | _wave_metrics(wfs, scenario)
-    expected_phase = PHASE_COMMAND * math.pi * (1.0 if scenario == "bus_to_battery" else -1.0)
+    expected_phase = metrics["phase_cmd_mean"] * math.pi
     checks = [
         _check("finite_wfs", wfs.is_file(), str(wfs), "fresh WFS exists"),
         _check("published_frequency_range", 80_000 <= metrics["switching_frequency_hz"] <= 300_000,
                metrics["switching_frequency_hz"], "80..300 kHz"),
-        _check("phase_edge_consistency", abs(metrics["phase_offset_rad"] - expected_phase) <= 0.02,
-               metrics["phase_offset_rad"], f"{expected_phase} rad +/- 0.02"),
+        _check("phase_edge_consistency", abs(metrics["phase_offset_rad"] - expected_phase) <= 0.03,
+               metrics["phase_offset_rad"], f"{expected_phase:.4f} rad +/- 0.03"),
         _check("sampled_current", metrics["adc_samples"] >= 90,
                metrics["adc_samples"], ">= 90 PWM-triggered ADC/ISRs"),
         _check("power_direction", metrics["power_direction"] == scenario,

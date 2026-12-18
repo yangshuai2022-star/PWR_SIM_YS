@@ -2,7 +2,7 @@
   "$schema": "../../mna_netlist.schema.json",
   "schema": "sim_ys.mna_netlist.v1",
   "name": "template_dab_dual_active_bridge_mna",
-  "description": "Open-loop 24 V dual active bridge at 100 kHz with a 36 degree secondary phase lag. PS A drives the primary bridge diagonals and PS B drives the secondary diagonals. The output capacitor starts precharged to 22.8 V for a short quasi-steady run.",
+  "description": "Closed-loop 24 V dual active bridge at 100 kHz with sampled output-voltage phase-shift PI regulation (nominal 36 degree lag). PS A drives primary diagonals and PS B drives secondary diagonals.",
   "simulation": {
     "t_stop_s": 0.001,
     "sample_period_s": 5e-7
@@ -18,9 +18,36 @@
         "max_phase_shift": 0.25,
         "init_pcmd": 0.4,
         "red_counts": 20,
-        "fed_counts": 20
+        "fed_counts": 20,
+        "soca": { "src": "zero", "prescale": 1 }
+      }
+    ],
+    "adc": [
+      {
+        "soc_id": 0,
+        "sig_id": 0,
+        "mod_ch": 0,
+        "trigger": "soca",
+        "acq_time_s": 1e-7,
+        "conv_delay_s": 3e-7,
+        "v_ref_v": 3.3,
+        "phys_span": 48.0,
+        "zero_pu": 0.0,
+        "adc_bits": 12,
+        "input_is_phys": true
       }
     ]
+  },
+  "control": {
+    "kind": "voltage_ps_pi",
+    "mod_ch": 0,
+    "soc_id": 0,
+    "ref_v": 22.8,
+    "start_ref_v": 22.8,
+    "softstart_s": 0.0,
+    "kp": 0.015,
+    "ki": 35.0,
+    "exec_delay_s": 4e-6
   },
   "elements": [
     { "type": "vdc", "name": "Vin", "p": "vin", "n": "0", "v": 24, "r_ser": 0.02 },

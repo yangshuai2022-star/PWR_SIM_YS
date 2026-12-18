@@ -19,15 +19,18 @@
     "dsp_bindings.modulators.0.red_counts": { "value": 20, "unit": "count" },
     "dsp_bindings.modulators.0.fed_counts": { "value": 20, "unit": "count" }
   },
-  "tunable_surface": [],
+  "tunable_surface": [
+    { "path": "control.kp", "kind": "config_param", "min": 0.001, "max": 0.2, "unit": "phase/V", "description": "Phase-shift voltage-loop proportional gain" },
+    { "path": "control.ki", "kind": "config_param", "min": 1.0, "max": 400.0, "unit": "phase/(V*s)", "description": "Phase-shift voltage-loop integral gain" }
+  ],
   "scenarios": [
     {
       "id": "nominal",
-      "mode": "open-loop",
+      "mode": "closed-loop",
       "overrides": {},
       "t_stop_s": 0.001,
       "steady_window_s": [0.0008, 0.001],
-      "description": "Open-loop 100 kHz DAB at 36 degree phase shift with 12 ohm load, output precharged to 22.8 V"
+      "description": "Closed-loop 100 kHz DAB regulating 22.8 V via sampled voltage-to-phase PI with 12 ohm load"
     }
   ],
   "assertions": [

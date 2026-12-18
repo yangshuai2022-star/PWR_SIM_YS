@@ -4,7 +4,7 @@
   "design_id": "TIDA-010966",
   "title": "TIDA-010966 independent series-resonant dual-half-bridge model",
   "topology": "isolated bidirectional dual-half-bridge series resonant converter",
-  "control_mode": "fixed-frequency bidirectional phase shift with sampled resonant-current ADC",
+  "control_mode": "closed-loop bidirectional phase-shift current PI with sampled resonant & port-current ADC",
   "target_device": "TMS320F2800137",
   "reference_url": "https://www.ti.com/tool/TIDA-010966",
   "fidelity": "independent switching MNA with public split capacitors, resonant inductor and transformer ratio; varying-frequency CC/CV control is not modeled",

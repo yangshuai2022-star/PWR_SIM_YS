@@ -29,7 +29,9 @@ typedef enum {
     CTRL_VOLTAGE_PI = 1,
     CTRL_VOLTAGE_PFM_PI = 2,
     CTRL_VOLTAGE_PS_PI = 3,
-    CTRL_SIL_PLUGIN = 4
+    CTRL_SIL_PLUGIN = 4,
+    CTRL_VOLTAGE_PCMC_PI = 5,
+    CTRL_THREEPHASE_SPWM_PI = 6
 } RunnerCtrlKind;
 
 typedef struct {
@@ -59,7 +61,14 @@ typedef struct {
     double previous_sample_s;
     size_t updates;
     uint32_t soc;
+    uint32_t eoc_soc;
+    uint32_t extra_socs[SIM_ABI_MAX_ADC];
+    size_t extra_soc_count;
     uint32_t mod;
+    uint32_t mod_chs[SIM_ABI_MAX_PWM];
+    size_t mod_ch_count;
+    uint32_t dac_id;
+    double f_out_hz;
     void *plugin_handle;
     const SimControllerVTable *plugin_vt;
 } VoltagePi;
@@ -231,25 +240,69 @@ static void voltage_pi_isr(DspSubsystem *dsp, uint32_t int_id, double t_s, void 
         memset(&adc, 0, sizeof(adc));
         adc.sample_index = (uint64_t)pi->updates;
         adc.time_s = t_s;
-        adc.channel_count = 2u;
         adc.values[0] = dsp_adc_read_phys(dsp, pi->soc);
         adc.raw_codes[0] = dsp_adc_read_raw(dsp, pi->soc);
         adc.values[1] = ref;
+        adc.channel_count = 2u;
+        for (size_t k = 0u; k < pi->extra_soc_count && adc.channel_count < SIM_ABI_MAX_ADC; ++k) {
+            uint32_t s_id = pi->extra_socs[k];
+            adc.values[adc.channel_count] = dsp_adc_read_phys(dsp, s_id);
+            adc.raw_codes[adc.channel_count] = dsp_adc_read_raw(dsp, s_id);
+            adc.channel_count++;
+        }
         if (pi->plugin_vt->on_adc_sample != NULL) {
             pi->plugin_vt->on_adc_sample(NULL, &adc);
         }
         SimActuationFrame act;
         memset(&act, 0, sizeof(act));
         pi->plugin_vt->on_fast_isr(NULL, t_s, &act);
-        if (act.pwm_count > 0u) {
-            const DspModulator *out = &dsp->mods[pi->mod];
+        size_t n_pwm = act.pwm_count;
+        if (n_pwm > pi->mod_ch_count) n_pwm = pi->mod_ch_count;
+        if (n_pwm > SIM_ABI_MAX_PWM) n_pwm = SIM_ABI_MAX_PWM;
+        for (size_t k = 0u; k < n_pwm; ++k) {
+            uint32_t m_id = pi->mod_chs[k];
+            const DspModulator *out = &dsp->mods[m_id];
             if (out->type == DSP_MOD_PFM) {
-                dsp_pfm_set_pcmd(dsp, pi->mod, act.duty[0]);
+                dsp_pfm_set_pcmd(dsp, m_id, act.duty[k]);
             } else if (out->type == DSP_MOD_PHASE_SHIFT) {
-                dsp_ps_set_pcmd(dsp, pi->mod, act.duty[0]);
+                dsp_ps_set_pcmd(dsp, m_id, act.duty[k]);
             } else {
-                dsp_pwm_set_pcmd(dsp, pi->mod, act.duty[0]);
+                dsp_pwm_set_pcmd(dsp, m_id, act.duty[k]);
             }
+        }
+        size_t n_dac = act.dac_count;
+        if (n_dac > DSP_MAX_DACS) n_dac = DSP_MAX_DACS;
+        if (n_dac > SIM_ABI_MAX_DAC) n_dac = SIM_ABI_MAX_DAC;
+        for (size_t d = 0u; d < n_dac; ++d) {
+            if (!dsp->dacs[d].configured) continue;
+            if (act.dac_codes[d] != 0u && act.dac_v[d] == 0.0) {
+                dsp_dac_set_code(dsp, (uint32_t)d, act.dac_codes[d]);
+            } else {
+                dsp_dac_set_v(dsp, (uint32_t)d, act.dac_v[d]);
+            }
+        }
+        if (act.fault_flags != 0u) {
+            dsp_tz_force_ost(dsp, pi->mod);
+        }
+    } else if (pi->kind == CTRL_VOLTAGE_PCMC_PI) {
+        double command = sim_pi_step(&pi->state, &pi->params, ref, dsp_adc_read_phys(dsp, pi->soc));
+        dsp_dac_set_v(dsp, pi->dac_id, command);
+    } else if (pi->kind == CTRL_THREEPHASE_SPWM_PI) {
+        const double two_pi = 6.28318530717958647692;
+        const double phase_120 = 2.09439510239319549231;
+        double ia = dsp_adc_read_phys(dsp, pi->soc);
+        double ib = (pi->extra_soc_count >= 1u) ? dsp_adc_read_phys(dsp, pi->extra_socs[0]) : 0.0;
+        double ic = (pi->extra_soc_count >= 2u) ? dsp_adc_read_phys(dsp, pi->extra_socs[1]) : -(ia + ib);
+        double i_mag = sqrt((2.0 / 3.0) * (ia * ia + ib * ib + ic * ic));
+        double mod_idx = sim_pi_step(&pi->state, &pi->params, ref, i_mag);
+        double theta = two_pi * pi->f_out_hz * t_s;
+        double duties[3];
+        duties[0] = 0.5 + 0.5 * mod_idx * sin(theta);
+        duties[1] = 0.5 + 0.5 * mod_idx * sin(theta - phase_120);
+        duties[2] = 0.5 + 0.5 * mod_idx * sin(theta + phase_120);
+        size_t n_m = pi->mod_ch_count < 3u ? pi->mod_ch_count : 3u;
+        for (size_t k = 0u; k < n_m; ++k) {
+            dsp_pwm_set_pcmd(dsp, pi->mod_chs[k], duties[k]);
         }
     } else {
         if (pi->kind == CTRL_VOLTAGE_PFM_PI && pi->updates > 0u) {
@@ -297,11 +350,15 @@ static int bind_controller(DspSubsystem *dsp, const SimJsonValue *root, const Op
     double ts_s = period_s * (double)soc_gen->prescale;
     double exec_delay_s = 0.0;
     pi->soc = (uint32_t)soc;
+    pi->eoc_soc = (uint32_t)soc;
     pi->mod = (uint32_t)mod;
+    pi->extra_soc_count = 0u;
+    pi->mod_ch_count = 0u;
 
     if (plugin_path != NULL || (kind != NULL && strcmp(kind, "sil_plugin") == 0)) {
         if (plugin_path == NULL || ts_s <= 0.0) return 0;
         pi->kind = CTRL_SIL_PLUGIN;
+        int explicit_eoc = -1;
         if (control != NULL) {
             if (sim_json_get_double(control, "ref_v", &pi->ref_v) < 0 ||
                 sim_json_get_double(control, "start_ref_v", &pi->start_ref_v) < 0 ||
@@ -310,9 +367,87 @@ static int bind_controller(DspSubsystem *dsp, const SimJsonValue *root, const Op
                 pi->softstart_s < 0.0) {
                 return 0;
             }
+            int eoc_st = sim_json_get_int(control, "eoc_soc", &explicit_eoc);
+            if (eoc_st < 0) return 0;
+            if (eoc_st == 1) {
+                if (explicit_eoc < 0 || explicit_eoc >= DSP_MAX_ADC_SOC ||
+                    !dsp->adc_socs[explicit_eoc].configured) {
+                    return 0;
+                }
+            }
+            const SimJsonValue *extra = sim_json_get(control, "extra_socs");
+            if (extra != NULL) {
+                if (extra->type != SIM_JSON_ARRAY || extra->count > (size_t)(SIM_ABI_MAX_ADC - 2)) {
+                    return 0;
+                }
+                for (size_t i = 0u; i < extra->count; ++i) {
+                    const SimJsonValue *item = &extra->items[i];
+                    if (item->type != SIM_JSON_NUMBER || !isfinite(item->num_val)) return 0;
+                    int sid = (int)llround(item->num_val);
+                    if (fabs(item->num_val - (double)sid) > 1e-9 ||
+                        sid < 0 || sid >= DSP_MAX_ADC_SOC || !dsp->adc_socs[sid].configured) {
+                        return 0;
+                    }
+                    pi->extra_socs[pi->extra_soc_count++] = (uint32_t)sid;
+                }
+            } else {
+                for (uint32_t s = 0u; s < DSP_MAX_ADC_SOC && pi->extra_soc_count < (size_t)(SIM_ABI_MAX_ADC - 2); ++s) {
+                    if (s == pi->soc || !dsp->adc_socs[s].configured) continue;
+                    pi->extra_socs[pi->extra_soc_count++] = s;
+                }
+            }
+            const SimJsonValue *mchs = sim_json_get(control, "mod_chs");
+            if (mchs != NULL) {
+                if (mchs->type != SIM_JSON_ARRAY || mchs->count == 0u || mchs->count > SIM_ABI_MAX_PWM) {
+                    return 0;
+                }
+                for (size_t i = 0u; i < mchs->count; ++i) {
+                    const SimJsonValue *item = &mchs->items[i];
+                    if (item->type != SIM_JSON_NUMBER || !isfinite(item->num_val)) return 0;
+                    int mid = (int)llround(item->num_val);
+                    if (fabs(item->num_val - (double)mid) > 1e-9 ||
+                        mid < 0 || mid >= DSP_MAX_MODULATORS || !dsp->mods[mid].configured) {
+                        return 0;
+                    }
+                    pi->mod_chs[pi->mod_ch_count++] = (uint32_t)mid;
+                }
+            }
+        } else {
+            for (uint32_t s = 0u; s < DSP_MAX_ADC_SOC && pi->extra_soc_count < (size_t)(SIM_ABI_MAX_ADC - 2); ++s) {
+                if (s == pi->soc || !dsp->adc_socs[s].configured) continue;
+                pi->extra_socs[pi->extra_soc_count++] = s;
+            }
+        }
+        if (pi->mod_ch_count == 0u) {
+            pi->mod_chs[pi->mod_ch_count++] = pi->mod;
+            for (uint32_t m = 0u; m < DSP_MAX_MODULATORS && pi->mod_ch_count < SIM_ABI_MAX_PWM; ++m) {
+                if (m == pi->mod || !dsp->mods[m].configured) continue;
+                pi->mod_chs[pi->mod_ch_count++] = m;
+            }
+        }
+        if (explicit_eoc >= 0) {
+            pi->eoc_soc = (uint32_t)explicit_eoc;
+        } else {
+            /* Bind ISR to the latest-completing SOC sharing the primary trigger so every
+               channel in SimAdcFrame has fresh current-cycle samples before on_adc_sample. */
+            const DspAdcSocConfig *base_cfg = &dsp->adc_socs[pi->soc].cfg;
+            double best_delay = base_cfg->acq_time_s + base_cfg->conv_delay_s;
+            uint32_t best_soc = pi->soc;
+            for (size_t k = 0u; k < pi->extra_soc_count; ++k) {
+                uint32_t sid = pi->extra_socs[k];
+                const DspAdcSocConfig *scfg = &dsp->adc_socs[sid].cfg;
+                if (scfg->trig_type == base_cfg->trig_type && scfg->trig_id == base_cfg->trig_id) {
+                    double d = scfg->acq_time_s + scfg->conv_delay_s;
+                    if (d > best_delay + 1e-15 || (fabs(d - best_delay) <= 1e-15 && sid > best_soc)) {
+                        best_delay = d;
+                        best_soc = sid;
+                    }
+                }
+            }
+            pi->eoc_soc = best_soc;
         }
         if (!load_sil_plugin(plugin_path, 1.0 / ts_s, pi)) return 0;
-        return dsp_adc_bind_int(dsp, 0u, pi->soc, exec_delay_s, voltage_pi_isr, pi);
+        return dsp_adc_bind_int(dsp, 0u, pi->eoc_soc, exec_delay_s, voltage_pi_isr, pi);
     }
 
     if (kind == NULL) return 0;
@@ -322,13 +457,40 @@ static int bind_controller(DspSubsystem *dsp, const SimJsonValue *root, const Op
     } else if (strcmp(kind, "voltage_ps_pi") == 0) {
         if (output->type != DSP_MOD_PHASE_SHIFT) return 0;
         pi->kind = CTRL_VOLTAGE_PS_PI;
+    } else if (strcmp(kind, "voltage_pcmc_pi") == 0) {
+        if (output->type != DSP_MOD_PWM) return 0;
+        int did = 0;
+        if (sim_json_get_int(control, "dac_id", &did) < 0 ||
+            did < 0 || did >= DSP_MAX_DACS || !dsp->dacs[did].configured) {
+            return 0;
+        }
+        pi->dac_id = (uint32_t)did;
+        pi->kind = CTRL_VOLTAGE_PCMC_PI;
+    } else if (strcmp(kind, "threephase_spwm_pi") == 0) {
+        if (output->type != DSP_MOD_PWM) return 0;
+        pi->kind = CTRL_THREEPHASE_SPWM_PI;
+        pi->f_out_hz = 500.0;
+        if (sim_json_get_double(control, "f_out_hz", &pi->f_out_hz) < 0 ||
+            !isfinite(pi->f_out_hz) || pi->f_out_hz <= 0.0) {
+            return 0;
+        }
+        for (uint32_t s = 0u; s < DSP_MAX_ADC_SOC && pi->extra_soc_count < 2u; ++s) {
+            if (s == pi->soc || !dsp->adc_socs[s].configured) continue;
+            pi->extra_socs[pi->extra_soc_count++] = s;
+        }
+        pi->mod_chs[pi->mod_ch_count++] = pi->mod;
+        for (uint32_t m = 0u; m < DSP_MAX_MODULATORS && pi->mod_ch_count < 3u; ++m) {
+            if (m == pi->mod || !dsp->mods[m].configured || dsp->mods[m].type != DSP_MOD_PWM) continue;
+            pi->mod_chs[pi->mod_ch_count++] = m;
+        }
+        if (pi->mod_ch_count < 3u) return 0;
     } else if (strcmp(kind, "voltage_pi") == 0 && output->type == DSP_MOD_PWM) {
         pi->kind = CTRL_VOLTAGE_PI;
     } else {
         return 0;
     }
 
-    if (pi->kind == CTRL_VOLTAGE_PI && trigger->type == DSP_MOD_PFM) return 0;
+    if ((pi->kind == CTRL_VOLTAGE_PI || pi->kind == CTRL_VOLTAGE_PCMC_PI) && trigger->type == DSP_MOD_PFM) return 0;
     pi->params.ts_s = ts_s;
     if (pi->kind == CTRL_VOLTAGE_PFM_PI) {
         pi->params.u_min = 0.0;
@@ -336,6 +498,17 @@ static int bind_controller(DspSubsystem *dsp, const SimJsonValue *root, const Op
     } else if (pi->kind == CTRL_VOLTAGE_PS_PI) {
         pi->params.u_min = output->phase_mode == DSP_PHASE_BIDIR ? -1.0 : 0.0;
         pi->params.u_max = 1.0;
+    } else if (pi->kind == CTRL_VOLTAGE_PCMC_PI) {
+        const DspDacConfig *dcfg = &dsp->dacs[pi->dac_id].cfg;
+        pi->params.u_min = dcfg->min_v;
+        pi->params.u_max = dcfg->v_ref_v * 0.92;
+        if (sim_json_get_double(control, "u_min", &pi->params.u_min) < 0 ||
+            sim_json_get_double(control, "u_max", &pi->params.u_max) < 0) return 0;
+    } else if (pi->kind == CTRL_THREEPHASE_SPWM_PI) {
+        pi->params.u_min = 0.05;
+        pi->params.u_max = 0.92;
+        if (sim_json_get_double(control, "u_min", &pi->params.u_min) < 0 ||
+            sim_json_get_double(control, "u_max", &pi->params.u_max) < 0) return 0;
     } else {
         pi->params.u_min = output->min_duty;
         pi->params.u_max = output->max_duty;
@@ -349,11 +522,23 @@ static int bind_controller(DspSubsystem *dsp, const SimJsonValue *root, const Op
         sim_json_get_double(control, "exec_delay_s", &exec_delay_s) < 0 ||
         pi->softstart_s < 0.0 || sim_pi_validate(&pi->params) != 0) return 0;
 
-    double u_init = (pi->kind == CTRL_VOLTAGE_PFM_PI || pi->kind == CTRL_VOLTAGE_PS_PI)
-                        ? output->shadow_pcmd
-                        : output->shadow_duty_a;
+    double u_init = 0.0;
+    if (pi->kind == CTRL_VOLTAGE_PFM_PI || pi->kind == CTRL_VOLTAGE_PS_PI) {
+        u_init = output->shadow_pcmd;
+    } else if (pi->kind == CTRL_VOLTAGE_PCMC_PI) {
+        u_init = dsp->dacs[pi->dac_id].cfg.init_v;
+    } else if (pi->kind == CTRL_THREEPHASE_SPWM_PI) {
+        u_init = 0.5;
+        if (sim_json_get_double(control, "u_init", &u_init) < 0) return 0;
+    } else {
+        u_init = output->shadow_duty_a;
+    }
     sim_pi_init(&pi->state, u_init);
-    return dsp_adc_bind_int(dsp, 0u, pi->soc, exec_delay_s, voltage_pi_isr, pi);
+    uint32_t bind_soc = pi->soc;
+    if (pi->kind == CTRL_THREEPHASE_SPWM_PI && pi->extra_soc_count > 0u) {
+        bind_soc = pi->extra_socs[pi->extra_soc_count - 1u];
+    }
+    return dsp_adc_bind_int(dsp, 0u, bind_soc, exec_delay_s, voltage_pi_isr, pi);
 }
 
 static int output_probe_index(DspCircuitBridge *br)
@@ -628,7 +813,16 @@ static int run_one_netlist(const Options *opt_in, char *summary, size_t summary_
         summary_append(out, sizeof(out), &used, " vout_mean=%.9g vout_p2p=%.9g",
                        s.area / s.duration, s.max_v - s.min_v);
     }
-    if (pi.kind == CTRL_VOLTAGE_PFM_PI || pi.kind == CTRL_SIL_PLUGIN) {
+    if (dsp.num_xbar_rules > 0u) {
+        unsigned ost_latched = 0u;
+        for (uint32_t m = 0u; m < DSP_MAX_MODULATORS; ++m) {
+            if (dsp.mods[m].configured && (dsp_tz_get_flags(&dsp, m) & DSP_TZ_OST) != 0u) {
+                ost_latched++;
+            }
+        }
+        summary_append(out, sizeof(out), &used, " ost_latched=%u", ost_latched);
+    }
+    if (pi.kind != CTRL_NONE) {
         summary_append(out, sizeof(out), &used, " controller_updates=%zu", pi.updates);
     }
     summary_append(out, sizeof(out), &used, "\n");
@@ -740,7 +934,6 @@ int main(int argc, char **argv)
         results[i] = 1;
     }
 
-    int job_i;
 #ifdef _OPENMP
     int threads = opt.threads;
     if (threads <= 0) {
@@ -750,8 +943,8 @@ int main(int argc, char **argv)
     if (threads > 0) omp_set_num_threads(threads);
 #pragma omp parallel for schedule(dynamic)
 #endif
-    for (job_i = 0; job_i < (int)count; ++job_i) {
-        results[job_i] = run_one_netlist(&jobs[job_i], summaries[job_i], 1024u);
+    for (size_t i = 0; i < count; ++i) {
+        results[i] = run_one_netlist(&jobs[i], summaries[i], 1024u);
     }
 
     int rc = 0;

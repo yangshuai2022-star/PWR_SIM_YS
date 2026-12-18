@@ -36,9 +36,11 @@ def _phase_modulator(channel, phase_rad):
 
 
 def _netlist(scenario: str) -> dict:
-    closed_loop = scenario == "sampled_voltage_loop"
+    voltage_loop = scenario in ("sampled_voltage_loop", "nominal_forward_sps")
     reverse = scenario == "reverse_phase_sps"
     eps = scenario == "low_voltage_eps"
+    current_loop = reverse or eps
+    closed_loop = voltage_loop or current_loop
     low_voltage = eps or scenario == "low_voltage_sps_comparison"
     phase = {"reverse_phase_sps": -PHASE_NOMINAL_RAD, "low_voltage_eps": EPS_PHASE_RAD,
              "low_voltage_sps_comparison": SPS_COMPARISON_PHASE_RAD}.get(scenario, PHASE_NOMINAL_RAD)
@@ -77,8 +79,8 @@ def _netlist(scenario: str) -> dict:
         ]
     else:
         elements += [
-        {"type": "capacitor", "name": "Cout", "p": "vout", "n": "0", "c": 470e-6,
-             "r_esr": 0.01, "v_init": 470.0 if closed_loop else 500.0},
+            {"type": "capacitor", "name": "Cout", "p": "vout", "n": "0", "c": 470e-6,
+             "r_esr": 0.01, "v_init": 470.0 if scenario == "sampled_voltage_loop" else 495.0},
             {"type": "resistor", "name": "Rload", "p": "vout", "n": "0", "r": 25.0},
         ]
 
@@ -94,28 +96,46 @@ def _netlist(scenario: str) -> dict:
                 leg_probes.append({"id": f"pri_leg_{leg}_{role.lower()}", "label": f"Primary leg {leg} {role}",
                                    "kind": "gate", "mod_ch": leg, "pin": pin})
 
+    adcs = [{
+        "soc_id": 0, "sig_id": 0, "mod_ch": 0, "trigger": "soca",
+        "adc_bits": 12, "input_is_phys": True, "phys_span": 1000.0,
+        "acq_time_s": 1e-7, "conv_delay_s": 3e-7,
+    }]
+    signals = [{"sig_id": 0, "kind": "node_v", "p": "vout", "n": "0"}]
+    if current_loop:
+        signals.append({"sig_id": 1, "kind": "elem_i", "elem": "Vsec", "gain": 1.0, "offset": 0.0})
+        adcs.append({
+            "soc_id": 1, "sig_id": 1, "mod_ch": 0, "trigger": "soca",
+            "adc_bits": 12, "input_is_phys": True, "phys_span": 100.0, "zero_pu": 0.5,
+            "acq_time_s": 1e-7, "conv_delay_s": 3.2e-7,
+        })
+    ctrl_doc = {
+        "closed_loop": closed_loop,
+        "mode": "current" if current_loop else "voltage",
+        "mod_ch": 0,
+        "soc_id": 1 if current_loop else 0,
+        "phase_rad": phase,
+        "ref_v": (-18.0 if reverse else 13.5) if current_loop else 500.0,
+        "kp_rad_per_v": 0.0012 if current_loop else 0.0015,
+        "ki_rad_per_v_s": 8.0 if current_loop else 1.5,
+        "min_phase_rad": -0.44,
+        "max_phase_rad": 0.8 if eps else 0.44,
+    }
+    t_stop_s = 0.012 if scenario == "sampled_voltage_loop" else (0.003 if scenario == "nominal_forward_sps" else 0.0015)
+
     return {
         "schema": "sim_ys.mna_netlist.v1",
         "name": f"TIDA-010054 independent {scenario}",
         "description": "Independent model; no TI firmware or model source is included.",
-        "simulation": {"t_stop_s": 0.012 if closed_loop else 0.0015, "sample_period_s": 1e-7},
+        "simulation": {"t_stop_s": t_stop_s, "sample_period_s": 1e-7},
         "dsp_bindings": {
             "clock_hz": 120_000_000,
             "modulators": modulators,
-            "adc": [{
-                "soc_id": 0, "sig_id": 0, "mod_ch": 0, "trigger": "soca",
-                "adc_bits": 12, "input_is_phys": True, "phys_span": 1000.0,
-                "acq_time_s": 1e-7, "conv_delay_s": 3e-7,
-            }],
+            "adc": adcs,
         },
-        "control": {
-            "closed_loop": closed_loop, "mod_ch": 0, "soc_id": 0,
-            "phase_rad": phase, "ref_v": 500.0,
-            "kp_rad_per_v": 0.0015, "ki_rad_per_v_s": 1.5,
-            "min_phase_rad": -0.44, "max_phase_rad": 0.8 if eps else 0.44,
-        },
+        "control": ctrl_doc,
         "elements": elements,
-        "signals": [{"sig_id": 0, "kind": "node_v", "p": "vout", "n": "0"}],
+        "signals": signals,
         "probes": [
             {"id": "vout_v", "label": "Secondary DC voltage", "kind": "node_v", "p": "vout", "n": "0"},
             {"id": "vpri_v", "label": "Primary bridge voltage", "kind": "node_v", "p": "pri_a", "n": "pri_b"},
@@ -188,7 +208,7 @@ def _solve(scenario: str, output: Path, executable: Path, *, comparison: bool = 
     netlist_path.write_text(json.dumps(netlist, indent=2) + "\n", encoding="utf-8")
     wfs = (output / ("sps_comparison.wfs" if comparison else "result.wfs")).resolve()
     stop_s = netlist["simulation"]["t_stop_s"]
-    steady_start = 0.009 if scenario == "sampled_voltage_loop" else 0.0008
+    steady_start = 0.009 if scenario == "sampled_voltage_loop" else (0.002 if scenario == "nominal_forward_sps" else 0.0008)
     native = invoke([
         executable, "--netlist", netlist_path, "--wfs-out", wfs,
         "--t-stop", str(stop_s), "--steady-start", str(steady_start),
@@ -234,14 +254,20 @@ def run(scenario: str, output: Path) -> dict:
             _check("lower_leakage_rms", reduction >= 0.10, reduction, "at least 10% below SPS at this operating point"),
         ]
     elif scenario == "reverse_phase_sps":
-        checks.append(_check("reverse_power", metrics["power_mean_w"] < -5000,
-                             metrics["power_mean_w"], "primary bridge power < -5 kW"))
+        checks += [
+            _check("adc_triggered", metrics["adc_samples"] >= 100,
+                   metrics["adc_samples"], ">= 100 closed-loop current PI ISRs"),
+            _check("reverse_power", metrics["power_mean_w"] < -5000,
+                   metrics["power_mean_w"], "primary bridge power < -5 kW"),
+        ]
     elif scenario == "nominal_forward_sps":
         checks += [
+            _check("adc_triggered", metrics["adc_samples"] >= 200,
+                   metrics["adc_samples"], ">= 200 closed-loop voltage PI ISRs"),
             _check("forward_power", 7000 <= metrics["power_mean_w"] <= 13000,
                    metrics["power_mean_w"], "7..13 kW switching-model band"),
-            _check("secondary_voltage", 470 <= metrics["vout_mean_v"] <= 530,
-                   metrics["vout_mean_v"], "470..530 V"),
+            _check("secondary_voltage", 485 <= metrics["vout_mean_v"] <= 515,
+                   metrics["vout_mean_v"], "485..515 V regulated"),
         ]
     else:
         checks += [
