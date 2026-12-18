@@ -183,11 +183,26 @@ typedef struct {
 
 /* ---- Dual-Core Shadow Lockstep Equivalence Checker (C99 Golden <-> RTL) ---- */
 
+#define SIM_AMS_MISMATCH_L2E         (1u << 0)
+#define SIM_AMS_MISMATCH_FSM         (1u << 1)
+#define SIM_AMS_MISMATCH_SLEEP       (1u << 2)
+#define SIM_AMS_MISMATCH_ADC_SOC     (1u << 3)
+#define SIM_AMS_MISMATCH_DAC_UPDATE  (1u << 4)
+#define SIM_AMS_MISMATCH_DAC_VBASE   (1u << 5)
+#define SIM_AMS_MISMATCH_DAC_SLOPE   (1u << 6)
+
 typedef struct {
     uint64_t compare_l2e_mask;      /* Bitmask of L2E pins to verify */
     int check_fsm_state;            /* 1 = also verify debug_fsm_state equality */
     unsigned skew_tolerance_cycles; /* 0 = cycle-exact; >0 = tolerated pipeline skew */
     int abort_on_mismatch;          /* 1 = stop run immediately with SIM_AMS_ERR_LOCKSTEP_MISMATCH */
+    /* P0-04 Full-field equivalence extensions (zero-init safe) */
+    int check_sleep_bitmap;         /* 1 = verify req_sleep_bitmap */
+    int check_adc_soc_bitmap;       /* 1 = verify req_adc_soc_bitmap */
+    int check_dac_outputs;          /* 1 = verify dac_update_bitmap, dac_v_base, dac_slope_v_per_s */
+    double dac_v_tol;               /* Voltage tolerance for dac_v_base (<=0 -> 1e-9 V) */
+    double dac_slope_tol;           /* Slope tolerance for dac_slope_v_per_s (<=0 -> 1e-6 V/s) */
+    const char *replay_out_path;    /* Optional JSONL path to export standalone input replay on mismatch */
 } SimAmsLockstepConfig;
 
 typedef struct {
@@ -200,6 +215,13 @@ typedef struct {
     uint64_t actual_l2e;
     uint32_t expected_fsm;
     uint32_t actual_fsm;
+    /* P0-04 Full-field FIRST MISMATCH diagnostic context */
+    uint32_t first_mismatch_fields; /* Bitmask of SIM_AMS_MISMATCH_* */
+    int first_mismatch_clock_domain;
+    int first_mismatch_dac_index;   /* -1 unless DAC_VBASE / DAC_SLOPE mismatched */
+    SimAmsDigitalIn first_mismatch_input;
+    SimAmsDigitalOut first_mismatch_expected;
+    SimAmsDigitalOut first_mismatch_actual;
 } SimAmsLockstepReport;
 
 /* ---- Virtual Preemptive NVIC/PIE ISR Scheduler & Torn-Variable Race Detector ---- */

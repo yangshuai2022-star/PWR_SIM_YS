@@ -72,7 +72,7 @@ def recorded_channels(capture):
 
 def recording_grid(lower, upper, seed, gates, channels):
     span = upper - lower
-    target = min(5e-9, max(2.5e-12, span / 1024))
+    target = min(1e-9, max(2.5e-12, span / 1024))
     steps = min(100_000, max(1, int(np.ceil(span / target))))
     near = channels[(channels >= lower - EDGE_OFFSETS_S[-1]) &
                     (channels <= upper - EDGE_OFFSETS_S[0])]

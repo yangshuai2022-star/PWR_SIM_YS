@@ -300,6 +300,47 @@ def validate_mna_netlist_dict(netlist: object, base_dir: Path | None = None) -> 
             if not candidate.is_file():
                 warnings.append(_fmt(f"{label}.plugin_path", f"file not found yet: {candidate}"))
 
+    # ---- physical magnitude sanity checks -----------------------------
+    if mods_used:
+        for index, element in enumerate(elements):
+            name = element.get("name")
+            label = f"elements[{index}]" + (f" ({name})" if name else "")
+            etype = element["type"]
+            if etype == "capacitor" and _is_number(element.get("c")) and element["c"] >= 1.0:
+                c_val = element["c"]
+                warnings.append(_fmt(
+                    f"{label}.c",
+                    f"{c_val:g} F is unusually large for a switching power stage "
+                    f"(unit is Farads; did you mean {c_val:g}e-6 F = {c_val:g} uF?)",
+                ))
+            elif etype in ("inductor", "sat_inductor"):
+                field = "l" if etype == "inductor" else "l0"
+                l_val = element.get(field)
+                if _is_number(l_val) and l_val >= 1.0:
+                    warnings.append(_fmt(
+                        f"{label}.{field}",
+                        f"{l_val:g} H is unusually large for a switching power stage "
+                        f"(unit is Henries; did you mean {l_val:g}e-6 H = {l_val:g} uH?)",
+                    ))
+            elif etype in ("mosfet", "halfbridge") and _is_number(element.get("coss_f")) and element["coss_f"] >= 1e-6:
+                coss_val = element["coss_f"]
+                warnings.append(_fmt(
+                    f"{label}.coss_f",
+                    f"{coss_val:g} F is unusually large for MOSFET Coss "
+                    f"(unit is Farads; typical is pF..nF, e.g. 500e-12 F)",
+                ))
+
+    if control is not None and _is_number(control.get("ref_v")):
+        ref_v = control["ref_v"]
+        for idx, adc in enumerate(adcs):
+            if adc.get("soc_id") == control.get("soc_id") and adc.get("input_is_phys") is True:
+                span = adc.get("phys_span")
+                if _is_number(span) and span <= ref_v:
+                    warnings.append(_fmt(
+                        f"dsp_bindings.adc[{idx}].phys_span",
+                        f"{span:g} V <= control.ref_v ({ref_v:g} V); ADC will saturate before reaching target voltage",
+                    ))
+
     return errors, warnings
 
 

@@ -1,35 +1,37 @@
 # SIM_YS MCP
 
-Run the local stdio server from a trusted full SIM_YS source checkout with Python
-3.10 or later. Install the optional MCP dependencies and start the stable CLI
-entrypoint; no separate MCP SDK is required. The simulation tools use the
-existing C runner build workflow.
-Virtual FRA uses the repository's `power_control_tools` stack, which requires
-SciPy. The server accepts newline-delimited JSON-RPC and Content-Length frames.
+> **Zero API Key · 100% Local · Model-Agnostic**
+>
+> `SIM_YS` never asks for an LLM API key and never uploads your schematics, netlists, or firmware source code. Your chosen AI client (Claude Code, Cursor, Codex, Antigravity, or any local/enterprise MCP host) connects locally over stdio (`sim-ys mcp`), and all simulations run directly on your own machine.
+
+Run the local stdio server from a trusted SIM_YS / PWR_SIM_YS checkout with Python
+3.10 or later. Running `./setup_env.sh` (or `.\setup_env.ps1`) installs the MCP
+dependencies (`jsonschema`, `pycparser`) automatically; no separate MCP SDK is
+required. The simulation tools use the existing C runner / precompiled Open-Core
+workflow, and Virtual FRA uses `power_control_tools` (SciPy). The server accepts
+newline-delimited JSON-RPC and Content-Length frames.
 [MCP stdio specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
 
+## 1-Minute Setup & Verification
+
 ```sh
-cd /absolute/path/to/SIM_YS
-pip install -e '.[mcp]'
-sim-ys mcp
+# 1. Verify Python, dependencies, core ABI, and local stdio handshake (offline)
+.venv/bin/sim-ys mcp doctor
+
+# 2. Print exact ready-to-paste configs for Claude / Cursor / Codex / Antigravity
+.venv/bin/sim-ys mcp config --client all
+
+# 3. Preview (default dry-run) or safely merge into a client config
+.venv/bin/sim-ys mcp install --client cursor
+.venv/bin/sim-ys mcp install --client cursor --apply
 ```
 
-Discover tools with `tools/list`. For System SIL, start with `sim_capabilities({})`.
-Match the user-specified firmware alias. On `outcome=OK`, copy
-`data.intake.arguments`, fill the listed `needs` and call `data.intake.tool`.
-Python clients can use `tools.sil_service.client.next_call(response, **answers)`
-to construct `tools/call` parameters from the full `sil.v1` response without
-retyping hashes. If no tool is suggested, resolve the local prerequisite or inspect
-the result. Never infer permission from an alias. See the workspace setup,
-evidence limits and fallback for older clients in
-[System SIL R19](../../DC/SYSTEM_SIL_R19.md). The public edition deliberately
-continues to expose only the original eight tools. Set `SIM_YS_DISABLE_SIL=1`
-only to exercise the legacy eight-tool compatibility route.
+Bare `sim-ys mcp` with no arguments starts the local stdio server directly.
 
-## Client registration
+## Client registration (manual)
 
-Replace the two absolute paths below with your checkout and the `sim-ys`
-executable in the environment where you installed `.[mcp]`.
+If you prefer editing configs manually, replace the paths below with the exact
+paths printed by `sim-ys mcp config --client all`.
 
 **Claude Code**. Run the registration command from your project.
 [Claude Code MCP setup](https://code.claude.com/docs/en/mcp)
@@ -67,6 +69,14 @@ tool_timeout_sec = 900
 }
 ```
 
+For System SIL, start with `sim_capabilities({})`, match the user-specified
+firmware alias, and on `outcome=OK`, copy `data.intake.arguments`, fill the
+listed `needs` and call `data.intake.tool` (or use
+`tools.sil_service.client.next_call(response, **answers)` in Python). See
+[System SIL R19](../../DC/SYSTEM_SIL_R19.md) for workspace setup, evidence
+limits, and fallback (`SIM_YS_DISABLE_SIL=1` is only for testing the legacy
+eight-tool route).
+
 ## Tools
 
 | Tool | Result |
@@ -79,6 +89,9 @@ tool_timeout_sec = 900
 | `sim_compare` | Verdict and margin changes from A to B. Accepts matrix summaries, diagnoses, or IDs in an explicit ledger. |
 | `sim_pack_review` | Standalone HTML with scenario verdicts, assertion margins, solver trust, failure events, and artifact links. |
 | `sim_compare_bench` | Time-domain (`kind: "time"`) or Bode (`kind: "bode"`) errors against a bench CSV. |
+| `sim_describe_topology` | Return per-topology parameter schema (`core` / `topology` / `optional`) and engineer prompt questions. |
+| `sim_init_topology` | Instantiate a parameterized MNA topology with `topology.svg` and `param_confirmation.md` / `.json`. |
+| `sim_import_header` | Read-only extract C firmware `.h` constants with `file:line` provenance, optional scaffold, and drift audit. |
 
 Start with `sim_validate` and pass the absolute path to
 `user_config/projects/demo_buck_48v12v` as `project_dir`. Then call

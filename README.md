@@ -53,6 +53,37 @@ cd PWR_SIM_YS
 
 ---
 
+## 3 分钟接入你的 AI 助手（零 API Key · 100% 纯本地 · 任意模型）
+
+- **零 API Key · 零代码上传**：`PWR_SIM_YS` 永远不索要大模型 API Key，也不联网上传任何网表或固件源码。你用自己信任的 AI 客户端（Claude Code / Cursor / Codex / Antigravity）在本地通过 `sim-ys mcp` 驱动引擎，真实工程代码全部在你本机执行。
+- **免装 C 编译器上手**：公开预编译版运行 MNA 模板或 15 个 TI 参考 Demo **不需要 C 编译器**（仅自定义 C 插件/SIL 编译时才需要 CMake + C99）。
+
+```sh
+# 1. 本地离线体检（验证 Python、依赖、内核 ABI 与 MCP stdio 握手）
+.venv/bin/sim-ys mcp doctor
+
+# 2. 生成 Claude Code / Cursor / Codex / Antigravity 的本机配置（Windows 用 .venv\Scripts\sim-ys.exe）
+.venv/bin/sim-ys mcp config --client all
+
+# 3. 安全预览（默认 dry-run）并合并写入客户端配置（示例：Cursor）
+.venv/bin/sim-ys mcp install --client cursor
+.venv/bin/sim-ys mcp install --client cursor --apply
+```
+
+配好后在 AI 助手中打开本目录并粘贴：
+
+```text
+请通过本地 sim-ys MCP 工具执行以下纯本地闭环验证（不要编造任何数值）：
+1. 调用 sim_validate 检查 user_config/projects/demo_buck_48v12v；
+2. 调用 sim_run 运行 nominal_load_step 工况；
+3. 调用 sim_inspect_window 核查稳态区间（如 0.007~0.00705 s）的 vout_v、直通与死区时间；
+4. 调用 sim_pack_review 生成离线 HTML 验收报告，并明确列出本次实际调用的文件路径、关键指标与求解器健康状态。
+```
+
+更多说明见 [`mcp/sim_ys_mcp/README.md`](mcp/sim_ys_mcp/README.md)。
+
+---
+
 ## `v0.4.0` 核心亮点
 
 | 维度 | `v0.4.0` 能力升级 | 入口 / 快捷键 |

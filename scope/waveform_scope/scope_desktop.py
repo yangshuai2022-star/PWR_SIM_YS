@@ -54,6 +54,7 @@ from .power_measurements import (
 )
 from .scope_data import FILE_SUFFIXES, Signal, Source, Store, export_csv, file_case, read_csv
 from .trace_render import MIN_SINC_PIXELS, SINC_HALF_WIDTH, build_display_trace
+from .vcd_loader import format_digital_value
 
 PALETTE = ("#4fdcc4", "#f4c66c", "#73afff", "#ef8cbb", "#c49dfa", "#f29a76")
 CURSOR_COLORS = ("#d4afff", "#f0d082")
@@ -3880,21 +3881,25 @@ class Scope(Qt.QMainWindow):
             sig = self.capture.signals[key]
             meta = sig.describe()
             unit = meta.get("unit", "")
-            t_arr = sig.time
-            v_arr = sig.value
-            i0 = int(t_arr.searchsorted(lower / 1000.0))
-            i1 = int(t_arr.searchsorted(upper / 1000.0, side="right"))
-            seg = v_arr[i0:i1]
-            fin = seg[np.isfinite(seg)]
-            if fin.size:
-                vmin = float(fin.min())
-                vmax = float(fin.max())
-                vpp = vmax - vmin
-                vmean = float(fin.mean())
-                vrms = float(np.sqrt(np.mean(np.square(fin))))
-                u = f" {unit}" if unit else ""
-                lines.append(f"{meta['label']}: Min {vmin:.4g}{u} | Max {vmax:.4g}{u} | Vpp {vpp:.4g}{u}")
-                lines.append(f"Mean {vmean:.4g}{u} | RMS {vrms:.4g}{u}")
+            try:
+                t_arr = sig.time
+                v_arr = sig.value
+            except (OSError, ValueError):
+                t_arr = v_arr = None
+            if t_arr is not None and v_arr is not None:
+                i0 = int(t_arr.searchsorted(lower / 1000.0))
+                i1 = int(t_arr.searchsorted(upper / 1000.0, side="right"))
+                seg = v_arr[i0:i1]
+                fin = seg[np.isfinite(seg)]
+                if fin.size:
+                    vmin = float(fin.min())
+                    vmax = float(fin.max())
+                    vpp = vmax - vmin
+                    vmean = float(fin.mean())
+                    vrms = float(np.sqrt(np.mean(np.square(fin))))
+                    u = f" {unit}" if unit else ""
+                    lines.append(f"{meta['label']}: Min {vmin:.4g}{u} | Max {vmax:.4g}{u} | Vpp {vpp:.4g}{u}")
+                    lines.append(f"Mean {vmean:.4g}{u} | RMS {vrms:.4g}{u}")
         if self.ab.isChecked() and self.times is not None:
             a, b = self.times
             dt = b - a
@@ -4121,12 +4126,26 @@ class Scope(Qt.QMainWindow):
             key = self.measure_signal.currentData()
             if key is not None:
                 signal = self.capture.signals[key]
+                style = (
+                    self.page.panes[self.page.selected].styles.get(key, {})
+                    if self.page is not None and 0 <= self.page.selected < len(self.page.panes)
+                    else {}
+                )
                 try:
-                    dy = cursor_value(signal, b / 1000, np.inf) - cursor_value(signal, a / 1000, np.inf)
+                    va = cursor_value(signal, a / 1000, np.inf)
+                    vb = cursor_value(signal, b / 1000, np.inf)
+                    dy = vb - va
                 except ValueError:
-                    dy = None
+                    va = vb = dy = None
                 meta = signal.describe()
-                ab_text += f"   ·   ΔY {meta['label']} {display_value(dy)} {meta['unit']}".rstrip()
+                if any(k in style for k in ("radix", "enum_map", "q_scale")):
+                    fa = format_digital_value(va, radix=style.get("radix"), enum_map=style.get("enum_map"),
+                                              q_scale=style.get("q_scale"), bits=style.get("bits"), unit=meta["unit"])
+                    fb = format_digital_value(vb, radix=style.get("radix"), enum_map=style.get("enum_map"),
+                                              q_scale=style.get("q_scale"), bits=style.get("bits"), unit=meta["unit"])
+                    ab_text += f"   ·   {meta['label']}: A={fa} → B={fb}"
+                else:
+                    ab_text += f"   ·   ΔY {meta['label']} {display_value(dy)} {meta['unit']}".rstrip()
             parts.append(ab_text)
         if show_y:
             y1, y2 = self.page.y_cursor_values[self.page.selected]

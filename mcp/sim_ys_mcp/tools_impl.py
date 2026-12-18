@@ -18,7 +18,7 @@ from uuid import uuid4
 
 import numpy as np
 
-from tools import analyze_wfs, compare_bench, run_matrix
+from tools import analyze_wfs, compare_bench, header_param_import, init_topology, run_matrix, topology_params
 from tools.diagnose_run import FRA_METRICS, _trace, compact_json
 from tools.validate_sim_spec import (
     _object_with_unique_keys, _override_leaves, _path_parts,
@@ -711,6 +711,153 @@ def sim_compare_bench(kind, sim_path, bench_csv, sim_signal=None, bench_col=None
     raise ValueError("kind must be time or bode")
 
 
+def sim_describe_topology(kind="all"):
+    """Describe guided per-topology physical parameters and prompt questions."""
+    try:
+        result = topology_params.describe_topology(kind)
+    except ValueError as exc:
+        return {"status": "INVALID", "message": str(exc)}
+    return {"status": PASS, **result}
+
+
+def sim_init_topology(kind, target_dir, params=None, force=False, validate=True, render_svg=True):
+    """Instantiate a parameterized MNA topology with confirmation card and optional SVG."""
+    import contextlib
+    import io
+
+    target = _path(target_dir, ROOT)
+    params_file = None
+    tmp_dir = None
+    try:
+        if params is not None:
+            if not isinstance(params, dict):
+                return {"status": "INVALID", "message": "params must be a JSON object"}
+            tmp_dir = TemporaryDirectory(prefix="simys_mcp_params_")
+            params_file = Path(tmp_dir.name) / "params.json"
+            params_file.write_text(json.dumps(params, ensure_ascii=False), encoding="utf-8")
+
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+            rc = init_topology._scaffold(
+                kind,
+                str(target),
+                bool(force),
+                bool(validate),
+                params_file=params_file,
+                no_svg=not bool(render_svg),
+                as_json=True,
+            )
+    finally:
+        if tmp_dir is not None:
+            tmp_dir.cleanup()
+
+    raw_out = out_buf.getvalue().strip()
+    raw_err = err_buf.getvalue().strip()
+    if raw_out:
+        try:
+            doc = json.loads(raw_out)
+            if isinstance(doc, dict):
+                if doc.get("status") == "ERROR":
+                    return {"status": "INVALID", "message": doc.get("message", raw_err or "Invalid topology input")}
+                return doc
+        except ValueError:
+            pass
+    if rc != 0:
+        return {"status": "INVALID", "message": raw_err or raw_out or f"init_topology exited with {rc}"}
+    return {"status": PASS, "target_dir": str(target)}
+
+
+def sim_import_header(
+    headers,
+    map_overrides=None,
+    topology=None,
+    out_dir=None,
+    compare_netlist=None,
+    force=False,
+    validate=True,
+    render_svg=True,
+):
+    """Extract C firmware header constants with file:line provenance, optional topology scaffold, and drift audit."""
+    if out_dir is not None and not topology:
+        return {"status": "INVALID", "message": "out_dir requires topology"}
+    try:
+        header_paths = [_path(item, ROOT) for item in headers]
+        raw_items = header_param_import.extract_header_constants(header_paths)
+    except (OSError, ValueError) as exc:
+        return {"status": "INVALID", "message": str(exc)}
+
+    resolved, unresolved = header_param_import.evaluate_constants(raw_items)
+    mapped_res = header_param_import.map_constants(resolved, custom_map=map_overrides or None)
+    mapped = mapped_res["mapped"]
+    conflicts = mapped_res["conflicts"]
+    unmapped = mapped_res["unmapped_constants"]
+
+    drift = None
+    if compare_netlist is not None:
+        cmp_path = _path(compare_netlist, ROOT)
+        if not cmp_path.is_file():
+            return {"status": "INVALID", "message": f"compare_netlist not found: {cmp_path}"}
+        drift = header_param_import.compare_with_netlist(mapped, cmp_path)
+
+    if topology is not None:
+        try:
+            topo_params = header_param_import._filter_params_for_topology(topology, mapped)
+        except ValueError as exc:
+            return {"status": "INVALID", "message": str(exc)}
+    else:
+        topo_params = {k: rec["value"] for k, rec in sorted(mapped.items())}
+
+    scaffold = None
+    if out_dir is not None:
+        resolved_out = _path(out_dir, ROOT)
+        scaffold = sim_init_topology(
+            topology,
+            str(resolved_out),
+            params=topo_params,
+            force=force,
+            validate=validate,
+            render_svg=render_svg,
+        )
+        if scaffold.get("status") in ("INVALID", "ERROR"):
+            return scaffold
+        conf_json_path = resolved_out / "param_confirmation.json"
+        if conf_json_path.is_file():
+            conf_data = json.loads(conf_json_path.read_text(encoding="utf-8"))
+            conf_data["firmware_provenance"] = {
+                "mapped": mapped,
+                "conflicts": conflicts,
+                "unmapped_constants": unmapped,
+                "unresolved": unresolved,
+            }
+            conf_json_path.write_text(json.dumps(conf_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        conf_md_path = resolved_out / "param_confirmation.md"
+        if conf_md_path.is_file():
+            existing_md = conf_md_path.read_text(encoding="utf-8")
+            prov_md = header_param_import._render_provenance_section(mapped, conflicts, unmapped, unresolved, drift)
+            conf_md_path.write_text(existing_md + "\n" + prov_md, encoding="utf-8")
+
+    status = PASS
+    if scaffold is not None and scaffold.get("status") == "FAIL":
+        status = "FAIL"
+    elif drift is not None and drift.get("drift_count", 0) > 0:
+        status = "DRIFT"
+
+    return {
+        "schema": "sim_ys.header_import.v1",
+        "status": status,
+        "headers": [str(p) for p in header_param_import._collect_header_files(header_paths)],
+        "topology": topology,
+        "topology_params": topo_params,
+        "mapped": mapped,
+        "conflicts": conflicts,
+        "unmapped_constants": unmapped,
+        "unresolved": unresolved,
+        "drift": drift,
+        "scaffold": scaffold,
+    }
+
+
 _STRING = {"type": "string", "minLength": 1}
 _NUMBER = {"type": "number"}
 _POSITIVE = {"type": "number", "exclusiveMinimum": 0}
@@ -749,6 +896,16 @@ TOOL_SCHEMAS = [
     _tool(sim_compare_bench, "Compare simulation time traces or Bode response against bench CSV.",
           ["kind", "sim_path", "bench_csv"], {"kind": {"type": "string", "enum": ["time", "bode"]},
           "sim_path": _STRING, "bench_csv": _STRING, "sim_signal": _STRING, "bench_col": _STRING}),
+    _tool(sim_describe_topology, "Describe guided per-topology physical parameters and prompt questions.",
+          [], {"kind": _STRING}),
+    _tool(sim_init_topology, "Scaffold a parameterized MNA topology with confirmation card and optional SVG.",
+          ["kind", "target_dir"], {"kind": _STRING, "target_dir": _STRING,
+          "params": {"type": "object"}, "force": {"type": "boolean"},
+          "validate": {"type": "boolean"}, "render_svg": {"type": "boolean"}}),
+    _tool(sim_import_header, "Read-only extract C firmware header constants with file:line provenance, optional scaffold, and drift audit.",
+          ["headers"], {"headers": {**_STRINGS, "minItems": 1}, "map_overrides": {"type": "object"},
+          "topology": _STRING, "out_dir": _STRING, "compare_netlist": _STRING,
+          "force": {"type": "boolean"}, "validate": {"type": "boolean"}, "render_svg": {"type": "boolean"}}),
 ]
 
 

@@ -17,16 +17,22 @@ USAGE = """Usage: sim-ys <command> [args...]
 Core commands:
   info                       Show Python, C toolchain, and sim_ys_core ABI status
   preflight [args...]        Run environment, spec, config, and MCU SIL preflight
+  run <target> [args...]     Run sim_spec.json, project dir, or MNA netlist.json
+  demo <list|run|verify>     List, run, or verify built-in TI reference power demos
   migrate <src> --out <dst>  Convert legacy/MNA/demo config into sim_spec.v1
   validate <path>            Validate sim_spec / user config / MNA netlist (schema + topology)
-  init-topology <kind> <dir> Scaffold a starter topology from user_config/templates/
+  init-topology <kind> <dir> [--describe <kind>] [--set k=v] [--interactive]  Scaffold & parameterize topology
+  import-header <h...> [args...]  Extract C header macros (file:line) to params or audit drift
+  wrap-controller --header <h> --out-dir <d>  Wrap user C control law into sil_abi plugin with provenance
+  eval <list|prepare|grade|report>  Run zero-API local Agent evaluation benchmark harness
   analyze <wfs> [args...]    Headless waveform & gate-pair deadtime/ripple check
   diagnose [args...]         Produce diagnosis.v1 (with solver failure explanation)
   report <run_dir> [args...] Build offline Glass-Box HTML sign-off report (Layers 1-3)
   vv [args...]               Run reproducible V&V accuracy & convergence benchmarks
+  ams <inspect|modules|assert|fixedpoint|signoff>  Mixed-signal RTL & DFMEA verification suite
   workbench [args...]        Launch the primary SIM_YS modeling & review Workbench
   scope [wfs|--companion]    Launch Waveform Scope (supports --diagnosis & --zoom)
-  mcp                        Start the local stdio sim-ys-mcp server
+  mcp [doctor|config|install]  Run local stdio MCP server or configure AI clients (zero API key)
   release-check [args...]    Run isolated Open-Core public release build & gate check
 """
 
@@ -191,6 +197,25 @@ def _cmd_scope(args: list[str]) -> int:
     return _run_tool("tools/open_scope.py", args)
 
 
+def _cmd_ams(args: list[str]) -> int:
+    if not args or args[0] in ("-h", "--help"):
+        print("Usage: sim-ys ams <inspect|modules|assert|fixedpoint|signoff> [args...]")
+        return 0
+    sub, sub_args = args[0], args[1:]
+    sub_map = {
+        "inspect": "tools/ams_inspect.py",
+        "modules": "tools/ams_module_config.py",
+        "assert": "tools/ams_dfmea_assert.py",
+        "fixedpoint": "tools/ams_fixedpoint.py",
+        "signoff": "tools/ams_signoff.py",
+    }
+    if sub in sub_map:
+        return _run_tool(sub_map[sub], sub_args)
+    print(f"sim-ys ams: unknown subcommand {sub!r} (expected inspect, modules, assert, fixedpoint, or signoff)",
+          file=sys.stderr)
+    return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in ("-h", "--help", "help"):
@@ -202,6 +227,7 @@ def main(argv: list[str] | None = None) -> int:
         "validate": _cmd_validate,
         "run": _cmd_run,
         "scope": _cmd_scope,
+        "ams": _cmd_ams,
     }
     if cmd in dispatch:
         return dispatch[cmd](rest)
@@ -210,6 +236,9 @@ def main(argv: list[str] | None = None) -> int:
         "demo": "tools/ti_reference_demo.py",
         "migrate": "tools/migrate_config.py",
         "init-topology": "tools/init_topology.py",
+        "import-header": "tools/header_param_import.py",
+        "wrap-controller": "tools/wrap_controller.py",
+        "eval": "evals/harness/cli.py",
         "analyze": "tools/analyze_wfs.py",
         "diagnose": "tools/diagnose_run.py",
         "report": "tools/glassbox_report.py",
@@ -220,8 +249,8 @@ def main(argv: list[str] | None = None) -> int:
     if cmd in tool_map:
         return _run_tool(tool_map[cmd], rest)
     if cmd == "mcp":
-        from .mcp_server import main as serve
-        return serve()
+        from .mcp_cli import dispatch_mcp
+        return dispatch_mcp(rest)
     print(f"sim-ys: unknown command {cmd!r}\n\n{USAGE.strip()}", file=sys.stderr)
     return 2
 

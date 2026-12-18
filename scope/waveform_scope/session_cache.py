@@ -46,23 +46,45 @@ def is_ephemeral_path(path: str | Path, *, root: Path = SESSION_ROOT) -> bool:
         return False
 
 
+OWNERS_DIR = ".owners"
+
+
+def _live_other_owners(session_dir: Path, *, exclude_pid: int | None = None) -> bool:
+    owners_dir = session_dir / OWNERS_DIR
+    if owners_dir.is_dir():
+        for marker in list(owners_dir.glob("*.pid")):
+            try:
+                pid = int(marker.stem)
+            except ValueError:
+                continue
+            if exclude_pid is not None and pid == exclude_pid:
+                continue
+            if _pid_alive(pid):
+                return True
+            try:
+                marker.unlink()
+            except OSError:
+                pass
+    pid_file = session_dir / PID_MARKER
+    if pid_file.is_file():
+        try:
+            pid = int(pid_file.read_text(encoding="utf-8").strip())
+            if (exclude_pid is None or pid != exclude_pid) and _pid_alive(pid):
+                return True
+        except (OSError, ValueError):
+            pass
+    return False
+
+
 def cleanup_stale_sessions(*, root: Path = SESSION_ROOT) -> list[Path]:
-    """Remove session directories whose owner PID is no longer alive."""
+    """Remove session directories whose owner PIDs are all dead."""
     removed: list[Path] = []
     if not root.is_dir():
         return removed
     for entry in list(root.iterdir()):
         if not entry.is_dir() or not entry.name.startswith("sess_"):
             continue
-        pid_file = entry / PID_MARKER
-        alive = False
-        if pid_file.is_file():
-            try:
-                pid = int(pid_file.read_text(encoding="utf-8").strip())
-                alive = _pid_alive(pid)
-            except (OSError, ValueError):
-                alive = False
-        if not alive:
+        if not _live_other_owners(entry):
             try:
                 shutil.rmtree(entry, ignore_errors=True)
                 removed.append(entry)
@@ -79,11 +101,14 @@ def create_ephemeral_session(prefix: str = "sim", *, root: Path = SESSION_ROOT) 
     session_dir = root / f"sess_{safe}_{os.getpid()}_{uuid.uuid4().hex[:8]}"
     session_dir.mkdir(parents=True, exist_ok=True)
     (session_dir / PID_MARKER).write_text(f"{os.getpid()}\n", encoding="utf-8")
+    owners = session_dir / OWNERS_DIR
+    owners.mkdir(exist_ok=True)
+    (owners / f"{os.getpid()}.pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
     return session_dir
 
 
 def claim_session_owner(path: str | Path, *, root: Path = SESSION_ROOT) -> None:
-    """Transfer ownership of a session directory to the current process (e.g. Scope)."""
+    """Register the current process (e.g. a Scope window) as a live owner of a session dir."""
     if not is_ephemeral_path(path, root=root):
         return
     p = Path(path).expanduser().resolve()
@@ -94,15 +119,19 @@ def claim_session_owner(path: str | Path, *, root: Path = SESSION_ROOT) -> None:
     if cur.parent == root_resolved and cur.is_dir():
         try:
             (cur / PID_MARKER).write_text(f"{os.getpid()}\n", encoding="utf-8")
+            owners = cur / OWNERS_DIR
+            owners.mkdir(exist_ok=True)
+            (owners / f"{os.getpid()}.pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
         except OSError:
             pass
 
 
 def cleanup_ephemeral_paths(paths: list[Path] | set[Path], *, root: Path = SESSION_ROOT) -> list[Path]:
-    """Delete ephemeral files and any empty/owned session directories under SESSION_ROOT."""
+    """Delete ephemeral files and session directories only when no other live owner remains."""
     removed: list[Path] = []
     root_resolved = root.expanduser().resolve()
     session_dirs: set[Path] = set()
+    my_pid = os.getpid()
     for raw in paths:
         try:
             p = Path(raw).expanduser().resolve()
@@ -122,7 +151,15 @@ def cleanup_ephemeral_paths(paths: list[Path] | set[Path], *, root: Path = SESSI
             except OSError:
                 pass
     for sdir in session_dirs:
-        if sdir.exists():
+        if not sdir.exists():
+            continue
+        my_marker = sdir / OWNERS_DIR / f"{my_pid}.pid"
+        try:
+            if my_marker.is_file():
+                my_marker.unlink()
+        except OSError:
+            pass
+        if not _live_other_owners(sdir, exclude_pid=my_pid):
             shutil.rmtree(sdir, ignore_errors=True)
             removed.append(sdir)
     return removed

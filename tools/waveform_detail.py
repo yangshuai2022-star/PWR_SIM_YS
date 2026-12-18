@@ -9,10 +9,12 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 
-PERIODS = {"fast": 500e-9, "standard": 50e-9, "fine": 5e-9}
+PERIODS = {"fast": 500e-9, "standard": 50e-9, "fine": 5e-9, "ultra": 1e-9}
 
 
-def run_capture(exe, config, mode, destination, env, *, profile=None, window=None):
+def run_capture(exe, config, mode, destination, env, *, profile=None, window=None, target_step_s=1e-9):
+    if not isinstance(target_step_s, (int, float)) or isinstance(target_step_s, bool) or not math.isfinite(target_step_s) or target_step_s <= 0:
+        raise ValueError("target_step_s must be a positive finite number")
     sim = dict(config["simulation"])
     destination = Path(destination)
     with TemporaryDirectory(dir=destination.parent) as work:
@@ -36,10 +38,12 @@ def run_capture(exe, config, mode, destination, env, *, profile=None, window=Non
             duration = stop - start
             sim.update(t_stop_s=duration, steady_window_start_s=start, steady_window_stop_s=stop,
                        record_solver_steps=True, rtol=min(sim["rtol"], 1e-6),
-                       max_step_s=min(sim["max_step_s"], max(1e-12, duration / 512), 10e-9),
-                       sample_period_s=min(sim["sample_period_s"], max(1e-12, duration / 1024), 5e-9))
+                       max_step_s=min(sim["max_step_s"], max(1e-12, duration / 512), float(target_step_s)),
+                       sample_period_s=min(sim["sample_period_s"], max(1e-12, duration / 1024), float(target_step_s)))
         elif profile:
-            sim.update(sample_period_s=PERIODS[profile], record_solver_steps=profile == "fine")
+            sim.update(sample_period_s=PERIODS[profile], record_solver_steps=profile in ("fine", "ultra"))
+            if profile == "ultra":
+                sim.update(max_step_s=min(sim["max_step_s"], 1e-9), rtol=min(sim["rtol"], 1e-6))
         if not math.isfinite(sim["sample_period_s"]) or sim["sample_period_s"] <= 0:
             raise ValueError("无效的录波间隔")
         wave = work / "capture.wfs"

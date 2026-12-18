@@ -39,7 +39,9 @@ def main(argv: list[str] | None = None) -> int:
         bpr.verify_gate_3_source_purity(stage_dir, zip_path)
         if args.quick:
             # Verify isolated public CMake build + editable package metadata + sim-ys CLI
-            import os, shutil, zipfile
+            import os, re, shutil, zipfile
+            m_ver = re.search(r'^version\s*=\s*"([^"]+)"', (ROOT / "pyproject.toml").read_text(encoding="utf-8"), re.M)
+            expected_ver = m_ver.group(1) if m_ver else "0.4.0"
             iso = Path(tmp) / "iso_quick"
             iso.mkdir()
             with zipfile.ZipFile(zip_path) as zf:
@@ -66,7 +68,7 @@ def main(argv: list[str] | None = None) -> int:
                  "import importlib.metadata, json, subprocess; "
                  "pkg_ver = importlib.metadata.version('sim-ys'); "
                  f"info = json.loads(subprocess.check_output([r'{venv_cli}', 'info', '--json'], text=True)); "
-                 "assert info['core_version'] == pkg_ver == '0.3.2', (info['core_version'], pkg_ver); "
+                 f"assert info['core_version'] == pkg_ver == {expected_ver!r}, (info['core_version'], pkg_ver); "
                  f"subprocess.check_call([r'{venv_cli}', 'preflight', '--json', '--spec', 'user_config/template_mna/sim_spec.json'])"],
                 cwd=iso, env=env_clean, check=True,
             )

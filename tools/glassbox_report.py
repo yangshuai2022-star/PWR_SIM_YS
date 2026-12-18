@@ -97,6 +97,7 @@ def _resolve_inputs(target: Path, spec_path: Path | None = None) -> tuple[dict, 
             diagnoses.append((_read_json(dp), dp))
 
     spec = None
+    spec_dir: Path | None = None
     prov = summary.get("provenance") or {}
     candidate_spec = spec_path or (Path(prov["spec_path"]) if prov.get("spec_path") else None)
     if candidate_spec is not None:
@@ -105,7 +106,8 @@ def _resolve_inputs(target: Path, spec_path: Path | None = None) -> tuple[dict, 
             sp = (ROOT / sp).resolve()
         if sp.is_file():
             spec = _read_json(sp)
-    return summary, base, diagnoses, spec
+            spec_dir = sp.parent
+    return summary, base, diagnoses, spec, spec_dir
 
 
 def _resolve_artifact(raw: str, diag_path: Path) -> Path:
@@ -165,19 +167,28 @@ def _render_dsp_architecture_svg(spec: dict | None, config: dict | None) -> str:
     )
 
 
-def _topology_svg(summary: dict, spec: dict | None) -> str:
+def _resolve_config_path(summary: dict, spec: dict | None, base: Path) -> Path | None:
     prov = summary.get("provenance") or {}
     cfg_rel = prov.get("config_path") or ((spec or {}).get("runner") or {}).get("config_path")
+    if not cfg_rel:
+        return None
+    for anchor in (ROOT, base):
+        cand = Path(cfg_rel)
+        if not cand.is_absolute():
+            cand = (anchor / cand).resolve()
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _topology_svg(summary: dict, spec: dict | None, base: Path | None = None) -> str:
+    cfg_path = _resolve_config_path(summary, spec, base or ROOT)
     config = None
-    if cfg_rel:
-        cfg_path = Path(cfg_rel)
-        if not cfg_path.is_absolute():
-            cfg_path = (ROOT / cfg_path).resolve()
-        if cfg_path.is_file():
-            try:
-                config = _read_json(cfg_path)
-            except (OSError, ValueError):
-                config = None
+    if cfg_path is not None:
+        try:
+            config = _read_json(cfg_path)
+        except (OSError, ValueError):
+            config = None
     if isinstance(config, dict) and config.get("schema") == "sim_ys.mna_netlist.v1":
         try:
             root = render_mna_svg(config)
@@ -309,20 +320,146 @@ def _html_table(headers: tuple[str, ...], rows: list[tuple[object, ...]]) -> str
     return f"<table><thead><tr>{th}</tr></thead><tbody>{tr}</tbody></table>"
 
 
+def _discover_json_artifact(explicit: Path | str | None, filename: str, search_dirs: list[Path | None]) -> dict | None:
+    if explicit is not None:
+        p = Path(explicit).expanduser().resolve()
+        if p.is_file():
+            return _read_json(p)
+        return None
+    seen: set[Path] = set()
+    for d in search_dirs:
+        if d is None:
+            continue
+        cand = (d / filename).resolve()
+        if cand in seen:
+            continue
+        seen.add(cand)
+        if cand.is_file():
+            try:
+                return _read_json(cand)
+            except (OSError, ValueError):
+                return None
+    return None
+
+
+def _render_user_provenance_signoff(
+    *,
+    base: Path,
+    spec_dir: Path | None,
+    cfg_path: Path | None,
+    confirmation: dict | None,
+    ctrl_prov: dict | None,
+) -> str:
+    parts = ["<h3>User Code &amp; Parameter Provenance Sign-Off</h3>"]
+
+    # 1. Executed User Code
+    if ctrl_prov:
+        src_rows = [
+            (Path(u["path"]).name, u.get("lines", "—"), str(u.get("sha256", ""))[:16] + "…", u["path"])
+            for u in ctrl_prov.get("user_files", [])
+        ]
+        fn_rows = [
+            (f.get("role", "run"), f.get("symbol", ""), f"{Path(f['file']).name}:{f.get('line')}" if f.get("file") else "—")
+            for f in ctrl_prov.get("wrapped_functions", [])
+        ]
+        bin_info = ""
+        if ctrl_prov.get("plugin_binary"):
+            bin_sha = str(ctrl_prov.get("plugin_binary_sha256") or "")[:16]
+            bin_info = (
+                f"<p><strong>Compiled SIL Plugin:</strong> <code>{escape(Path(ctrl_prov['plugin_binary']).name)}</code> "
+                f"(<code>{escape(bin_sha)}…</code> · mode <code>{escape(str(ctrl_prov.get('mode', '')))}</code>)</p>"
+            )
+        parts.append("<h4>Executed User Code (Local Source)</h4>")
+        parts.append(bin_info)
+        if src_rows:
+            parts.append(_html_table(("User File", "Lines", "SHA-256 (prefix)", "Path"), src_rows))
+        if fn_rows:
+            parts.append(_html_table(("Role", "Symbol", "Source Location (file:line)"), fn_rows))
+    else:
+        hdr_cand = next(
+            (d / "02_user_controller.h" for d in (spec_dir, base) if d is not None and (d / "02_user_controller.h").is_file()),
+            None,
+        )
+        if hdr_cand is not None:
+            raw = hdr_cand.read_bytes()
+            hdr_sha = sha256(raw).hexdigest()[:16]
+            lines = len(raw.decode("utf-8", errors="replace").splitlines())
+            parts.append("<h4>Executed User Code (Local Control Law)</h4>")
+            parts.append(_html_table(
+                ("User File", "Lines", "SHA-256 (prefix)", "Path"),
+                [(hdr_cand.name, lines, f"{hdr_sha}…", str(hdr_cand))],
+            ))
+
+    # 2. Firmware Header Parameter Provenance (file:line)
+    fw_prov = (confirmation or {}).get("firmware_provenance") if isinstance(confirmation, dict) else None
+    if isinstance(fw_prov, dict) and fw_prov.get("mapped"):
+        fw_rows = []
+        for param, rec in sorted(fw_prov["mapped"].items()):
+            loc = f"{Path(rec['file']).name}:{rec['line']}" if rec.get("file") else "—"
+            fw_rows.append((param, rec.get("macro", ""), loc, rec.get("raw_expr", ""), f"{rec.get('value', 0):.6g}"))
+        parts.append("<h4>Firmware Header Parameter Provenance (file:line)</h4>")
+        parts.append(_html_table(("Sim Param", "Macro / Constant", "Source (file:line)", "Raw Expression", "SI Value"), fw_rows))
+        parts.append(
+            f"<p class='meta'>Unmapped constants: <code>{len(fw_prov.get('unmapped_constants', []))}</code> · "
+            f"Conflicts: <code>{len(fw_prov.get('conflicts', []))}</code></p>"
+        )
+
+    # 3. Parameter Source & Modeling Boundary Table
+    if isinstance(confirmation, dict) and confirmation.get("entries"):
+        p_rows = [
+            (e.get("param", ""), e.get("target", ""), e.get("display", e.get("value", "")), e.get("source", ""), e.get("formula", ""))
+            for e in confirmation["entries"]
+        ]
+        parts.append("<h4>Parameter Source &amp; Modeling Boundary</h4>")
+        parts.append(_html_table(("Parameter", "Netlist / DSP Target", "Value", "Source", "Derivation / Note"), p_rows))
+        if confirmation.get("warnings"):
+            items = "".join(f"<li>{escape(str(w))}</li>" for w in confirmation["warnings"])
+            parts.append(f"<div class='warn'><strong>Modeling Boundaries:</strong><ul>{items}</ul></div>")
+
+    # 4. Explicit Unverified Hardware / Bench Scope
+    parts.append(
+        "<div class='boundary' style='margin-top:.75rem;font-weight:400'>"
+        "<strong>Explicitly Unverified Hardware / Bench Scope (Requires Lab Sign-Off):</strong>"
+        "<ul style='margin:.35rem 0 0 1.1rem'>"
+        "<li>PCB layout parasitics, switching-node ringing, and conducted/radiated EMI.</li>"
+        "<li>Real magnetic core B-H saturation, proximity losses, and thermal rise.</li>"
+        "<li>Component tolerance extremes, gate-drive UVLO/desat thresholds, and high-voltage safety margin.</li>"
+        "</ul></div>"
+    )
+    return "".join(parts)
+
+
 def generate_glassbox_report(
     run_dir_or_summary: Path | str,
     *,
     out_html: Path | str | None = None,
     spec_path: Path | str | None = None,
+    confirmation_path: Path | str | None = None,
+    controller_provenance_path: Path | str | None = None,
 ) -> dict:
-    summary, base, diagnoses, spec = _resolve_inputs(
+    summary, base, diagnoses, spec, spec_dir = _resolve_inputs(
         Path(run_dir_or_summary), Path(spec_path) if spec_path else None
     )
     output = Path(out_html).resolve() if out_html else (base / "glassbox_signoff.html").resolve()
     prov = summary.get("provenance") or {}
+    cfg_path = _resolve_config_path(summary, spec, base)
+
+    plugin_dir: Path | None = None
+    if cfg_path is not None and cfg_path.is_file():
+        try:
+            cfg_doc = _read_json(cfg_path)
+            p_raw = ((cfg_doc.get("control") or {}).get("plugin_path")) if isinstance(cfg_doc, dict) else None
+            if isinstance(p_raw, str) and p_raw:
+                plugin_dir = Path(p_raw).expanduser().resolve().parent
+        except (OSError, ValueError):
+            plugin_dir = None
+
+    search_dirs = [base, spec_dir, cfg_path.parent if cfg_path else None, plugin_dir]
+    confirmation = _discover_json_artifact(confirmation_path, "param_confirmation.json", search_dirs)
+    ctrl_prov = _discover_json_artifact(controller_provenance_path, "controller_provenance.json", search_dirs)
 
     # Layer 1: Input & Provenance
-    topo_svg = _topology_svg(summary, spec)
+    topo_svg = _topology_svg(summary, spec, base)
     locked_rows = []
     for k, v in sorted((spec or {}).get("locked_hardware", {}).items()):
         if isinstance(v, dict):
@@ -337,6 +474,9 @@ def generate_glassbox_report(
     if summary.get("config_sha256"):
         file_rows.append(("config_payload", str(summary["config_sha256"])[:16] + "…"))
     prov_html = _html_table(("Source / Artifact", "SHA-256 (prefix)"), file_rows) if file_rows else "<p>Provenance hashes unavailable.</p>"
+    user_prov_html = _render_user_provenance_signoff(
+        base=base, spec_dir=spec_dir, cfg_path=cfg_path, confirmation=confirmation, ctrl_prov=ctrl_prov,
+    )
 
     # Layers 2 & 3 per scenario
     solver_rows: list[tuple[object, ...]] = []
@@ -497,6 +637,7 @@ code {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 
 {locked_html}
 <h3>File Provenance (SHA-256)</h3>
 {prov_html}
+{user_prov_html}
 <h3>DSP Execution Proof</h3>
 {_html_table(("Scenario", "ADC Samples", "Duty Updates", "ISR Overruns", "Trace Events"), exec_rows) if exec_rows else "<p>No DSP event trace stats found.</p>"}
 </div>
@@ -528,10 +669,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_target", type=Path, help="Run directory, matrix_summary.json, or diagnosis.json")
     parser.add_argument("--spec", type=Path, help="Optional sim_spec.json for topology/locked_hardware audit")
+    parser.add_argument("--confirmation", type=Path, help="Optional param_confirmation.json for parameter provenance")
+    parser.add_argument("--controller-provenance", type=Path, help="Optional controller_provenance.json for user C code sign-off")
     parser.add_argument("--out", type=Path, help="Output HTML report path (default: <run_dir>/glassbox_signoff.html)")
     args = parser.parse_args(argv)
     try:
-        result = generate_glassbox_report(args.run_target, out_html=args.out, spec_path=args.spec)
+        result = generate_glassbox_report(
+            args.run_target,
+            out_html=args.out,
+            spec_path=args.spec,
+            confirmation_path=args.confirmation,
+            controller_provenance_path=args.controller_provenance,
+        )
     except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
         print(f"glassbox_report failed: {exc}", file=sys.stderr)
         return 1

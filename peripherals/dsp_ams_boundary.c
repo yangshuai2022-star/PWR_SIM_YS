@@ -193,11 +193,18 @@ typedef struct {
     int in_low_excursion;
 } AmsMonitorState;
 
+#define SIM_AMS_REPLAY_RING_LEN 64u
+
 typedef struct {
-    uint64_t l2e_bitmap;
-    uint32_t fsm_state;
+    SimAmsDigitalOut out;
     int valid;
 } AmsSkewEntry;
+
+typedef struct {
+    SimAmsDigitalIn in;
+    int clock_domain;
+    int valid;
+} AmsReplayEntry;
 
 struct SimAmsSession {
     SimCircuit *ckt;
@@ -236,13 +243,20 @@ struct SimAmsSession {
     AmsSkewEntry pri_hist[SIM_AMS_MAX_SKEW_HISTORY];
     AmsSkewEntry shd_hist[SIM_AMS_MAX_SKEW_HISTORY];
     size_t skew_head;
+    AmsReplayEntry replay_ring[SIM_AMS_REPLAY_RING_LEN];
+    size_t replay_head;
+    size_t replay_count;
+    SimAmsDigitalIn last_core_in;
+    int last_clock_domain;
     unsigned consecutive_mismatch_cycles;
     double pending_mismatch_time_s;
     int64_t pending_mismatch_tick;
-    uint64_t pending_exp_l2e;
-    uint64_t pending_act_l2e;
-    uint32_t pending_exp_fsm;
-    uint32_t pending_act_fsm;
+    uint32_t pending_mismatch_fields;
+    int pending_mismatch_clock_domain;
+    int pending_mismatch_dac_index;
+    SimAmsDigitalIn pending_mismatch_input;
+    SimAmsDigitalOut pending_exp_out;
+    SimAmsDigitalOut pending_act_out;
 
     size_t num_irqs;
     AmsIrqDesc irqs[SIM_AMS_MAX_IRQS];
@@ -929,45 +943,107 @@ static void ams_build_digital_in(const SimAmsSession *ams, double t_s,
     }
 }
 
-static int ams_outputs_match(const SimAmsLockstepConfig *cfg,
-                             uint64_t l2e_a, uint32_t fsm_a,
-                             uint64_t l2e_b, uint32_t fsm_b)
+static uint32_t ams_compare_outputs(const SimAmsLockstepConfig *cfg,
+                                    size_t num_dacs,
+                                    const SimAmsDigitalOut *a,
+                                    const SimAmsDigitalOut *b,
+                                    int *out_dac_index)
 {
-    if (((l2e_a ^ l2e_b) & cfg->compare_l2e_mask) != 0ULL) return 0;
-    if (cfg->check_fsm_state && fsm_a != fsm_b) return 0;
-    return 1;
+    uint32_t mask = 0u;
+    int bad_dac = -1;
+    if (((a->l2e_bitmap ^ b->l2e_bitmap) & cfg->compare_l2e_mask) != 0ULL) {
+        mask |= SIM_AMS_MISMATCH_L2E;
+    }
+    if (cfg->check_fsm_state && a->debug_fsm_state != b->debug_fsm_state) {
+        mask |= SIM_AMS_MISMATCH_FSM;
+    }
+    if (cfg->check_sleep_bitmap && a->req_sleep_bitmap != b->req_sleep_bitmap) {
+        mask |= SIM_AMS_MISMATCH_SLEEP;
+    }
+    if (cfg->check_adc_soc_bitmap && a->req_adc_soc_bitmap != b->req_adc_soc_bitmap) {
+        mask |= SIM_AMS_MISMATCH_ADC_SOC;
+    }
+    if (cfg->check_dac_outputs) {
+        if (a->dac_update_bitmap != b->dac_update_bitmap) {
+            mask |= SIM_AMS_MISMATCH_DAC_UPDATE;
+        }
+        const double v_tol = (cfg->dac_v_tol > 0.0) ? cfg->dac_v_tol : 1e-9;
+        const double s_tol = (cfg->dac_slope_tol > 0.0) ? cfg->dac_slope_tol : 1e-6;
+        size_t n = (num_dacs > 0u && num_dacs <= SIM_AMS_MAX_DACS) ? num_dacs : SIM_AMS_MAX_DACS;
+        for (size_t k = 0u; k < n; ++k) {
+            uint32_t bit = (1u << (unsigned)k);
+            if (((a->dac_update_bitmap | b->dac_update_bitmap) & bit) != 0u) {
+                if (fabs(a->dac_v_base[k] - b->dac_v_base[k]) > v_tol) {
+                    mask |= SIM_AMS_MISMATCH_DAC_VBASE;
+                    if (bad_dac < 0) bad_dac = (int)k;
+                }
+                if (fabs(a->dac_slope_v_per_s[k] - b->dac_slope_v_per_s[k]) > s_tol) {
+                    mask |= SIM_AMS_MISMATCH_DAC_SLOPE;
+                    if (bad_dac < 0) bad_dac = (int)k;
+                }
+            }
+        }
+    }
+    if (out_dac_index != NULL) *out_dac_index = bad_dac;
+    return mask;
+}
+
+static void ams_dump_replay_jsonl(const SimAmsSession *ams, const char *path)
+{
+    if (path == NULL || path[0] == '\0') return;
+    FILE *fp = fopen(path, "w");
+    if (fp == NULL) return;
+    size_t count = ams->replay_count;
+    if (count > SIM_AMS_REPLAY_RING_LEN) count = SIM_AMS_REPLAY_RING_LEN;
+    size_t start = (ams->replay_head + SIM_AMS_REPLAY_RING_LEN - count) % SIM_AMS_REPLAY_RING_LEN;
+    for (size_t i = 0u; i < count; ++i) {
+        const AmsReplayEntry *e = &ams->replay_ring[(start + i) % SIM_AMS_REPLAY_RING_LEN];
+        if (!e->valid) continue;
+        fprintf(fp,
+                "{\"step\":%zu,\"time_s\":%.12e,\"delta_cycle\":%u,\"clock_domain\":%d,"
+                "\"reset_n\":%u,\"e2l_bitmap\":%llu,\"adc_valid_bitmap\":%u,"
+                "\"adc_eoc_pulse_bitmap\":%u,\"clk_sleeping_bitmap\":%u,\"adc_codes\":[",
+                i, e->in.time_s, (unsigned)e->in.delta_cycle, e->clock_domain,
+                (unsigned)e->in.reset_n, (unsigned long long)e->in.e2l_bitmap,
+                (unsigned)e->in.adc_valid_bitmap, (unsigned)e->in.adc_eoc_pulse_bitmap,
+                (unsigned)e->in.clk_sleeping_bitmap);
+        for (size_t a = 0u; a < SIM_AMS_MAX_ADCS; ++a) {
+            fprintf(fp, "%s%u", (a > 0u) ? "," : "", (unsigned)e->in.adc_codes[a]);
+        }
+        fprintf(fp, "]}\n");
+    }
+    fclose(fp);
 }
 
 static SimAmsStatus ams_verify_lockstep_cycle(SimAmsSession *ams, double t_now, int64_t tick_ref)
 {
     if (!ams->lockstep_enabled) return SIM_AMS_OK;
     const SimAmsLockstepConfig *cfg = &ams->lockstep_cfg;
-    const uint64_t pri_l2e = ams->last_core_out.l2e_bitmap;
-    const uint32_t pri_fsm = ams->last_core_out.debug_fsm_state;
-    const uint64_t shd_l2e = ams->last_shadow_out.l2e_bitmap;
-    const uint32_t shd_fsm = ams->last_shadow_out.debug_fsm_state;
+    const SimAmsDigitalOut *pri = &ams->last_core_out;
+    const SimAmsDigitalOut *shd = &ams->last_shadow_out;
 
     ams->lockstep_rep.total_checks++;
 
     size_t head = ams->skew_head;
-    ams->pri_hist[head] = (AmsSkewEntry){pri_l2e, pri_fsm, 1};
-    ams->shd_hist[head] = (AmsSkewEntry){shd_l2e, shd_fsm, 1};
+    ams->pri_hist[head].out = *pri;
+    ams->pri_hist[head].valid = 1;
+    ams->shd_hist[head].out = *shd;
+    ams->shd_hist[head].valid = 1;
     ams->skew_head = (head + 1u) % SIM_AMS_MAX_SKEW_HISTORY;
 
-    int matched = ams_outputs_match(cfg, pri_l2e, pri_fsm, shd_l2e, shd_fsm);
+    int bad_dac = -1;
+    uint32_t diff_mask = ams_compare_outputs(cfg, ams->num_dacs, pri, shd, &bad_dac);
+    int matched = (diff_mask == 0u);
     if (!matched && cfg->skew_tolerance_cycles > 0u) {
         for (unsigned k = 1u; k <= cfg->skew_tolerance_cycles; ++k) {
             size_t prev = (head + SIM_AMS_MAX_SKEW_HISTORY - k) % SIM_AMS_MAX_SKEW_HISTORY;
             if (ams->pri_hist[prev].valid &&
-                ams_outputs_match(cfg, ams->pri_hist[prev].l2e_bitmap,
-                                  ams->pri_hist[prev].fsm_state, shd_l2e, shd_fsm)) {
+                ams_compare_outputs(cfg, ams->num_dacs, &ams->pri_hist[prev].out, shd, NULL) == 0u) {
                 matched = 1;
                 break;
             }
             if (ams->shd_hist[prev].valid &&
-                ams_outputs_match(cfg, pri_l2e, pri_fsm,
-                                  ams->shd_hist[prev].l2e_bitmap,
-                                  ams->shd_hist[prev].fsm_state)) {
+                ams_compare_outputs(cfg, ams->num_dacs, pri, &ams->shd_hist[prev].out, NULL) == 0u) {
                 matched = 1;
                 break;
             }
@@ -982,10 +1058,12 @@ static SimAmsStatus ams_verify_lockstep_cycle(SimAmsSession *ams, double t_now, 
     if (ams->consecutive_mismatch_cycles == 0u) {
         ams->pending_mismatch_time_s = t_now;
         ams->pending_mismatch_tick = tick_ref;
-        ams->pending_exp_l2e = pri_l2e & cfg->compare_l2e_mask;
-        ams->pending_act_l2e = shd_l2e & cfg->compare_l2e_mask;
-        ams->pending_exp_fsm = pri_fsm;
-        ams->pending_act_fsm = shd_fsm;
+        ams->pending_mismatch_fields = diff_mask;
+        ams->pending_mismatch_clock_domain = ams->last_clock_domain;
+        ams->pending_mismatch_dac_index = bad_dac;
+        ams->pending_mismatch_input = ams->last_core_in;
+        ams->pending_exp_out = *pri;
+        ams->pending_act_out = *shd;
     }
     ams->consecutive_mismatch_cycles++;
     if (ams->consecutive_mismatch_cycles <= cfg->skew_tolerance_cycles) {
@@ -995,10 +1073,17 @@ static SimAmsStatus ams_verify_lockstep_cycle(SimAmsSession *ams, double t_now, 
     if (ams->lockstep_rep.mismatch_count == 0u) {
         ams->lockstep_rep.first_mismatch_time_s = ams->pending_mismatch_time_s;
         ams->lockstep_rep.first_mismatch_tick = ams->pending_mismatch_tick;
-        ams->lockstep_rep.expected_l2e = ams->pending_exp_l2e;
-        ams->lockstep_rep.actual_l2e = ams->pending_act_l2e;
-        ams->lockstep_rep.expected_fsm = ams->pending_exp_fsm;
-        ams->lockstep_rep.actual_fsm = ams->pending_act_fsm;
+        ams->lockstep_rep.expected_l2e = ams->pending_exp_out.l2e_bitmap & cfg->compare_l2e_mask;
+        ams->lockstep_rep.actual_l2e = ams->pending_act_out.l2e_bitmap & cfg->compare_l2e_mask;
+        ams->lockstep_rep.expected_fsm = ams->pending_exp_out.debug_fsm_state;
+        ams->lockstep_rep.actual_fsm = ams->pending_act_out.debug_fsm_state;
+        ams->lockstep_rep.first_mismatch_fields = ams->pending_mismatch_fields;
+        ams->lockstep_rep.first_mismatch_clock_domain = ams->pending_mismatch_clock_domain;
+        ams->lockstep_rep.first_mismatch_dac_index = ams->pending_mismatch_dac_index;
+        ams->lockstep_rep.first_mismatch_input = ams->pending_mismatch_input;
+        ams->lockstep_rep.first_mismatch_expected = ams->pending_exp_out;
+        ams->lockstep_rep.first_mismatch_actual = ams->pending_act_out;
+        ams_dump_replay_jsonl(ams, cfg->replay_out_path);
     }
     ams->lockstep_rep.mismatch_count++;
     if (cfg->abort_on_mismatch) {
@@ -1120,6 +1205,13 @@ static SimAmsStatus ams_advance_clock_domain_to_tick(SimAmsSession *ams, int d,
         if (ams->has_core && ams->core.step_clock != NULL) {
             SimAmsDigitalIn in;
             ams_build_digital_in(ams, edge_t, 0u, &in);
+            ams->last_core_in = in;
+            ams->last_clock_domain = d;
+            ams->replay_ring[ams->replay_head].in = in;
+            ams->replay_ring[ams->replay_head].clock_domain = d;
+            ams->replay_ring[ams->replay_head].valid = 1;
+            ams->replay_head = (ams->replay_head + 1u) % SIM_AMS_REPLAY_RING_LEN;
+            if (ams->replay_count < SIM_AMS_REPLAY_RING_LEN) ams->replay_count++;
             SimAmsDigitalOut next_out = ams->last_core_out;
             next_out.dac_update_bitmap = 0u;
             ams->core.step_clock(ams->core.ctx, d, &in, &next_out);

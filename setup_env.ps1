@@ -63,7 +63,7 @@ if ($CN) {
 & ".venv\Scripts\python.exe" -m pip install --no-build-isolation --no-deps -e .
 
 Write-Host "[4/4] Verifying Python stack & Windows x64 core binary (lib\sim_ys_core.dll) ..."
-& ".venv\Scripts\python.exe" -c "import numpy, pyqtgraph, PySide6; print('Python stack OK: numpy', numpy.__version__, '| PySide6', PySide6.__version__)"
+& ".venv\Scripts\python.exe" -c "import numpy, pyqtgraph, PySide6, jsonschema, pycparser; print('Python stack OK: numpy', numpy.__version__, '| PySide6', PySide6.__version__, '| jsonschema', jsonschema.__version__)"
 
 if (Test-Path "lib\sim_ys_core.dll") {
     & ".venv\Scripts\sim-ys.exe" info
@@ -73,6 +73,8 @@ if (Test-Path "lib\sim_ys_core.dll") {
     Write-Host ""
     Write-Host "Setup complete! Next steps:"
     Write-Host "  .venv\Scripts\sim-ys.exe preflight"
+    Write-Host "  .venv\Scripts\sim-ys.exe mcp doctor"
+    Write-Host "  .venv\Scripts\sim-ys.exe mcp config --client all"
     Write-Host "  .venv\Scripts\sim-ys.exe demo list"
     Write-Host "  .venv\Scripts\sim-ys-scope.exe <file.wfs>"
 } else {

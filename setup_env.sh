@@ -45,6 +45,14 @@ find_python310() {
             fi
         fi
     done
+    if command -v uv >/dev/null 2>&1; then
+        local uv_py=""
+        uv_py="$(uv python find 3.12 2>/dev/null || uv python find '>=3.10' 2>/dev/null || true)"
+        if [ -n "$uv_py" ] && "$uv_py" -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" >/dev/null 2>&1; then
+            echo "$uv_py"
+            return 0
+        fi
+    fi
     return 1
 }
 
@@ -110,7 +118,7 @@ else
 fi
 
 echo "--- Self-check ---"
-.venv/bin/python -c "import numpy, pyqtgraph, PySide6; print('Python stack OK: numpy', numpy.__version__, '| PySide6', PySide6.__version__)"
+.venv/bin/python -c "import numpy, pyqtgraph, PySide6, jsonschema, pycparser; print('Python stack OK: numpy', numpy.__version__, '| PySide6', PySide6.__version__, '| jsonschema', jsonschema.__version__)"
 .venv/bin/sim-ys info
 
 if [ -x "$ROOT_DIR/bin/buck_vmc_sim" ]; then
@@ -120,5 +128,7 @@ fi
 echo ""
 echo "Setup complete! Next steps:"
 echo "  .venv/bin/sim-ys preflight"
+echo "  .venv/bin/sim-ys mcp doctor"
+echo "  .venv/bin/sim-ys mcp config --client all"
 echo "  .venv/bin/sim-ys demo list"
 echo "  .venv/bin/sim-ys-scope <file.wfs>"

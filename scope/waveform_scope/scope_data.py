@@ -256,7 +256,11 @@ def make_signals(source, time, values):
 
 
 def read_source(source):
-    if source.path.suffix.lower() != ".npz":
+    suf = source.path.suffix.lower()
+    if suf == ".vcd":
+        from .vcd_loader import read_vcd
+        return read_vcd(source)
+    if suf != ".npz":
         return read_csv(source)
     with np.load(source.path, allow_pickle=False) as data:
         name, scale = time_field(data.files)
@@ -284,16 +288,18 @@ class Case:
     archive_generation: str | None = None
 
 
-FILE_SUFFIXES = (".wfs", ".csv", ".csv.gz", ".npz")
+FILE_SUFFIXES = (".wfs", ".csv", ".csv.gz", ".npz", ".vcd")
 
 
 def file_case(path):
     path = Path(path).expanduser().resolve()
     if not path.is_file() or not path.name.lower().endswith(FILE_SUFFIXES):
-        raise ValueError(f"请选择 WFS、CSV、CSV.GZ 或 NPZ 波形文件：{path}")
+        raise ValueError(f"请选择 WFS、CSV、CSV.GZ、NPZ 或 VCD 波形文件：{path}")
     if path.suffix.lower() == ".wfs":
         from .archive import archive_case
         return archive_case(path)
+    if path.suffix.lower() == ".vcd":
+        return Case(str(path), f"[VCD] {path.name}", [Source(path, "vcd", "VCD", step=True)])
     if path.suffix.lower() == ".csv":
         from .bode_view import is_fra_csv
         if is_fra_csv(path):
