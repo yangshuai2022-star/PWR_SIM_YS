@@ -88,8 +88,7 @@ if (Test-Path "lib\sim_ys_core.dll") {
     Write-Host "  .venv\Scripts\sim-ys.exe demo list"
     Write-Host "  .venv\Scripts\sim-ys-scope.exe <file.wfs>"
 } else {
-    Write-Warning "lib\sim_ys_core.dll is not bundled in git source checkout yet."
-    Write-Host "Download the Windows x64 release zip (PWR_SIM_YS_windows_x64.zip) from:"
-    Write-Host "  https://github.com/yangshuai2022-star/PWR_SIM_YS/releases"
-    Write-Host "and extract lib\sim_ys_core.dll, lib\sim_ys_core.lib, and bin\*.exe into this folder."
+    Write-Warning "Missing lib\sim_ys_core.dll. Check that this is a complete Windows x64 checkout or package."
+    Write-Host "Keep lib\ and bin\ from the same revision. Do not mix platform packages."
+    Write-Host "See DC\SETUP_GUIDE.md for recovery steps."
 }

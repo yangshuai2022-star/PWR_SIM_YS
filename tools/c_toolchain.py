@@ -19,6 +19,10 @@ class CCompiler:
     msvc: bool = False
 
 
+class CompilerNotFoundError(RuntimeError):
+    """No local compiler is available for source builds."""
+
+
 def detect_c_compiler() -> CCompiler:
     system = platform.system()
     windows = system == "Windows"
@@ -60,7 +64,7 @@ def detect_c_compiler() -> CCompiler:
         "Windows": "Open a Visual Studio Developer Command Prompt, or install Zig, LLVM, or MinGW-w64.",
         "Darwin": "Install Xcode Command Line Tools (xcode-select --install), LLVM, or Zig.",
     }.get(system, "Install GCC, Clang, or Zig.")
-    raise RuntimeError(f"No C compiler found. {install} Add it to PATH or set CC to its command.")
+    raise CompilerNotFoundError(f"No C compiler found. {install} Add it to PATH or set CC to its command.")
 
 
 def build_compile_command(

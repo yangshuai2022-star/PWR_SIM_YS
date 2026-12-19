@@ -627,9 +627,17 @@ def sim_inspect_window(wfs_path, t_start_s, t_stop_s, signals=None):
     selected = list(entries) if signals is None else signals
     missing = set(selected) - entries.keys()
     if missing:
-        raise ValueError(f"Unknown signals: {', '.join(sorted(missing))}")
+        preview = ", ".join(list(entries)[:16])
+        suffix = ", ..." if len(entries) > 16 else ""
+        raise ValueError(f"Unknown signals: {', '.join(sorted(missing))}. "
+                         f"Available IDs: {preview}{suffix}. Omit signals to inspect all channels.")
     if not any(t.size and t_start_s <= t[-1] and t_stop_s >= t[0] for t in axes.values()):
-        raise ValueError("Requested window is outside the archive")
+        spans = sorted({(t[0], t[-1]) for t in axes.values() if t.size})
+        if not spans:
+            raise ValueError("Archive has no time samples")
+        preview = ", ".join(f"[{start:.9g}, {stop:.9g}]" for start, stop in spans[:4])
+        suffix = ", ..." if len(spans) > 4 else ""
+        raise ValueError(f"Requested window is outside the archive. Axis ranges in seconds: {preview}{suffix}.")
     stats = {}
     for name in selected:
         entry = entries[name]
@@ -991,7 +999,7 @@ def _tool(handler, description, required, properties):
 TOOL_SCHEMAS = [
     _tool(sim_validate, "Validate simulation specs, user config, controller sample rate, and run fast physical dry-run preflight.",
           ["project_dir"], {**_PROJECT, "dry_run": {"type": "boolean"}}),
-    _tool(sim_run, "Run a single guarded scenario and return a compact diagnosis.v1.",
+    _tool(sim_run, "Run one sim_spec.json scenario by ID and return diagnosis.v1. User C projects need a compiler.",
           ["project_dir", "scenario_id"], {**_PROJECT, "scenario_id": _STRING, "out_dir": _STRING,
           "overrides": {"type": "object", "description": "Nested or dotted config assignments within tunable_surface."}}),
     _tool(sim_run_matrix, "Run scenarios in parallel, update the ledger and enforce the session budget.",
@@ -1002,12 +1010,12 @@ TOOL_SCHEMAS = [
           ["project_dir"], {"project_dir": _STRING, "mode": {"type": "string", "enum": ["complete_loop", "plant"]},
           "ctrl_json": _STRING, "target_fc_hz": _POSITIVE, "target_pm_deg": _POSITIVE,
           "auto_design": {"type": "boolean"}, "points": {"type": "integer", "minimum": 2}, "out_dir": _STRING}),
-    _tool(sim_inspect_window, "Measure waveform statistics, gate edges and DSP events in a time window in seconds.",
+    _tool(sim_inspect_window, "Read an existing .wfs without rerunning. Use seconds, e.g. 0.007 to 0.008 for 7–8 ms. Omit signals for all channels.",
           ["wfs_path", "t_start_s", "t_stop_s"], {"wfs_path": _STRING, "t_start_s": _NUMBER,
           "t_stop_s": _NUMBER, "signals": _STRINGS}),
     _tool(sim_compare, "Report verdict changes, assertion margin deltas, regressions and improvements.",
           ["run_a", "run_b"], {"run_a": _RUN, "run_b": _RUN, "ledger_path": _STRING}),
-    _tool(sim_pack_review, "Create a standalone HTML report for human simulation sign-off.",
+    _tool(sim_pack_review, "Build an HTML review from a run directory or summary. For a standalone .wfs use sim_inspect_window.",
           ["run_dir_or_summary"], {"run_dir_or_summary": {"type": ["string", "object"]}, "out_html": _STRING}),
     _tool(sim_compare_bench, "Compare simulation time traces or Bode response against bench CSV.",
           ["kind", "sim_path", "bench_csv"], {"kind": {"type": "string", "enum": ["time", "bode"]},

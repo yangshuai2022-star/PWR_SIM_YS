@@ -17,7 +17,7 @@ for _p in (ROOT, ROOT / "python", ROOT / "scope"):
         sys.path.insert(0, _s)
 
 from sim_ys import abi_version, find_core_library, version_string
-from tools.c_toolchain import detect_c_compiler
+from tools.c_toolchain import CompilerNotFoundError, detect_c_compiler
 from tools.mcu_adapter_preflight import preflight as mcu_preflight
 from tools import validate_mna_netlist
 from tools.validate_sim_spec import validate_sim_spec_file
@@ -82,18 +82,23 @@ def run_preflight(
         if not pkg_status[opt]:
             warnings.append(f"Optional package '{opt}' not installed (required for MCP/System SIL).")
 
-    cc_raw = detect_c_compiler()
+    try:
+        cc_raw = detect_c_compiler()
+    except CompilerNotFoundError:
+        cc_raw = None
+        warnings.append("No C99 compiler detected (OK for prebuilt runners; required for custom C plants/plugins).")
+    except RuntimeError as exc:
+        cc_raw = None
+        blockers.append(f"C compiler configuration: {exc}")
     cc = (
         {"command": list(cc_raw.command), "system": cc_raw.system, "msvc": cc_raw.msvc}
         if cc_raw is not None
         else None
     )
-    if cc is None:
-        warnings.append("No C99 compiler detected (OK for prebuilt runners; required for custom C plants/plugins).")
     core_lib = find_core_library(ROOT)
     core_info: dict[str, object] = {"library": str(core_lib) if core_lib else None, "abi_version": None, "version": None}
     if core_lib is None:
-        blockers.append("sim_ys_core shared library not found; run 'cmake -S . -B build_cmake && cmake --build build_cmake --parallel'.")
+        blockers.append("sim_ys_core shared library not found. Restore matching lib/ and bin/ for your platform (DC/SETUP_GUIDE.md) or build the core in a source checkout.")
     else:
         try:
             core_info["abi_version"] = abi_version(core_lib)

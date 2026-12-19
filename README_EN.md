@@ -2,11 +2,13 @@
 
 # PWR_SIM_YS
 
-**AI-First Millisecond C99 Power Electronics Simulator · Hardware-Faithful DSP Loop · Pro Waveform Scope · 3D Magnetics**
+**AI-native power electronics development and verification**
+
+Let your coding assistant run C control code, test operating conditions and trace failures to waveforms before board bring-up.
 
 [![Release](https://img.shields.io/badge/Release-v0.4.0-00b894?style=flat-square)](https://github.com/yangshuai2022-star/PWR_SIM_YS/releases/latest)
 [![Gitee Mirror](https://img.shields.io/badge/Gitee-China%20Mirror-c71d23?style=flat-square)](https://gitee.com/maileyang/PWR_SIM_YS)
-[![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square)](#30-second-quickstart)
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square)](DC/SETUP_GUIDE.md)
 [![Platform](https://img.shields.io/badge/Platform-macOS%20arm64%20%7C%20Windows%2011%20x64-1e293b?style=flat-square)](#platforms--licensing)
 [![License](https://img.shields.io/badge/License-Open--Core%20Non--Commercial-f59e0b?style=flat-square)](LICENSE)
 
@@ -16,73 +18,69 @@
 
 ---
 
-## Why PWR_SIM_YS?
+## Give this to your coding assistant
 
-Traditional GUI simulators (PLECS / SIMPLIS / Simulink / LTspice) were built for mouse clicks. **PWR_SIM_YS** is engineered from the ground up for **digital power engineers & AI Agents iterating together**:
+> Clone https://github.com/yangshuai2022-star/PWR_SIM_YS into a new directory. Follow AGENTS.md section 0 for headless setup and preflight. Run the prebuilt 48 V to 12 V Buck load step locally. Report minimum Vout at 5–7 ms, mean and peak-to-peak ripple at 7–8 ms, overlapping gate sample count, waveform path and replay commands. If blocked, give the failing step and error. Do not invent results or change client settings.
 
-- **Pure-C99 Millisecond Stiff Kernel**: Variable-step `TR-BDF2` + Sparse-LU `MNA-DAE` + Superdense-Time hybrid events + `POP` steady-state + `.ckpt` warm restart — executing your real C99 control code directly.
-- **Hardware-Faithful DSP Timing**: Models `PWM/PFM/Phase-Shift → ADC S+H/EOC → ISR Delay (5 µs) → ZERO Shadow Load → RED/FED Deadband → DAC+Slope/COMP+LEB/XBAR CBC·OST`, plus bounded host-side C2000 F28004x/F280039C SIL adapters.
-- **Pro-Grade Desktop Waveform Scope (Major `v0.4.0` Upgrade)**:
-  - **4 GiB RAM-First + Auto Spill-to-Disk** (Simulink-style memory buffer), ephemeral session auto-cleanup on close, and on-demand `Ctrl+S` `.wfs` archiving;
-  - **Declarative `scope_config.json` Protocol** + `sim-ys-scope` CLI so external simulations customize pages, panes, Y-axis locks, and math channels via JSON without touching Scope source code;
-  - **High-Contrast Amber Zoom Scrubber** (`Shift` + drag for 10× ultra-fine pan, `F9` hide/show), **default-hidden directory bar** (`F8`/`Ctrl+L`), **Zen Mode (`F11`)**, **Double-Click Pane Maximize (`Z`)**, **Per-Pane Y-Axis Lock**, **Horizontal Y1/Y2 Cursors (`H`)**, **On-Canvas Measurement HUD (`F7`)**, **Safe AST Math Channels (`Ctrl+M`: `vds * ids`, `moving_avg`, `rms_window`)**, **sin(x)/x reconstruction**, and **bilingual menus**.
-- **Integrated 3D Magnetic Co-Simulation**: OpenMagnetics/MAS 7-family real cores, `128³` zero-aliasing `2n-FFT` solver with distributed gaps, 3D-iGSE core loss, Litz/foil AC copper loss, and Dual-3D A/B compare inside Scope.
-- **AI-First Contracts & Zero-API-Key MCP Server**: `sim_spec.v1` hardware lockouts + `< 4 KB` `diagnosis.v1` causal reports + guided parametric topology compiler (SVG + confirmation card) + read-only C header import/drift audit + unmodified C controller `sil_abi` wrapper + 12-tool local `sim-ys-mcp` server with `BudgetGuard` & Glass-Box provenance sign-off.
+Use Codex, Claude Code or Cursor with local terminal access. The first run needs no C compiler or MCP registration. SIM_YS runs locally. Check the assistant's data settings before sharing any proprietary files.
 
----
+## Can one line of C turn a 12 V supply into a 9.19 V supply?
 
-## 30-Second Quickstart
+![Baseline and restored Buck traces overlap. A 20 percent duty cap drops the simulated output to 9.188 V.](DC/assets/buck_duty_limit.svg)
+
+We injected a 20% duty cap in a copy of the example. The input, plant and 11.8–12.2 V steady-state criterion stayed fixed for all three runs.
+
+| C controller | Steady duty | Mean at 7–8 ms | Verdict | Solver trust |
+| --- | ---: | ---: | --- | --- |
+| Baseline | 25.97% | 11.993 V | PASS | OK |
+| Injected limit | 20.00% | 9.188 V | FAIL_SPEC | DEGRADED |
+| Limit removed | 25.97% | 11.993 V | PASS | OK |
+
+An ideal Buck needs about 12 / 48 = 25% duty. The fault trace shows `duty_cmd` pinned at 20%. The convergence check passed, but the fault run still reported degraded solver trust. Treat 9.188 V as an observation from that run. If undervoltage persists after restoring the code, revisit the diagnosis.
+
+## Three experiments to replay
+
+| Question | Observation | Reproduce |
+| --- | --- | --- |
+| How far does Vout dip? | 4 Ω to 2 Ω at 5 ms. Minimum 11.422 V, steady ripple 102.6 mVpp. | [Prebuilt Buck](DC/SETUP_GUIDE.md#step) |
+| Can a regression test catch a C change? | Inject a duty cap, check the failed assertion, restore and rerun. | [Fault injection, C compiler required](DC/SETUP_GUIDE.md#fault) |
+| What does tuning cost? | An independent 240-point sweep shows higher phase margin and lower gain margin. | [FRA and transient replay](DC/SETUP_GUIDE.md#fra) |
+
+These simulations used a local Linux build of the v0.4.0 sources. The prebuilt example and editable C project use different controllers. Public binaries target the two platforms below. These observations do not establish hardware readiness.
+
+<details>
+<summary><strong>Run manually without an assistant</strong></summary>
 
 ```sh
-# 1. Clone repository (GitHub or Gitee China mirror)
 git clone https://github.com/yangshuai2022-star/PWR_SIM_YS.git
-# China mirror: git clone https://gitee.com/maileyang/PWR_SIM_YS.git
 cd PWR_SIM_YS
-
-# 2. One-click Python environment setup (auto-installs Python 3.12 if missing, creates .venv)
-./setup_env.sh               # macOS / Linux (add --cn for Tsinghua PyPI mirror)
-# .\setup_env.ps1            # Windows 11 x64 PowerShell (add -CN for China mirror)
-
-# 3. Run preflight, your first switching closed-loop demo, and launch Scope
-.venv/bin/sim-ys preflight
-.venv/bin/sim-ys demo run tidm_02022_multiphase_buck --scenario load_step
-.venv/bin/sim-ys scope --companion
 ```
 
-> **For AI Agents**: Point Claude Code / Codex / Cursor / Antigravity at this repo — [AGENTS.md](AGENTS.md) Section 0 instructs the agent to run `./setup_env.sh` and `sim-ys preflight` automatically on first run.
+Review the setup script first. Choose your platform and use a new filename if `step.wfs` already exists.
 
----
+**Windows 11 x64 · PowerShell**
 
-## 3-Minute AI Assistant Setup (Zero API Key · 100% Local · Model-Agnostic)
+```powershell
+.\setup_env.ps1 -Headless
+.\.venv\Scripts\sim-ys.exe preflight
+.\bin\buck_vmc_sim.exe --mode closed-loop --wfs-out step.wfs
+.\.venv\Scripts\sim-ys.exe analyze step.wfs --gate-pair pwm_h,pwm_l --channels vout_v,il_a --t-start 0.005 --t-stop 0.007 --json
+.\.venv\Scripts\sim-ys.exe analyze step.wfs --gate-pair pwm_h,pwm_l --channels vout_v,il_a --t-start 0.007 --t-stop 0.008 --json
+```
 
-- **Zero API Key · Zero Source Upload**: `PWR_SIM_YS` never requests an LLM API key and never uploads schematics, netlists, or firmware source code. Connect your trusted AI client (Claude Code / Cursor / Codex / Antigravity or any local/enterprise MCP host) over local `stdio` (`sim-ys mcp`); all simulations execute locally.
-- **No C Compiler Needed to Start**: Running MNA templates or the 15 TI reference demos from the precompiled Open-Core release requires **no C compiler** (CMake + C99 is needed only for custom C plants or SIL plugins).
+**macOS · Apple Silicon**
 
 ```sh
-# 1. Offline local self-check (Python, deps, core ABI, and MCP stdio handshake)
-.venv/bin/sim-ys mcp doctor
-
-# 2. Print ready-to-paste client configs (Windows: use .venv\Scripts\sim-ys.exe)
-.venv/bin/sim-ys mcp config --client all
-
-# 3. Safe dry-run preview and one-command merge into your client config (e.g. Cursor)
-.venv/bin/sim-ys mcp install --client cursor
-.venv/bin/sim-ys mcp install --client cursor --apply
+./setup_env.sh --headless
+.venv/bin/sim-ys preflight
+./bin/buck_vmc_sim --mode closed-loop --wfs-out step.wfs
+.venv/bin/sim-ys analyze step.wfs --gate-pair pwm_h,pwm_l --channels vout_v,il_a --t-start 0.005 --t-stop 0.007 --json
+.venv/bin/sim-ys analyze step.wfs --gate-pair pwm_h,pwm_l --channels vout_v,il_a --t-start 0.007 --t-stop 0.008 --json
 ```
 
-Once connected, open this folder in your AI assistant and paste:
+</details>
 
-```text
-Run a 100% local end-to-end verification using the local sim-ys MCP tools (do not fabricate any numbers):
-1. Call sim_validate on user_config/projects/demo_buck_48v12v;
-2. Call sim_run on nominal_load_step;
-3. Call sim_inspect_window on 0.007..0.00705 s to verify vout_v, shoot-through, and deadtime;
-4. Call sim_pack_review to generate an offline Glass-Box HTML sign-off report, and list the exact files, key metrics, and solver health.
-```
-
-See [`mcp/sim_ys_mcp/README.md`](mcp/sim_ys_mcp/README.md) for full MCP tool and client details.
-
----
+[Setup and troubleshooting (Chinese)](DC/SETUP_GUIDE.md) · [MCP](DC/SETUP_GUIDE.md#mcp) · [Report a first-run issue using redacted public demo data only](https://github.com/yangshuai2022-star/PWR_SIM_YS/issues/new?title=%5BFirst%20run%5D%20&body=OS%20%2F%20CPU%20%2F%20Python%3A%20%0AGit%20SHA%20or%20package%3A%20%0AAgent%20%2B%20CLI%20or%20MCP%3A%20%0ALast%20successful%20step%3A%20%0AFirst%20failed%20command%20and%20error%20%28redacted%29%3A%20%0ARetry%20result%20%2F%20elapsed%20time%3A%20%0A%0A%E8%AF%B7%E4%BB%85%E7%94%A8%E5%85%AC%E5%BC%80%E7%A4%BA%E4%BE%8B%E5%A4%8D%E7%8E%B0%EF%BC%8C%E5%88%A0%E9%99%A4%E7%A7%81%E6%9C%89%E8%B7%AF%E5%BE%84%E3%80%81%E5%AF%86%E9%92%A5%E5%92%8C%E5%AE%A2%E6%88%B7%E6%95%B0%E6%8D%AE%E3%80%82%20Public%20demo%20only.%20Remove%20secrets%20and%20private%20data.)
 
 ## What's New in `v0.4.0`
 
@@ -109,14 +107,16 @@ flowchart LR
 
 ---
 
-## Measured Benchmarks & Visual Proof
+## Simulation results and reference designs
 
 ### 1. 48 V → 12 V Sync Buck + 240-Point Virtual FRA Auto-Tuning
 
-| Case | Steady `Vout` / Ripple `p2p` | Crossover `Fc` | Phase Margin `PM` | Gain Margin `GM` | 240-pt FRA Time & Checks |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Baseline `2P2Z`** | `11.994 V` / `102.8 mV` | `3.43 kHz` | `38.51°` | `16.67 dB` | `5.68 s` · `REVIEW_PM` |
-| **Auto-Tuned `3P3Z`** | `11.994 V` / `102.7 mV` | **`5.00 kHz`** | **`54.93°`** | **`7.31 dB`** | **`5.60 s` · `PASS`** (0 shoot-through / 0 ISR overruns) |
+| Controller | Min Vout, 5–7 ms | Peak IL, 0–8 ms | Crossover | Phase margin | Gain margin | Sweep status |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 2P2Z | 11.422 V | 9.894 A | 3.431 kHz | 38.51° | 18.55 dB | REVIEW_PM |
+| 3P3Z | 11.622 V | 9.119 A | 5.006 kHz | 55.08° | 7.90 dB | PASS |
+
+Tuning reduced the voltage dip by 0.200 V and cost 10.65 dB of gain margin. Check the new sweep against your project limits. The screenshots below illustrate earlier runs.
 
 ![Buck VMC Open-Loop vs Baseline 2P2Z vs Auto-Tuned 3P3Z Waveforms](DC/assets/buck_vmc_waveforms.png)
 
@@ -124,7 +124,9 @@ flowchart LR
 
 ---
 
-### 2. 15 Runnable Reference Power Demos (28 Preset Scenarios)
+### 2. 15 reference designs with 28 preset scenarios
+
+Activate the virtual environment first. Native demos may require CMake and a C compiler.
 
 Covering **Buck VMC/PCMC, 4-Phase Coupled Buck, PSFB, LLC, CLLLC, DAB (SPS/EPS), Series-Resonant DAB, 2-Stage OBC, Vienna, T-Type 3-Level, ANPC, Single-Phase LCL Grid Inverter, Solar MPPT, and Bidirectional Battery Formation**. [Full Demo Catalog](DC/TI_REFERENCE_DEMOS.md)
 
@@ -268,7 +270,7 @@ sim-ys demo verify
 | Platform | Status | How to Run |
 | :--- | :--- | :--- |
 | **macOS Apple Silicon (`arm64`)** | Ready out of the box | Bundled sanitized `lib/libsim_ys_core.dylib`, `lib/libsim_ys_abm.a`, and `bin/*` (also in Releases) |
-| **Windows 11 x64 (`x86_64`)** | Supported | Run `.\setup_env.ps1` and extract `PWR_SIM_YS_windows_x64.zip` from [Releases](https://github.com/yangshuai2022-star/PWR_SIM_YS/releases) into the repo root |
+| **Windows 11 x64** | Supported | Clone the full repository and run `.\setup_env.ps1 -Headless`. Keep `bin/` and `lib/` at the same revision. |
 
 - **Open-Source Shell**: `peripherals/`, `devices/`, `control/`, `power_control_tools/`, `scope/`, `tools/`, `mcp/`, `mcu_adapters/`, and `topologies/` are fully open source.
 - **Licensing ([LICENSE](LICENSE) / [CORE_BINARY_LICENSE.md](CORE_BINARY_LICENSE.md))**: Free for personal learning, academic research, teaching, and internal enterprise evaluation/PoC/benchmarking. Commercial product delivery, production toolchains, or redistribution require prior written authorization. Reverse engineering of `sim_ys_core` is strictly prohibited.
