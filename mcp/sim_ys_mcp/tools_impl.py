@@ -286,6 +286,58 @@ def _override_assignments(spec, overrides):
     return assignments, None
 
 
+def _register_mcp_run(label, target, diag, diag_path, out_dir):
+    try:
+        from tools.run_registry import register_run
+
+        wfs_path = None
+        if isinstance(diag, dict):
+            wfs_cand = (
+                (diag.get("artifacts") or {}).get("wfs_path")
+                or (diag.get("artifacts") or {}).get("wfs")
+                or diag.get("wfs_path")
+            )
+            if wfs_cand and Path(wfs_cand).is_file():
+                wfs_path = Path(wfs_cand)
+            if wfs_path is None and isinstance(diag.get("scenarios"), list):
+                for sc in diag["scenarios"]:
+                    sc_wfs = (sc or {}).get("wfs_path")
+                    if sc_wfs and Path(sc_wfs).is_file():
+                        wfs_path = Path(sc_wfs)
+                        break
+        if wfs_path is None and out_dir is not None:
+            out_p = Path(out_dir)
+            if out_p.is_dir():
+                found = sorted(out_p.rglob("*.wfs"))
+                if found:
+                    wfs_path = found[0]
+        register_run(
+            label=label,
+            target=target,
+            wfs_path=wfs_path,
+            diagnosis_path=diag_path,
+            run_dir=out_dir,
+            verdict=diag.get("verdict") if isinstance(diag, dict) else None,
+            solver_trust=((diag.get("solver_trust") or {}).get("status") if isinstance(diag, dict) else None),
+        )
+    except OSError:
+        pass
+
+
+def _mcp_poka_error(code, message, *, offending_field=None, fix_cmd=None, details=None):
+    from tools.agent_guardrails import poka_yoke_error
+
+    err = poka_yoke_error(
+        code,
+        message,
+        offending_field=offending_field,
+        fix_cmd=fix_cmd,
+        details=details,
+    )
+    err["status"] = "INVALID"
+    return err
+
+
 def sim_run(project_dir, scenario_id, overrides=None, spec_path=None, out_dir=None):
     """Run one scenario with validated, run-local config overrides."""
     project = _path(project_dir)
@@ -307,7 +359,10 @@ def sim_run(project_dir, scenario_id, overrides=None, spec_path=None, out_dir=No
     run_id = uuid4().hex
     output = _output_dir(project, out_dir, run_id)
     summary = _run_matrix(spec, output, output / "ledger.jsonl", run_id, scenarios=[scenario_id], workers=1)
-    return _read_json(Path(summary["scenarios"][0]["diagnosis_path"]))
+    diag_path = Path(summary["scenarios"][0]["diagnosis_path"])
+    diag = _read_json(diag_path)
+    _register_mcp_run(scenario_id, project, diag, diag_path, output)
+    return diag
 
 
 class BudgetGuard:
@@ -476,6 +531,13 @@ def sim_run_matrix(project_dir, spec_path=None, scenarios=None, workers=None, ou
         output = _output_dir(project, out_dir, run_id)
         summary = _run_matrix(spec, output, ledger, run_id, scenarios=scenarios, workers=workers)
         report = guard.record(state, summary, snapshot)
+    _register_mcp_run(
+        f"matrix:{session_id or 'default'}",
+        project,
+        summary,
+        output / "matrix_summary.json",
+        output,
+    )
     return {**summary, "budget": report, "summary_path": str(output / "matrix_summary.json"),
             "ledger_path": str(ledger)}
 
@@ -609,11 +671,26 @@ def _window_gate_pair(entries, axes, data, start, stop):
             values = find(t_h[span], gate[span] > 0.5)
             edges[f"{tag}_{transition}_s"] = values
     rises = edges["h_rise_s"]
-    report.update(edges={name: times.tolist() for name, times in edges.items()}, h_rising_edges=len(rises),
+    max_edges = 32
+    capped_edges = {}
+    total_edges = {}
+    edges_truncated = False
+    for name, times in edges.items():
+        total_edges[name] = len(times)
+        if len(times) > max_edges:
+            edges_truncated = True
+            idx = np.unique(np.linspace(0, len(times) - 1, max_edges).round().astype(int))
+            capped_edges[name] = times[idx].tolist()
+        else:
+            capped_edges[name] = times.tolist()
+    report.update(edges=capped_edges, h_rising_edges=len(rises),
                   switching_freq_hz=(len(rises) - 1) / (rises[-1] - rises[0])
                   if len(rises) > 1 and rises[-1] > rises[0] else None,
                   min_deadtime_red_ns=analyze_wfs._min_deadtime_ns(edges["l_fall_s"], edges["h_rise_s"]),
                   min_deadtime_fed_ns=analyze_wfs._min_deadtime_ns(edges["h_fall_s"], edges["l_rise_s"]))
+    if edges_truncated:
+        report["edges_truncated"] = True
+        report["total_edges"] = total_edges
     return report
 
 
@@ -621,7 +698,14 @@ def sim_inspect_window(wfs_path, t_start_s, t_stop_s, signals=None):
     """Measure a waveform window with bounded endpoints and no raw sample arrays."""
     if not all(math.isfinite(t) for t in (t_start_s, t_stop_s)) or t_start_s >= t_stop_s:
         raise ValueError("Require finite t_start_s < t_stop_s")
-    path = _path(wfs_path)
+    if isinstance(wfs_path, str) and (
+        wfs_path.strip().startswith(("run:", "@")) or wfs_path.strip() in ("latest", "prev")
+    ):
+        from tools.agent_context import _resolve_wfs_path
+
+        path = _resolve_wfs_path(wfs_path)
+    else:
+        path = _path(wfs_path)
     manifest, axes, data = analyze_wfs._load_wfs(path)
     entries = {entry["id"]: entry for entry in manifest["signals"]}
     selected = list(entries) if signals is None else signals
@@ -654,12 +738,20 @@ def sim_inspect_window(wfs_path, t_start_s, t_stop_s, signals=None):
         stats[name]["max_abs_slew"] = float(np.max(np.abs(dy[positive] / dt[positive]))) if np.any(positive) else None
 
     trace = _trace(path, manifest)
-    events = [event for event in trace.get("events", []) if event.get("t_s") is not None
-              and event["t_s"] <= t_stop_s and event.get("t_stop_s", event["t_s"]) >= t_start_s]
-    return {"wfs_path": str(path), "t_start_s": t_start_s, "t_stop_s": t_stop_s, "signals": stats,
-            "gate_pair": _window_gate_pair(entries, axes, data, t_start_s, t_stop_s),
-            "events": sorted(events, key=lambda event: event["t_s"]),
-            "dropped_events": trace.get("stats", {}).get("dropped_events", 0)}
+    events = sorted(
+        (event for event in trace.get("events", []) if event.get("t_s") is not None
+         and event["t_s"] <= t_stop_s and event.get("t_stop_s", event["t_s"]) >= t_start_s),
+        key=lambda event: event["t_s"],
+    )
+    max_events = 32
+    result = {"wfs_path": str(path), "t_start_s": t_start_s, "t_stop_s": t_stop_s, "signals": stats,
+              "gate_pair": _window_gate_pair(entries, axes, data, t_start_s, t_stop_s),
+              "events": events[:max_events],
+              "dropped_events": trace.get("stats", {}).get("dropped_events", 0)}
+    if len(events) > max_events:
+        result["events_truncated"] = True
+        result["total_events_in_window"] = len(events)
+    return result
 
 
 def _artifact_path(path, base):
@@ -982,8 +1074,81 @@ def sim_wrap_controller(
         return {"status": "INVALID", "message": str(exc)}
 
 
+def sim_afe_stress_hunt(out_dir=None, runner=None, mux_glitch_v=None, mux_settle_ns=None,
+                        leb_ns=None, min_pw_ns=None, ota_rec_ns=None,
+                        leb_jitter_ns=15.0, debounce_ns=150.0):
+    from tools import sim_stress_hunt as ssh
+    runner_path = Path(runner).resolve() if runner else ssh._default_runner()
+    out_path = Path(out_dir).resolve() if out_dir else (ROOT / "runs" / "afe_stress_hunt")
+    try:
+        report = ssh.run_stress_hunt(
+            runner=runner_path,
+            out_dir=out_path,
+            mux_glitches=[float(x) for x in (mux_glitch_v or [0.3, 0.8, 1.2])],
+            mux_settles_ns=[float(x) for x in (mux_settle_ns or [100.0, 300.0, 600.0])],
+            leb_windows_ns=[float(x) for x in (leb_ns or [100.0, 150.0, 195.0])],
+            min_pws_ns=[float(x) for x in (min_pw_ns or [20.0, 45.0])],
+            ota_recs_ns=[float(x) for x in (ota_rec_ns or [500.0, 2500.0, 5500.0])],
+            leb_jitter_ns=float(leb_jitter_ns),
+            debounce_ns=float(debounce_ns),
+        )
+    except (FileNotFoundError, ValueError, subprocess.SubprocessError) as exc:
+        return {"status": "INVALID", "error": str(exc)}
+    return {
+        "status": "OK",
+        "schema": report["schema"],
+        "summary": report["summary"],
+        "boundaries": report["boundaries"],
+        "artifacts": report["artifacts"],
+    }
+
+
+def sim_sv_rtl_lockstep(template_dir=None, target="run-prot", cycles=None):
+    import re as _re
+    import shutil as _shutil
+
+    allowed = {"lint-prot", "run-prot", "run-ams"}
+    if target not in allowed:
+        return {"status": "INVALID", "error": f"Unsupported target: {target}"}
+    tdir = Path(template_dir).resolve() if template_dir else (ROOT / "user_config" / "template_sv_rtl")
+    if not (tdir / "Makefile").is_file():
+        return {"status": "INVALID", "error": f"Makefile not found in {tdir}"}
+    env = os.environ.copy()
+    path_parts = ["/opt/homebrew/bin", "/usr/local/bin", env.get("PATH", "")]
+    env["PATH"] = os.pathsep.join(p for p in path_parts if p)
+    if _shutil.which("verilator", path=env["PATH"]) is None:
+        return {"status": "INVALID", "error": "verilator not found in PATH"}
+    cmd = ["make", "-C", str(tdir), target]
+    if cycles is not None and target == "run-prot":
+        cmd.append(f"CYCLES={int(cycles)}")
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"status": "INVALID", "error": str(exc)}
+    metrics = {}
+    for key in ("CYCLES", "MISMATCH_COUNT", "SVA_FAIL_COUNT", "mismatches", "violations"):
+        m = _re.search(rf"\b{key}=(\d+)", proc.stdout)
+        if m:
+            metrics[key] = int(m.group(1))
+    ok = (proc.returncode == 0
+          and metrics.get("MISMATCH_COUNT", 0) == 0
+          and metrics.get("SVA_FAIL_COUNT", 0) == 0
+          and metrics.get("mismatches", 0) == 0
+          and metrics.get("violations", 0) == 0)
+    return {
+        "status": "OK" if ok else "INVALID",
+        "target": target,
+        "template_dir": str(tdir),
+        "returncode": proc.returncode,
+        "metrics": metrics,
+        "stdout_tail": proc.stdout[-1200:],
+        "stderr_tail": proc.stderr[-800:],
+    }
+
+
 _STRING = {"type": "string", "minLength": 1}
 _NUMBER = {"type": "number"}
+_NUMBERS = {"type": "array", "items": _NUMBER, "minItems": 1}
 _POSITIVE = {"type": "number", "exclusiveMinimum": 0}
 _STRINGS = {"type": "array", "items": _STRING}
 _PROJECT = {"project_dir": _STRING, "spec_path": _STRING}
@@ -994,6 +1159,273 @@ def _tool(handler, description, required, properties):
     return {"name": handler.__name__, "description": description,
             "inputSchema": {"type": "object", "required": required, "properties": properties,
                             "additionalProperties": False}}
+
+
+def sim_exp_create(title, loop_type, netlist_path, goal="", acceptance_spec=None,
+                   opt_scenarios=None, holdout_scenarios=None, locked_hardware=None, budget=None):
+    from tools.experiment_lab import experiment_create
+    return experiment_create(
+        title, loop_type, netlist_path, goal=goal, acceptance_spec=acceptance_spec,
+        opt_scenarios=opt_scenarios, holdout_scenarios=holdout_scenarios,
+        locked_hardware=locked_hardware, budget=budget,
+    )
+
+
+def sim_exp_fork(exp_id, branch_id, parent_id=None, intervention=None, hypothesis=""):
+    from tools.experiment_lab import experiment_fork
+    return experiment_fork(exp_id, branch_id, parent_id=parent_id, intervention=intervention, hypothesis=hypothesis)
+
+
+def sim_exp_evaluate(exp_id, branch_id, include_holdout=True, t_stop_s=None):
+    from tools.experiment_lab import verification_evaluate
+    return verification_evaluate(exp_id, branch_id, include_holdout=include_holdout, t_stop_s=t_stop_s)
+
+
+def sim_exp_compare(exp_id, branch_ids=None):
+    from tools.experiment_lab import experiment_compare
+    return experiment_compare(exp_id, branch_ids=branch_ids)
+
+
+def sim_exp_archive(exp_id, domain="general", root_cause="UNKNOWN", fix_summary="", tags=None):
+    from tools.experiment_lab import experiment_archive
+    return experiment_archive(exp_id, domain=domain, root_cause=root_cause, fix_summary=fix_summary, tags=tags)
+
+
+def sim_time_travel_fork(netlist_path, t_fork_s, t_stop_s, branches, timeline_dir=None, write_wfs=False):
+    from tools.time_travel import fork_from_time
+    return fork_from_time(netlist_path, t_fork_s, t_stop_s, branches, timeline_dir=timeline_dir, write_wfs=write_wfs)
+
+
+def sim_counterfactual_ablate(netlist_path, t_start_s, t_stop_s, target_signal,
+                              target_metric="p2p", pre_cycles=10, f_sw_hz=100e3, out_dir=None):
+    from tools.counterfactual_lab import run_counterfactual_ablation
+    return run_counterfactual_ablation(
+        netlist_path, t_start_s, t_stop_s, target_signal, target_metric=target_metric,
+        pre_cycles=pre_cycles, f_sw_hz=f_sw_hz, out_dir=out_dir,
+    )
+
+
+def sim_adversarial_hunt(netlist_path, param_bounds, failure_spec,
+                         t_fork_s=None, t_stop_s=None, n_initial=16, n_refine=10, out_dir=None):
+    from tools.adversarial_hunt import hunt_worst_case
+    return hunt_worst_case(
+        netlist_path, param_bounds, failure_spec, t_fork_s=t_fork_s, t_stop_s=t_stop_s,
+        n_initial=n_initial, n_refine=n_refine, out_dir=out_dir,
+    )
+
+
+def sim_inverse_design(netlist_path, design_vars, objectives, constraints=None,
+                       locked_hardware=None, pop_size=10, generations=2, t_fork_s=None, t_stop_s=None):
+    from tools.inverse_design import run_inverse_design
+    return run_inverse_design(
+        netlist_path, design_vars, objectives, constraints=constraints,
+        locked_hardware=locked_hardware, pop_size=pop_size, generations=generations,
+        t_fork_s=t_fork_s, t_stop_s=t_stop_s,
+    )
+
+
+def sim_schematic_audit(kicad_net=None, netlist_json=None, bom_csv=None, firmware_headers=None, vref_v=3.3, out_dir=None):
+    from tools.schematic_audit import audit_schematic
+    return audit_schematic(
+        kicad_net=kicad_net, netlist_json=netlist_json, bom_csv=bom_csv,
+        firmware_headers=firmware_headers, vref_v=vref_v, out_dir=out_dir,
+    )
+
+
+def sim_auto_calibrate(netlist_path, bench_csv, params_to_fit, signal_col,
+                       sim_signal=None, holdout_csv=None, max_nfev=10):
+    from tools.auto_calibrate import calibrate_model
+    return calibrate_model(
+        netlist_path, bench_csv, params_to_fit, signal_col,
+        sim_signal=sim_signal, holdout_csv=holdout_csv, max_nfev=max_nfev,
+    )
+
+
+def sim_knowledge_search(query="", domain=None, tags=None, limit=10):
+    from tools.knowledge_base import search_cases
+    return search_cases(query=query, domain=domain, tags=tags, limit=limit)
+
+
+def sim_autonomous_research(preset="buck_tuning", netlist_path=None,
+                            adversarial_evals=6, out_dir=None):
+    from tools.autonomous_research import run_buck_tuning_study, run_overnight_study
+    if preset == "buck_tuning":
+        kw = {"adversarial_evals": adversarial_evals, "out_dir": out_dir}
+        if netlist_path:
+            kw["netlist_path"] = netlist_path
+        return run_buck_tuning_study(**kw)
+    return run_overnight_study({"netlist": netlist_path, "preset": preset}, out_dir=out_dir)
+
+
+def sim_research_center(action, title=None, loop_type="research", netlist=None,
+                        goal="", task_id=None, params=None):
+    from tools import research_center as rc_mod
+    if action == "enqueue":
+        return rc_mod.enqueue(title or "Research Task", loop_type, netlist, goal=goal, params=params)
+    if action == "list":
+        return {"tasks": rc_mod.list_tasks()}
+    if action == "status":
+        return rc_mod.status()
+    if action == "run_next":
+        return {"task": rc_mod.run_next()}
+    if action == "run_all":
+        return {"tasks": rc_mod.run_all()}
+    if action == "pause":
+        return rc_mod.pause(task_id)
+    if action == "resume":
+        return rc_mod.resume(task_id)
+    if action == "report":
+        return rc_mod.get_report(task_id)
+    return {"status": "INVALID", "error": f"Unknown research_center action: {action}"}
+
+
+def sim_brief(target, max_bytes=3500):
+    """L0 progressive context: verdict, solver trust, crime scene, ranked ROIs, and next steps."""
+    from tools.agent_context import build_brief
+
+    try:
+        return build_brief(target, max_bytes=int(max_bytes))
+    except (ValueError, FileNotFoundError) as exc:
+        code = "UNKNOWN_HANDLE" if "handle" in str(exc).lower() else "INVALID_TARGET"
+        return _mcp_poka_error(code, str(exc), offending_field="target", fix_cmd="Call sim_runs() to list available run handles.")
+
+
+def _render_card_subprocess(target, out_png, *, roi=None, t_start_s=None, t_stop_s=None,
+                            signals=None, width=960, height=540):
+    """Run Qt offscreen card rendering in a dedicated subprocess so Qt always owns the main thread."""
+    cmd = [
+        sys.executable,
+        str(ROOT / "tools" / "diagnostic_card.py"),
+        str(target),
+        "--out",
+        str(out_png),
+        "--width",
+        str(int(width)),
+        "--height",
+        str(int(height)),
+    ]
+    if roi:
+        cmd.extend(["--roi", str(roi)])
+    if t_start_s is not None and t_stop_s is not None:
+        cmd.extend(["--window", f"{float(t_start_s)},{float(t_stop_s)}"])
+    if signals:
+        cmd.extend(["--signals", ",".join(str(s) for s in signals)])
+    env = os.environ.copy()
+    env.setdefault("QT_QPA_PLATFORM", "offscreen")
+    py_paths = [str(ROOT), str(ROOT / "scope")]
+    if existing := env.get("PYTHONPATH"):
+        py_paths.append(existing)
+    env["PYTHONPATH"] = os.pathsep.join(py_paths)
+    proc = subprocess.run(cmd, cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=60)
+    if proc.returncode != 0:
+        msg = (proc.stderr or proc.stdout).strip().splitlines()
+        detail = msg[-1] if msg else f"exit {proc.returncode}"
+        raise ValueError(f"Card render failed: {detail}")
+    return json.loads(proc.stdout)
+
+
+def sim_inspect_roi(target, roi=None, t_start_s=None, t_stop_s=None, signals=None,
+                    include_trends=True, include_sketch=True, render_card_path=None, max_bytes=4096):
+    """L1 progressive context: ROI stats, gate summary, cycle trends, sparklines, and <=16 events."""
+    from tools.agent_context import build_inspect, enforce_budget
+
+    try:
+        doc = build_inspect(
+            target,
+            roi=roi,
+            t_start_s=t_start_s,
+            t_stop_s=t_stop_s,
+            signals_req=signals,
+            include_trends=bool(include_trends),
+            include_sketch=bool(include_sketch),
+            render_card=None,
+            max_bytes=int(max_bytes),
+        )
+        if render_card_path is not None:
+            card_meta = _render_card_subprocess(
+                doc.get("wfs_path", target),
+                render_card_path,
+                roi=doc.get("roi"),
+                t_start_s=doc.get("t_start_s"),
+                t_stop_s=doc.get("t_stop_s"),
+                signals=signals,
+            )
+            doc["card"] = {
+                "path": card_meta["card_path"],
+                "width": card_meta["width"],
+                "height": card_meta["height"],
+                "bytes": card_meta["bytes"],
+                "panel3_mode": card_meta["panel3_mode"],
+            }
+            doc.pop("_budget", None)
+            doc = enforce_budget(
+                doc,
+                int(max_bytes),
+                trim_order=("events", "cycle_trends", "sketches", "gate_pair"),
+            )
+        return doc
+    except (ValueError, FileNotFoundError) as exc:
+        code = "UNKNOWN_HANDLE" if "handle" in str(exc).lower() else "INVALID_TARGET"
+        return _mcp_poka_error(code, str(exc), offending_field="target", fix_cmd="Call sim_brief(target) to inspect valid ROIs and signals.")
+
+
+def sim_slice(target, roi=None, t_start_s=None, t_stop_s=None, cycle_at_s=None,
+              signals=None, points=64, max_bytes=6144):
+    """L2 progressive context: peak-preserving downsampled columnar waveform slice."""
+    from tools.agent_context import build_slice
+
+    try:
+        return build_slice(
+            target,
+            roi=roi,
+            t_start_s=t_start_s,
+            t_stop_s=t_stop_s,
+            cycle_at_s=cycle_at_s,
+            signals_req=signals,
+            points=int(points),
+            max_bytes=int(max_bytes),
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        code = "UNKNOWN_HANDLE" if "handle" in str(exc).lower() else "INVALID_TARGET"
+        return _mcp_poka_error(code, str(exc), offending_field="target", fix_cmd="Call sim_brief(target) to inspect valid ROIs and signals.")
+
+
+def sim_diff(baseline, candidate, max_bytes=3072):
+    """Delta-only comparison between two runs, handles (run:prev / run:latest), or .wfs archives."""
+    from tools.agent_context import build_diff
+
+    try:
+        return build_diff(baseline, candidate, max_bytes=int(max_bytes))
+    except (ValueError, FileNotFoundError) as exc:
+        code = "UNKNOWN_HANDLE" if "handle" in str(exc).lower() else "INVALID_TARGET"
+        return _mcp_poka_error(code, str(exc), fix_cmd="Call sim_runs() to list available run handles.")
+
+
+def sim_render_card(target, out_png, roi=None, t_start_s=None, t_stop_s=None,
+                    signals=None, width=960, height=540):
+    """Headlessly render a 4-panel PNG diagnostic card for visual agent inspection."""
+    try:
+        return _render_card_subprocess(
+            target,
+            out_png,
+            roi=roi,
+            t_start_s=t_start_s,
+            t_stop_s=t_stop_s,
+            signals=signals,
+            width=int(width),
+            height=int(height),
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        code = "UNKNOWN_HANDLE" if "handle" in str(exc).lower() else "INVALID_TARGET"
+        return _mcp_poka_error(code, str(exc), offending_field="target", fix_cmd="Call sim_runs() to verify the target run handle.")
+
+
+def sim_runs(limit=15):
+    """List recently registered run:<id> handles (supports run:latest and run:prev)."""
+    from tools.run_registry import list_runs
+
+    runs = list_runs(limit=max(1, min(100, int(limit))))
+    return {"schema": "sim_ys.run_registry_list.v1", "count": len(runs), "runs": runs}
 
 
 TOOL_SCHEMAS = [
@@ -1010,6 +1442,25 @@ TOOL_SCHEMAS = [
           ["project_dir"], {"project_dir": _STRING, "mode": {"type": "string", "enum": ["complete_loop", "plant"]},
           "ctrl_json": _STRING, "target_fc_hz": _POSITIVE, "target_pm_deg": _POSITIVE,
           "auto_design": {"type": "boolean"}, "points": {"type": "integer", "minimum": 2}, "out_dir": _STRING}),
+    _tool(sim_brief, "L0 compact overview (<=3.5KB): verdict, solver trust, crime scene, ranked ROIs, and next steps. Accepts run:<id>, run:latest, run:prev, .wfs, or run dir.",
+          ["target"], {"target": _STRING, "max_bytes": {"type": "integer", "minimum": 512}}),
+    _tool(sim_inspect_roi, "L1 ROI summary (<=4KB): stats, gate summary, cycle trends, sparkline sketches, and <=16 events. Optionally renders a 4-panel PNG card.",
+          ["target"], {"target": _STRING, "roi": _STRING, "t_start_s": _NUMBER, "t_stop_s": _NUMBER,
+          "signals": _STRINGS, "include_trends": {"type": "boolean"}, "include_sketch": {"type": "boolean"},
+          "render_card_path": _STRING, "max_bytes": {"type": "integer", "minimum": 512}}),
+    _tool(sim_slice, "L2 peak-preserving downsampled columnar slice (<=6KB) via pyramid/extrema indexing.",
+          ["target"], {"target": _STRING, "roi": _STRING, "t_start_s": _NUMBER, "t_stop_s": _NUMBER,
+          "cycle_at_s": _NUMBER, "signals": _STRINGS, "points": {"type": "integer", "minimum": 8, "maximum": 256},
+          "max_bytes": {"type": "integer", "minimum": 512}}),
+    _tool(sim_diff, "Delta-only comparison (<=3KB) between baseline and candidate run handles or .wfs archives.",
+          ["baseline", "candidate"], {"baseline": _STRING, "candidate": _STRING,
+          "max_bytes": {"type": "integer", "minimum": 512}}),
+    _tool(sim_render_card, "Headlessly render a 4-panel dark PNG diagnostic card for visual agent inspection.",
+          ["target", "out_png"], {"target": _STRING, "out_png": _STRING, "roi": _STRING,
+          "t_start_s": _NUMBER, "t_stop_s": _NUMBER, "signals": _STRINGS,
+          "width": {"type": "integer", "minimum": 640}, "height": {"type": "integer", "minimum": 360}}),
+    _tool(sim_runs, "List registered run:<id> handles (newest first; aliases: run:latest, run:prev).",
+          [], {"limit": {"type": "integer", "minimum": 1, "maximum": 100}}),
     _tool(sim_inspect_window, "Read an existing .wfs without rerunning. Use seconds, e.g. 0.007 to 0.008 for 7–8 ms. Omit signals for all channels.",
           ["wfs_path", "t_start_s", "t_stop_s"], {"wfs_path": _STRING, "t_start_s": _NUMBER,
           "t_stop_s": _NUMBER, "signals": _STRINGS}),
@@ -1041,6 +1492,64 @@ TOOL_SCHEMAS = [
           "output_target": {"type": "string", "enum": ["pwm", "dac", "pwm_and_dac"]},
           "dac_ch": {"type": "integer"}, "max_duty": _NUMBER,
           "attach_netlist": _STRING, "build": {"type": "boolean"}}),
+    _tool(sim_afe_stress_hunt, "Run AFE non-ideal grid stress hunt (MUX glitch, LEB/min-PW, OTA saturation recovery) and generate JSON/HTML boundary evidence.",
+          [], {"out_dir": _STRING, "runner": _STRING, "mux_glitch_v": _NUMBERS,
+          "mux_settle_ns": _NUMBERS, "leb_ns": _NUMBERS, "min_pw_ns": _NUMBERS,
+          "ota_rec_ns": _NUMBERS, "leb_jitter_ns": _NUMBER, "debounce_ns": _NUMBER}),
+    _tool(sim_sv_rtl_lockstep, "Run Verilator SVA lint, dual-rail RTL lockstep, or closed-loop SimAmsSession lockstep in template_sv_rtl.",
+          [], {"template_dir": _STRING, "target": {"type": "string", "enum": ["lint-prot", "run-prot", "run-ams"]},
+          "cycles": {"type": "integer", "minimum": 1}}),
+    _tool(sim_exp_create, "Create a guarded Agent Loop experiment workspace with frozen physical model and acceptance spec.",
+          ["title", "loop_type", "netlist_path"],
+          {"title": _STRING, "loop_type": {"type": "string", "enum": ["debug", "optimization", "research", "adversarial", "design", "calibration"]},
+           "netlist_path": _STRING, "goal": {"type": "string"}, "acceptance_spec": {"type": "object"},
+           "opt_scenarios": {"type": "array"}, "holdout_scenarios": {"type": "array"},
+           "locked_hardware": _STRINGS, "budget": {"type": "object"}}),
+    _tool(sim_exp_fork, "Fork a candidate branch inside an experiment workspace under model/spec freeze guardrails.",
+          ["exp_id", "branch_id"],
+          {"exp_id": _STRING, "branch_id": _STRING, "parent_id": _STRING, "intervention": {"type": "object"}, "hypothesis": {"type": "string"}}),
+    _tool(sim_exp_evaluate, "Evaluate a branch deterministically against frozen acceptance criteria, holdout set, and counterexample status.",
+          ["exp_id", "branch_id"],
+          {"exp_id": _STRING, "branch_id": _STRING, "include_holdout": {"type": "boolean"}, "t_stop_s": _POSITIVE}),
+    _tool(sim_exp_compare, "Compare verdicts and measured metrics across experiment branches.",
+          ["exp_id"], {"exp_id": _STRING, "branch_ids": _STRINGS}),
+    _tool(sim_exp_archive, "Archive experiment evidence into the personal engineering knowledge base.",
+          ["exp_id"], {"exp_id": _STRING, "domain": _STRING, "root_cause": _STRING, "fix_summary": {"type": "string"}, "tags": _STRINGS}),
+    _tool(sim_time_travel_fork, "Restore full-system state at t_fork_s and run parallel counterfactual branches.",
+          ["netlist_path", "t_fork_s", "t_stop_s", "branches"],
+          {"netlist_path": _STRING, "t_fork_s": _NUMBER, "t_stop_s": _POSITIVE, "branches": {"type": "array"},
+           "timeline_dir": _STRING, "write_wfs": {"type": "boolean"}}),
+    _tool(sim_counterfactual_ablate, "Run Pass 1/2/3 counterfactual causal ablation on a waveform window.",
+          ["netlist_path", "t_start_s", "t_stop_s", "target_signal"],
+          {"netlist_path": _STRING, "t_start_s": _NUMBER, "t_stop_s": _POSITIVE, "target_signal": _STRING,
+           "target_metric": _STRING, "pre_cycles": {"type": "integer", "minimum": 0}, "f_sw_hz": _POSITIVE, "out_dir": _STRING}),
+    _tool(sim_adversarial_hunt, "Run multi-stage LHS/DE adversarial failure search with cold re-verification and delta-debug shrink.",
+          ["netlist_path", "param_bounds", "failure_spec"],
+          {"netlist_path": _STRING, "param_bounds": {"type": "object"}, "failure_spec": {"type": "object"},
+           "t_fork_s": _NUMBER, "t_stop_s": _POSITIVE, "n_initial": {"type": "integer", "minimum": 2},
+           "n_refine": {"type": "integer", "minimum": 0}, "out_dir": _STRING}),
+    _tool(sim_inverse_design, "Run locked-hardware-safe NSGA-II multi-objective inverse design optimization.",
+          ["netlist_path", "design_vars", "objectives"],
+          {"netlist_path": _STRING, "design_vars": {"type": "object"}, "objectives": {"type": "array"},
+           "constraints": {"type": "array"}, "locked_hardware": _STRINGS, "pop_size": {"type": "integer", "minimum": 4},
+           "generations": {"type": "integer", "minimum": 1}, "t_fork_s": _NUMBER, "t_stop_s": _POSITIVE}),
+    _tool(sim_schematic_audit, "Audit KiCad netlist, BOM CSV, MNA JSON, and C headers for board front-end discrepancies.",
+          [],
+          {"kicad_net": _STRING, "netlist_json": _STRING, "bom_csv": _STRING,
+           "firmware_headers": _STRINGS, "vref_v": _POSITIVE, "out_dir": _STRING}),
+    _tool(sim_auto_calibrate, "Run FIM/SVD identifiability analysis and calibrate only identifiable parameters against bench CSV.",
+          ["netlist_path", "bench_csv", "params_to_fit", "signal_col"],
+          {"netlist_path": _STRING, "bench_csv": _STRING, "params_to_fit": {"type": "object"},
+           "signal_col": _STRING, "sim_signal": _STRING, "holdout_csv": _STRING, "max_nfev": {"type": "integer", "minimum": 1}}),
+    _tool(sim_knowledge_search, "Search the local personal engineering knowledge base of past cases and fixes.",
+          [], {"query": {"type": "string"}, "domain": _STRING, "tags": _STRINGS, "limit": {"type": "integer", "minimum": 1}}),
+    _tool(sim_autonomous_research, "Run an autonomous overnight research campaign (including the generic Buck 5-strategy PI tuning study).",
+          [], {"preset": _STRING, "netlist_path": _STRING,
+               "adversarial_evals": {"type": "integer", "minimum": 2}, "out_dir": _STRING}),
+    _tool(sim_research_center, "Manage the persistent Research Center overnight task queue.",
+          ["action"], {"action": {"type": "string", "enum": ["enqueue", "list", "status", "run_next", "run_all", "pause", "resume", "report"]},
+                       "title": _STRING, "loop_type": _STRING, "netlist": _STRING, "goal": {"type": "string"},
+                       "task_id": _STRING, "params": {"type": "object"}}),
 ]
 
 

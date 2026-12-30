@@ -11,13 +11,27 @@ For a **public PWR_SIM_YS first run**, follow this section before considering th
 1. Review the setup script. Use Python 3.10+ (3.12 recommended). With installation authorized, use `./setup_env.sh --headless` on macOS or `.\setup_env.ps1 -Headless` in PowerShell. Omit the headless flag for desktop Scope. Optional mirror flags are `--cn` and `-CN`. Missing GUI packages alone do not require reinstalling a headless environment.
 2. Use the repository CLI (`.venv/bin/sim-ys` or `.\.venv\Scripts\sim-ys.exe`) for `preflight`. On failure, record the command, error and first missing dependency. Avoid changes to client settings, the global environment or existing output files.
 3. For a smoke test use the [prebuilt Buck commands](DC/SETUP_GUIDE.md#step). Write a fresh WFS, analyze 5–7 ms and 7–8 ms separately, then report the measured minimum, steady mean, ripple, gate overlap sample count with window, and artifact path. Never use README numbers as a substitute for a run. This path needs neither a C compiler nor MCP registration.
-4. For MCP use `sim-ys mcp doctor` and `sim-ys mcp config --client all`. Preview `sim-ys mcp install --client cursor` without `--apply`. Discover available tools via `tools/list` after client initialization. If MCP is unavailable, use CLI commands and say which path actually ran.
+4. For MCP use `sim-ys mcp doctor` and `sim-ys mcp config --client all --profile core` (11 AI-native tools via `SIM_YS_MCP_PROFILE=core`; omit `--profile core` for the full tool catalog). Preview `sim-ys mcp install --client cursor --profile core` without `--apply`. Discover available tools via `tools/list` after client initialization. If MCP is unavailable, use CLI commands and say which path actually ran.
 
 | Task | Entry point | If blocked |
 | --- | --- | --- |
-| Read a WFS | `sim_inspect_window(wfs_path, t_start_s, t_stop_s)` | Use seconds. Omit signals for channel IDs, then narrow the query. |
-| Run editable C | `sim_validate` then `sim_run(project_dir, scenario_id)` | Read IDs from sim_spec.json. Check compiler availability. Keep locked hardware and assertions unchanged. |
-| Compare and review | `sim_compare`, `sim_pack_review(run_dir_or_summary)` | Supply run artifacts. A WFS alone supports waveform inspection. |
+| Overview & ROIs (L0) | `sim_brief(target)` / `sim-ys brief <run:id\|wfs>` | Budgeted `<= 3.5 KB` verdict, trust, `crime_scene`, ranked ROIs, and next queries. |
+| Inspect ROI (L1) | `sim_inspect_roi(target, roi)` / `sim-ys inspect <run:id\|wfs> --roi <id>` | Budgeted `<= 4 KB` stats, deadband/shoot-through, cycle trends, sparkline, and `<= 16` events. Optional PNG card via `sim_render_card` / `--render-card`. |
+| Drill waveform (L2) | `sim_slice(target, roi, points=64)` / `sim-ys slice <run:id\|wfs> --roi <id>` | Peak-preserving downsampled columnar samples (`<= 6 KB`). |
+| Compare A/B runs | `sim_diff(baseline, candidate)` / `sim-ys diff run:prev run:latest` | Delta-only summary (`<= 3 KB`). For full-mode ledger review, use `sim_compare` / `sim_pack_review`. |
+| Read exact window | `sim_inspect_window(wfs_path, t_start_s, t_stop_s)` | Accepts `run:<id>` or file path; seconds. Omit `signals` for channel IDs. |
+| Run editable C | `sim_validate` then `sim_run(project_dir, scenario_id)` | Read IDs from `sim_spec.json`. Check compiler availability. Keep locked hardware and assertions unchanged. |
+| List run handles | `sim_runs()` / `sim-ys runs list` | Aliases: `run:latest`, `run:prev`, or `run:<id>`. |
+
+### AI-Native Progressive Context Protocol (CLI & MCP)
+
+To avoid flooding Agent context windows with large `.wfs` waveforms or logs, always follow this order:
+1. Run with `sim-ys run <target> --agent` (or MCP `sim_run` / `sim_run_matrix`), which applies SI unit sanity guardrails and registers a `run:<id>` handle (`run:latest`, `run:prev`).
+2. Read L0 `brief` (`<= 3.5 KB`) first. On `FAIL_SOLVER`, inspect `crime_scene` (`*.wfs.crime_scene.json`) before guessing circuit issues.
+3. Drill into one ROI via L1 `inspect` (`<= 4 KB`; add `--render-card <png>` or `sim_render_card` for visual inspection).
+4. Fetch numeric samples only via L2 `slice` (`<= 6 KB`, peak-preserving) when needed.
+5. After editing parameters, compare with `diff run:prev run:latest` (`<= 3 KB`).
+6. Hand off to human review with `sim-ys scope run:latest --roi <id> --cursors` (auto-popup analysis dialogs are **off by default**; pass `--view <xy|overlay|trends> --popup` only when explicitly requested).
 
 For `FAIL_SOLVER`, check `solver_trust.notes` for build failures before diagnosing the circuit. Distinguish execution errors, failed assertions and solver trust. Preserve warnings and convergence status. State what remains unverified on hardware. Share only redacted public reproductions with user authorization.
 
@@ -46,7 +60,7 @@ Use `SIM_YS_DISABLE_SIL=1` only to test the legacy route.
 | **B. Modify power topology without writing C ODEs** | Use guided parametric MNA scaffolding (`sim-ys init-topology --describe <kind>` / `--set key=val` / `--interactive`, or MCP `sim_describe_topology` + `sim_init_topology`) to generate `netlist.json`, `sim_spec.json`, `topology.svg`, and `param_confirmation.md`. Extract firmware `.h` constants read-only via `sim-ys import-header` (`sim_import_header`), and wrap unmodified C control laws into a `sil_abi` plugin with provenance via `sim-ys wrap-controller` (`sim_wrap_controller`). | `sim-ys init-topology buck my_buck --set vin_v=24 --set vout_v=5 --validate` |
 | **C. High-fidelity custom C plant / PCMC / FRA tuning** | Copy `user_config/template_step_by_step/` → `user_config/projects/<case>/`; separate pure C control law (`02_user_controller.h`) from `DspPlantInterface` (`03_user_plant.c`). | `sim-ys validate <config>` then `sim-ys run <case>` |
 | **D. Continuous analog & digital logic / SIMPLIS migration** | Follow [step-by-step analog modeling guide](DC/ANALOG_AGENT_STEP_BY_STEP.md) and [behavioral device catalog](DC/ANALOG_ABM.md); resolve pin direction, clock edge, initial state, and timing units before assembly. | Link CMake target `sim_ys_abm` |
-| **E. Fault diagnosis / solver `SIM_STEP_FAILED`** | Where available, follow `DC/AI_DEBUG.md`. Tie hypotheses to current-run evidence and validate fixes in isolated host simulation. For solver divergence/step starvation, inspect hot node & slew first. | `sim-ys diagnose --wfs <path.wfs> --stdout-text <log> --explain-failure` |
+| **E. Fault diagnosis / solver `SIM_STEP_FAILED`** | Where available, follow `DC/AI_DEBUG.md`. Check `sim-ys brief <target>` first for `crime_scene.json` (hot node, residual, chatter, step collapse), then tie hypotheses to current-run evidence and validate fixes in isolated host simulation. | `sim-ys brief <run:id\|*.crime_scene.json>` then `sim-ys diagnose --wfs <path.wfs> --stdout-text <log> --explain-failure` |
 
 Convert legacy/auxiliary configs (`01_sim_config.json`, `*_mna_netlist.json`, `demo.json`) to unified `sim_spec.v1` anytime via:
 ```sh
@@ -94,8 +108,14 @@ make test
 ```
 
 ### Headless Analysis & Virtual FRA
-Before reporting any simulation result, **always run headless analysis**:
+Before reporting any simulation result, **always run headless analysis** (prefer the budgeted progressive protocol below to keep context small):
 ```sh
+sim-ys run user_config/projects/demo_buck_48v12v/sim_spec.json --agent
+sim-ys brief run:latest
+sim-ys inspect run:latest --roi steady_state
+sim-ys slice run:latest --roi steady_cycles --points 64
+sim-ys diff run:prev run:latest
+# Full diagnostic / legacy checks when needed:
 sim-ys analyze --gate-pair pwm_h,pwm_l build/buck_pcmc_demo.wfs
 sim-ys run user_config/projects/demo_buck_48v12v/sim_spec.json --verify-convergence
 ```
@@ -103,15 +123,16 @@ Verify all 5 invariants:
 1. `shoot_through_samples == 0` and measured `RED`/`FED` match configured deadband.
 2. `switching_freq_hz` and `duty_h_mean` match design targets.
 3. Steady-state `window_mean` and `window_p2p` (ripple) + transient windows meet specs.
-4. `solver_health`: `step_h_min_s`, `newton_iters_max`, `rejected_total` — if `FAIL_SOLVER`, run `sim-ys diagnose --explain-failure`.
+4. `solver_health`: `step_h_min_s`, `newton_iters_max`, `rejected_total` — if `FAIL_SOLVER`, check `sim-ys brief` (`crime_scene.json`) and run `sim-ys diagnose --explain-failure`.
 5. `dsp_adc_get_int_overruns(...) == 0` unless intentionally testing overrun behavior.
 
 For human review and local zero-API benchmarking:
 ```sh
-sim-ys report <run_dir>             # Glass-Box offline HTML sign-off (SVG + file:line & SHA-256 provenance + waveforms)
-sim-ys workbench --open             # Primary modeling/schematic/TI demo workbench
-sim-ys scope <file.wfs|bode.csv>    # Waveform & Bode Scope (add --companion for live AI review)
-sim-ys eval list                    # Local zero-API Agent evaluation benchmark (Slices A/B/C)
+sim-ys scope run:latest --roi <id> --cursors   # Deep-link Scope (auto-popup dialogs OFF by default; add --view <xy|overlay|trends> --popup if requested)
+sim-ys report <run_dir>                        # Glass-Box offline HTML sign-off (SVG + file:line & SHA-256 provenance + waveforms)
+sim-ys workbench --open                        # Primary modeling/schematic/TI demo workbench
+sim-ys scope <file.wfs|bode.csv>               # Waveform & Bode Scope (add --companion for live AI review)
+sim-ys eval list                               # Local zero-API Agent evaluation benchmark (Slices A/B/C)
 ```
 
 ### Report Format to User

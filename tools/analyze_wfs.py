@@ -249,8 +249,11 @@ def _gate_report(tw, hb, lb, h_id, l_id):
     }
 
 
-def analyze_wfs(
+def _analyze_loaded(
     path: Path,
+    manifest: dict,
+    axes: dict[str, np.ndarray],
+    signals: dict[str, np.ndarray],
     t_start: float | None = None,
     t_stop: float | None = None,
     steady_pct: float = 20.0,
@@ -260,7 +263,8 @@ def analyze_wfs(
     acdc_spec: dict | None = None,
     cap_spec: dict | None = None,
 ) -> dict:
-    manifest, axes, signals = _load_wfs(path)
+    # Share read-only waveform arrays between windows; only this shallow mapping is local.
+    signals = dict(signals)
     entries = {e["id"]: e for e in manifest["signals"]}
 
     axis_starts = [float(axis[0]) for axis in axes.values()]
@@ -398,6 +402,110 @@ def analyze_wfs(
     return result
 
 
+def analyze_wfs(
+    path: Path,
+    t_start: float | None = None,
+    t_stop: float | None = None,
+    steady_pct: float = 20.0,
+    gate_pairs: list[tuple[str, str]] | None = None,
+    channels_filter: set[str] | None = None,
+    zvs_spec: dict | None = None,
+    acdc_spec: dict | None = None,
+    cap_spec: dict | None = None,
+) -> dict:
+    manifest, axes, signals = _load_wfs(path)
+    return _analyze_loaded(
+        path, manifest, axes, signals, t_start=t_start, t_stop=t_stop, steady_pct=steady_pct,
+        gate_pairs=gate_pairs, channels_filter=channels_filter,
+        zvs_spec=zvs_spec, acdc_spec=acdc_spec, cap_spec=cap_spec,
+    )
+
+
+_WINDOW_REQUEST_KEYS = {
+    "id", "t_start", "t_stop", "steady_pct", "gate_pairs", "channels_filter",
+    "zvs_spec", "acdc_spec", "cap_spec",
+}
+
+
+def _normalize_window_requests(requests: list[dict]) -> list[dict]:
+    if not isinstance(requests, list) or not requests:
+        raise ValueError("window requests must be a non-empty list")
+    normalized: list[dict] = []
+    seen: set[str] = set()
+    for index, request in enumerate(requests):
+        if not isinstance(request, dict):
+            raise ValueError(f"window request {index} must be an object")
+        unknown = sorted(set(request) - _WINDOW_REQUEST_KEYS)
+        if unknown:
+            raise ValueError(f"window request {index}: unknown field(s) {', '.join(unknown)}")
+        request_id = request.get("id")
+        if not isinstance(request_id, str) or not request_id.strip():
+            raise ValueError(f"window request {index}: a non-empty 'id' is required")
+        if request_id in seen:
+            raise ValueError(f"window request {index}: duplicate id {request_id!r}")
+        seen.add(request_id)
+        pairs = request.get("gate_pairs")
+        if pairs is not None:
+            if not isinstance(pairs, (list, tuple)):
+                raise ValueError(f"window request {request_id!r}: gate_pairs must be a list")
+            checked = []
+            for pair in pairs:
+                if not isinstance(pair, (list, tuple)) or len(pair) != 2 or not all(
+                        isinstance(item, str) and item for item in pair):
+                    raise ValueError(f"window request {request_id!r}: invalid gate pair {pair!r}")
+                checked.append((pair[0], pair[1]))
+            request = {**request, "gate_pairs": checked}
+        channels = request.get("channels_filter")
+        if channels is not None:
+            if isinstance(channels, str) or not all(isinstance(item, str) for item in channels):
+                raise ValueError(f"window request {request_id!r}: channels_filter must be a list of IDs")
+            request = {**request, "channels_filter": set(channels)}
+        normalized.append(request)
+    return normalized
+
+
+def analyze_wfs_windows(
+    path: Path,
+    requests: list[dict],
+    *,
+    t_start: float | None = None,
+    t_stop: float | None = None,
+    steady_pct: float = 20.0,
+    gate_pairs: list[tuple[str, str]] | None = None,
+    channels_filter: set[str] | None = None,
+    zvs_spec: dict | None = None,
+    acdc_spec: dict | None = None,
+    cap_spec: dict | None = None,
+) -> dict:
+    """Analyze several windows of one archive from a single parse.
+
+    Per-request fields override the shared defaults. Results keep request order and each
+    entry carries its request id alongside the exact single-window report fields.
+    """
+    normalized = _normalize_window_requests(requests)
+    manifest, axes, signals = _load_wfs(path)
+    results = []
+    for request in normalized:
+        report = _analyze_loaded(
+            path, manifest, axes, signals,
+            t_start=request.get("t_start", t_start),
+            t_stop=request.get("t_stop", t_stop),
+            steady_pct=request.get("steady_pct", steady_pct),
+            gate_pairs=request.get("gate_pairs", gate_pairs),
+            channels_filter=request.get("channels_filter", channels_filter),
+            zvs_spec=request.get("zvs_spec", zvs_spec),
+            acdc_spec=request.get("acdc_spec", acdc_spec),
+            cap_spec=request.get("cap_spec", cap_spec),
+        )
+        results.append({"id": request["id"], **report})
+    return {
+        "file": str(path),
+        "window_count": len(results),
+        "window_ids": [request["id"] for request in normalized],
+        "results": results,
+    }
+
+
 def _print_text_report(rep: dict) -> None:
     print(f"WFS: {rep['file']} ({rep['label']})")
     print(f"Time: [{rep['time_start_s']:.6g}, {rep['time_stop_s']:.6g}] s, Channels: {rep['channel_count']}")
@@ -479,6 +587,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--zvs-json", type=str, default="", help="JSON spec for DC-DC ZVS audit")
     parser.add_argument("--acdc-json", type=str, default="", help="JSON spec for AC-DC line-cycle/Vienna audit")
     parser.add_argument("--cap-json", type=str, default="", help="JSON spec for bus capacitor LF/HF ripple audit")
+    parser.add_argument("--windows-json", type=str, default="",
+                        help="JSON list of window requests (id + optional window/override fields); parse the WFS once")
     args = parser.parse_args(argv)
 
     pairs: list[tuple[str, str]] = []
@@ -490,17 +600,35 @@ def main(argv: list[str] | None = None) -> int:
         pairs.append((parts[0], parts[1]))
 
     ch_filter = {c.strip() for c in args.channels.split(",") if c.strip()} if args.channels else None
-    report = analyze_wfs(
-        args.wfs_path,
-        t_start=args.t_start,
-        t_stop=args.t_stop,
-        steady_pct=args.steady_pct,
-        gate_pairs=pairs or None,
-        channels_filter=ch_filter,
-        zvs_spec=json.loads(args.zvs_json) if args.zvs_json else None,
-        acdc_spec=json.loads(args.acdc_json) if args.acdc_json else None,
-        cap_spec=json.loads(args.cap_json) if args.cap_json else None,
-    )
+    shared = {
+        "t_start": args.t_start,
+        "t_stop": args.t_stop,
+        "steady_pct": args.steady_pct,
+        "gate_pairs": pairs or None,
+        "channels_filter": ch_filter,
+        "zvs_spec": json.loads(args.zvs_json) if args.zvs_json else None,
+        "acdc_spec": json.loads(args.acdc_json) if args.acdc_json else None,
+        "cap_spec": json.loads(args.cap_json) if args.cap_json else None,
+    }
+    if args.windows_json:
+        try:
+            requests = json.loads(args.windows_json)
+        except ValueError as exc:
+            print(f"Invalid --windows-json: {exc}", file=sys.stderr)
+            return 2
+        try:
+            batch = analyze_wfs_windows(args.wfs_path, requests, **shared)
+        except ValueError as exc:
+            print(f"Invalid window request: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(batch, indent=2, ensure_ascii=False))
+        else:
+            for result in batch["results"]:
+                print(f"\n=== window {result['id']} ===")
+                _print_text_report(result)
+        return 0
+    report = analyze_wfs(args.wfs_path, **shared)
     if args.json:
         print(json.dumps(report, indent=2, ensure_ascii=False))
     else:

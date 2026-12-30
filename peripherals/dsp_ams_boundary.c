@@ -31,7 +31,9 @@ enum {
     AMS_EV_ADC_SH_DONE   = 8,
     AMS_EV_ADC_CONV_DONE = 9,
     AMS_EV_IRQ_PERIODIC  = 10,
-    AMS_EV_IRQ_DONE      = 11
+    AMS_EV_IRQ_DONE      = 11,
+    AMS_EV_E2L_LEB_END   = 12,
+    AMS_EV_E2L_GLITCH_END = 13
 };
 
 enum {
@@ -109,7 +111,16 @@ typedef struct {
     int raw_high;
     int qual_pending;
     int qual_target;
+    int qual_from_min_pw;
     int logic_out;
+    int leb_active;
+    int leb_suppressed_flip;
+    double leb_end_s;
+    int glitch_active;
+    double glitch_amp_v;
+    double glitch_t0_s;
+    double glitch_tau_s;
+    double glitch_end_s;
 } AmsE2LState;
 
 typedef struct {
@@ -285,6 +296,8 @@ static void ams_check_latency_monitors_on_e2l(SimAmsSession *ams, double t_now, 
 static void ams_check_latency_monitors_on_l2e(SimAmsSession *ams, double t_now, int l2e_id, int new_lvl);
 static void ams_check_latency_timeouts(SimAmsSession *ams, double t_now);
 static void ams_irq_schedule(SimAmsSession *ams, double t_now);
+static SimAmsStatus ams_handle_e2l_raw_flip(SimAmsSession *ams, int e2l_id, int new_raw, double t_now);
+static int ams_e2l_arm_leb_at(SimAmsSession *ams, int e2l_id, double jitter_s, double t_now);
 
 SimAmsConfig sim_ams_default_config(void)
 {
@@ -415,6 +428,18 @@ static void ams_e2l_thresholds(const SimAmsSession *ams, const AmsE2LState *e,
     }
 }
 
+static double ams_e2l_glitch_offset(const AmsE2LState *e, double t_s)
+{
+    if (!e->glitch_active || t_s < e->glitch_t0_s || t_s >= e->glitch_end_s) {
+        return 0.0;
+    }
+    double dt = t_s - e->glitch_t0_s;
+    if (e->glitch_tau_s <= 0.0) {
+        return e->glitch_amp_v;
+    }
+    return e->glitch_amp_v * exp(-dt / e->glitch_tau_s);
+}
+
 static double ams_e2l_guard_cb(const SimCircuit *ckt, const double *y_vec,
                                double t_s, void *ctx, int arg)
 {
@@ -424,7 +449,8 @@ static double ams_e2l_guard_cb(const SimCircuit *ckt, const double *y_vec,
     const AmsE2LState *e = &ams->e2l[slot->id];
     double sig = ams_eval_sig_vec(ckt, y_vec, t_s, e->cfg.sig_kind,
                                   e->cfg.n_pos, e->cfg.n_neg, e->cfg.elem_id,
-                                  e->cfg.gain, e->cfg.offset);
+                                  e->cfg.gain, e->cfg.offset) +
+                 ams_e2l_glitch_offset(e, t_s);
     double th_r = 0.0, th_f = 0.0;
     ams_e2l_thresholds(ams, e, t_s, &th_r, &th_f);
     double active_th = e->raw_high ? th_f : th_r;
@@ -498,7 +524,10 @@ int sim_ams_add_e2l(SimAmsSession *ams, const SimAmsE2LConfig *cfg)
         ams->num_e2l >= SIM_AMS_MAX_E2L ||
         !isfinite(cfg->gain) || !isfinite(cfg->offset) ||
         !isfinite(cfg->deglitch_s) || cfg->deglitch_s < 0.0 ||
-        !isfinite(cfg->prop_delay_s) || cfg->prop_delay_s < 0.0) {
+        !isfinite(cfg->prop_delay_s) || cfg->prop_delay_s < 0.0 ||
+        !isfinite(cfg->leb_s) || cfg->leb_s < 0.0 ||
+        !isfinite(cfg->leb_jitter_s) ||
+        !isfinite(cfg->min_pulse_width_s) || cfg->min_pulse_width_s < 0.0) {
         return -1;
     }
     if (cfg->ref_dac_id < 0 && (!isfinite(cfg->v_th_rise) || !isfinite(cfg->v_th_fall) ||
@@ -730,6 +759,15 @@ static void ams_commit_l2e_electrical(SimAmsSession *ams, int l2e_id, int new_le
         ams_mark_ckt_dirty(ams, 5e-9);
     }
 
+    if (lvl > old_lvl) {
+        for (size_t i = 0; i < ams->num_e2l; ++i) {
+            const AmsE2LState *e = &ams->e2l[i];
+            if (e->cfg.leb_s > 0.0 && e->cfg.leb_trigger_on_l2e_rise && e->cfg.leb_l2e_id == l2e_id) {
+                (void)ams_e2l_arm_leb_at(ams, (int)i, 0.0, t_now);
+            }
+        }
+    }
+
     if (lvl != old_lvl) {
         ams_check_bridge_monitors(ams, t_now, l2e_id, old_lvl, lvl);
         ams_check_latency_monitors_on_l2e(ams, t_now, l2e_id, lvl);
@@ -771,6 +809,75 @@ static void ams_commit_dac_immediate(SimAmsSession *ams, int dac_id,
             }
         }
     }
+}
+
+static int ams_e2l_arm_leb_at(SimAmsSession *ams, int e2l_id, double jitter_s, double t_now)
+{
+    if (ams == NULL || e2l_id < 0 || (size_t)e2l_id >= ams->num_e2l || !isfinite(jitter_s)) {
+        return 0;
+    }
+    AmsE2LState *e = &ams->e2l[e2l_id];
+    double width = e->cfg.leb_s + e->cfg.leb_jitter_s + jitter_s;
+    if (width <= 0.0) {
+        return 1;
+    }
+    e->leb_active = 1;
+    e->leb_end_s = t_now + width;
+    e->leb_suppressed_flip = 0;
+    if (e->qual_pending) {
+        e->qual_pending = 0;
+        e->qual_from_min_pw = 0;
+        (void)sim_ys_eq_cancel_kind(ams->eq, ams_ev_kind(AMS_EV_E2L_DEGLITCH, (uint32_t)e2l_id));
+    }
+    (void)sim_ys_eq_cancel_kind(ams->eq, ams_ev_kind(AMS_EV_E2L_LEB_END, (uint32_t)e2l_id));
+    return sim_ys_eq_push_time(ams->eq, e->leb_end_s, AMS_PRIO_E2L_QUAL,
+                               ams_ev_kind(AMS_EV_E2L_LEB_END, (uint32_t)e2l_id),
+                               e2l_id, NULL);
+}
+
+int sim_ams_e2l_trigger_leb(SimAmsSession *ams, int e2l_id, double jitter_s)
+{
+    if (ams == NULL || !ams->compiled) return 0;
+    return ams_e2l_arm_leb_at(ams, e2l_id, jitter_s, sim_ams_time(ams));
+}
+
+int sim_ams_e2l_inject_glitch(SimAmsSession *ams, int e2l_id, double glitch_v, double settle_s)
+{
+    if (ams == NULL || !ams->compiled || e2l_id < 0 || (size_t)e2l_id >= ams->num_e2l ||
+        !isfinite(glitch_v) || !isfinite(settle_s) || settle_s <= 0.0) {
+        return 0;
+    }
+    AmsE2LState *e = &ams->e2l[e2l_id];
+    double t_now = sim_ams_time(ams);
+    e->glitch_amp_v = glitch_v;
+    e->glitch_t0_s = t_now;
+    e->glitch_tau_s = settle_s / 3.0;
+    e->glitch_end_s = t_now + settle_s;
+    e->glitch_active = 1;
+    ams->stats.e2l_glitch_injections++;
+
+    (void)sim_ys_eq_cancel_kind(ams->eq, ams_ev_kind(AMS_EV_E2L_GLITCH_END, (uint32_t)e2l_id));
+    if (!sim_ys_eq_push_time(ams->eq, e->glitch_end_s, AMS_PRIO_E2L_QUAL,
+                             ams_ev_kind(AMS_EV_E2L_GLITCH_END, (uint32_t)e2l_id),
+                             e2l_id, NULL)) {
+        return 0;
+    }
+
+    double sig = ams_eval_sig_vec(ams->ckt, NULL, t_now, e->cfg.sig_kind,
+                                  e->cfg.n_pos, e->cfg.n_neg, e->cfg.elem_id,
+                                  e->cfg.gain, e->cfg.offset) +
+                 ams_e2l_glitch_offset(e, t_now);
+    double th_r = 0.0, th_f = 0.0;
+    ams_e2l_thresholds(ams, e, t_now, &th_r, &th_f);
+    int want_raw = e->raw_high ? (sig >= th_f) : (sig > th_r);
+    if (want_raw != e->raw_high) {
+        SimAmsStatus st = ams_handle_e2l_raw_flip(ams, e2l_id, want_raw, t_now);
+        if (st != SIM_AMS_OK && ams->runtime_abort_status == SIM_AMS_OK) {
+            ams->runtime_abort_status = st;
+        }
+    }
+    ams_mark_ckt_dirty(ams, fmax(1e-11, 0.2 * settle_s));
+    return 1;
 }
 
 int sim_ams_e2l_read(const SimAmsSession *ams, int e2l_id)
@@ -1506,16 +1613,28 @@ static SimAmsStatus ams_handle_e2l_raw_flip(SimAmsSession *ams, int e2l_id, int 
         ams_mark_ckt_dirty(ams, 0.0);
     }
 
+    if (e->leb_active && t_now < e->leb_end_s) {
+        e->leb_suppressed_flip = 1;
+        ams->stats.e2l_leb_swallowed++;
+        return SIM_AMS_OK;
+    }
+
     int target_logic = e->cfg.invert ? (!new_raw) : (new_raw != 0);
     (void)sim_ys_eq_cancel_kind(ams->eq, ams_ev_kind(AMS_EV_E2L_DEGLITCH, (uint32_t)e2l_id));
     if (target_logic == e->logic_out) {
+        if (e->qual_pending && e->qual_from_min_pw) {
+            ams->stats.e2l_narrow_swallowed++;
+        }
         e->qual_pending = 0;
+        e->qual_from_min_pw = 0;
         return SIM_AMS_OK;
     }
-    if (e->cfg.deglitch_s > 0.0) {
+    double qual_w = fmax(e->cfg.deglitch_s, e->cfg.min_pulse_width_s);
+    if (qual_w > 0.0) {
         e->qual_pending = 1;
         e->qual_target = new_raw;
-        (void)sim_ys_eq_push_time(ams->eq, t_now + e->cfg.deglitch_s, AMS_PRIO_E2L_QUAL,
+        e->qual_from_min_pw = (e->cfg.min_pulse_width_s > e->cfg.deglitch_s) ? 1 : 0;
+        (void)sim_ys_eq_push_time(ams->eq, t_now + qual_w, AMS_PRIO_E2L_QUAL,
                                   ams_ev_kind(AMS_EV_E2L_DEGLITCH, (uint32_t)e2l_id),
                                   new_raw, NULL);
         return SIM_AMS_OK;
@@ -1913,6 +2032,7 @@ static SimAmsStatus ams_dispatch_event(SimAmsSession *ams, const SimEvent *ev)
         AmsE2LState *e = &ams->e2l[ch];
         if (e->qual_pending && e->raw_high == e->qual_target) {
             e->qual_pending = 0;
+            e->qual_from_min_pw = 0;
             if (e->cfg.prop_delay_s > 0.0) {
                 (void)sim_ys_eq_push_time(ams->eq, t_ev + e->cfg.prop_delay_s,
                                           AMS_PRIO_E2L_QUAL,
@@ -1926,6 +2046,57 @@ static SimAmsStatus ams_dispatch_event(SimAmsSession *ams, const SimEvent *ev)
     }
     case AMS_EV_E2L_PROP:
         return ams_commit_e2l_logic(ams, ch, ev->arg, t_ev);
+
+    case AMS_EV_E2L_LEB_END: {
+        AmsE2LState *e = &ams->e2l[ch];
+        e->leb_active = 0;
+        e->leb_suppressed_flip = 0;
+        double sig = ams_eval_sig_vec(ams->ckt, NULL, t_ev, e->cfg.sig_kind,
+                                      e->cfg.n_pos, e->cfg.n_neg, e->cfg.elem_id,
+                                      e->cfg.gain, e->cfg.offset) +
+                     ams_e2l_glitch_offset(e, t_ev);
+        double th_r = 0.0, th_f = 0.0;
+        ams_e2l_thresholds(ams, e, t_ev, &th_r, &th_f);
+        int live_raw = e->raw_high ? (sig >= th_f) : (sig > th_r);
+        e->raw_high = live_raw;
+        int target_logic = e->cfg.invert ? (!live_raw) : (live_raw != 0);
+        if (target_logic != e->logic_out) {
+            double qual_w = fmax(e->cfg.deglitch_s, e->cfg.min_pulse_width_s);
+            if (qual_w > 0.0) {
+                e->qual_pending = 1;
+                e->qual_target = live_raw;
+                e->qual_from_min_pw = (e->cfg.min_pulse_width_s > e->cfg.deglitch_s) ? 1 : 0;
+                (void)sim_ys_eq_push_time(ams->eq, t_ev + qual_w, AMS_PRIO_E2L_QUAL,
+                                          ams_ev_kind(AMS_EV_E2L_DEGLITCH, (uint32_t)ch),
+                                          live_raw, NULL);
+            } else if (e->cfg.prop_delay_s > 0.0) {
+                (void)sim_ys_eq_push_time(ams->eq, t_ev + e->cfg.prop_delay_s, AMS_PRIO_E2L_QUAL,
+                                          ams_ev_kind(AMS_EV_E2L_PROP, (uint32_t)ch),
+                                          live_raw, NULL);
+            } else {
+                return ams_commit_e2l_logic(ams, ch, live_raw, t_ev);
+            }
+        }
+        break;
+    }
+    case AMS_EV_E2L_GLITCH_END: {
+        AmsE2LState *e = &ams->e2l[ch];
+        if (e->glitch_active && t_ev + 1e-15 >= e->glitch_end_s) {
+            e->glitch_active = 0;
+            e->glitch_amp_v = 0.0;
+            double sig = ams_eval_sig_vec(ams->ckt, NULL, t_ev, e->cfg.sig_kind,
+                                          e->cfg.n_pos, e->cfg.n_neg, e->cfg.elem_id,
+                                          e->cfg.gain, e->cfg.offset);
+            double th_r = 0.0, th_f = 0.0;
+            ams_e2l_thresholds(ams, e, t_ev, &th_r, &th_f);
+            int want_raw = e->raw_high ? (sig >= th_f) : (sig > th_r);
+            ams_mark_ckt_dirty(ams, 0.0);
+            if (want_raw != e->raw_high) {
+                return ams_handle_e2l_raw_flip(ams, ch, want_raw, t_ev);
+            }
+        }
+        break;
+    }
 
     case AMS_EV_L2E_COMMIT:
         ams_commit_l2e_electrical(ams, ch, ev->arg, t_ev);
@@ -2329,7 +2500,16 @@ int sim_ams_save_checkpoint(const SimAmsSession *ams, const char *path)
         (void)ams_ckpt_u64(&f, (uint64_t)e->raw_high);
         (void)ams_ckpt_u64(&f, (uint64_t)e->qual_pending);
         (void)ams_ckpt_u64(&f, (uint64_t)e->qual_target);
+        (void)ams_ckpt_u64(&f, (uint64_t)e->qual_from_min_pw);
         (void)ams_ckpt_u64(&f, (uint64_t)e->logic_out);
+        (void)ams_ckpt_u64(&f, (uint64_t)e->leb_active);
+        (void)ams_ckpt_u64(&f, (uint64_t)e->leb_suppressed_flip);
+        (void)ams_ckpt_f64(&f, e->leb_end_s);
+        (void)ams_ckpt_u64(&f, (uint64_t)e->glitch_active);
+        (void)ams_ckpt_f64(&f, e->glitch_amp_v);
+        (void)ams_ckpt_f64(&f, e->glitch_t0_s);
+        (void)ams_ckpt_f64(&f, e->glitch_tau_s);
+        (void)ams_ckpt_f64(&f, e->glitch_end_s);
     }
     for (size_t i = 0; i < ams->num_l2e; ++i) {
         const AmsL2EState *l = &ams->l2e[i];
@@ -2477,7 +2657,16 @@ int sim_ams_load_checkpoint(SimAmsSession *ams, const char *path)
         e->raw_high = (int)ams_ckpt_u64(&f, 0);
         e->qual_pending = (int)ams_ckpt_u64(&f, 0);
         e->qual_target = (int)ams_ckpt_u64(&f, 0);
+        e->qual_from_min_pw = (int)ams_ckpt_u64(&f, 0);
         e->logic_out = (int)ams_ckpt_u64(&f, 0);
+        e->leb_active = (int)ams_ckpt_u64(&f, 0);
+        e->leb_suppressed_flip = (int)ams_ckpt_u64(&f, 0);
+        e->leb_end_s = ams_ckpt_f64(&f, 0.0);
+        e->glitch_active = (int)ams_ckpt_u64(&f, 0);
+        e->glitch_amp_v = ams_ckpt_f64(&f, 0.0);
+        e->glitch_t0_s = ams_ckpt_f64(&f, 0.0);
+        e->glitch_tau_s = ams_ckpt_f64(&f, 0.0);
+        e->glitch_end_s = ams_ckpt_f64(&f, 0.0);
     }
     for (size_t i = 0; i < tmp->num_l2e; ++i) {
         AmsL2EState *l = &tmp->l2e[i];

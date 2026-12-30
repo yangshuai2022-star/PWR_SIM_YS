@@ -20,8 +20,8 @@ from ._core import abi_version, find_core_library, find_repo_root, version_strin
 MCP_USAGE = """Usage:
   sim-ys mcp                       Start local stdio JSON-RPC MCP server (zero API key)
   sim-ys mcp doctor [options]      Verify Python, dependencies, core ABI, and local stdio handshake
-  sim-ys mcp config [options]      Generate ready-to-paste client configs (Claude / Cursor / Codex / Antigravity)
-  sim-ys mcp install [options]     Preview or safely merge SIM_YS into a local AI client config
+  sim-ys mcp config [options]      Generate ready-to-paste client configs (use --profile core for 11 AI-native tools)
+  sim-ys mcp install [options]     Preview or safely merge SIM_YS into a local AI client config (supports --profile core)
 
 Privacy & execution model:
   SIM_YS never asks for an LLM API key and never uploads user code.
@@ -29,11 +29,11 @@ Privacy & execution model:
 """
 
 FIRST_RUN_PROMPT = (
-    "请通过本地 sim-ys MCP 工具执行以下纯本地闭环验证（不要编造任何数值）：\n"
+    "请通过本地 sim-ys MCP 工具执行以下纯本地闭环验证（不要编造任何数值，优先走低上下文渐进式协议）：\n"
     "1. 调用 sim_validate 检查 user_config/projects/demo_buck_48v12v；\n"
-    "2. 调用 sim_run 运行 nominal_load_step 工况；\n"
-    "3. 调用 sim_inspect_window 核查稳态区间（如 0.007~0.00705 s）的 vout_v、直通与死区时间；\n"
-    "4. 调用 sim_pack_review 生成离线 HTML 验收报告，并明确列出本次实际调用的文件路径、关键指标与求解器健康状态。"
+    "2. 调用 sim_run 运行 nominal_load_step 工况（自动注册 run:latest 句柄）；\n"
+    "3. 调用 sim_brief(target=\"run:latest\") 获取 L0 总览，再调用 sim_inspect_roi(target=\"run:latest\", roi=\"steady_state\") 核查稳态指标、死区与直通（需要看图时可调用 sim_render_card）；\n"
+    "4. 列出实际调用的文件路径、关键指标、求解器健康状态及仍需台架验证的事项（若为 full profile 也可按需调用 sim_pack_review 生成离线 HTML 报告）。"
 )
 
 CLIENTS = ("claude", "cursor", "codex", "antigravity")
@@ -361,24 +361,29 @@ def _cmd_doctor(args: list[str]) -> int:
     return 0 if all_ok else 1
 
 
-def _build_client_configs(repo: Path, cmd_parts: list[str]) -> dict[str, dict[str, object]]:
+def _build_client_configs(
+    repo: Path, cmd_parts: list[str], *, profile: str = "full"
+) -> dict[str, dict[str, object]]:
     command = cmd_parts[0]
     args = cmd_parts[1:]
     cwd = str(repo)
-    json_entry = {"command": command, "args": args, "cwd": cwd}
-    json_doc = {"mcpServers": {"sim-ys": json_entry}}
-
-    claude_parts = ["claude", "mcp", "add", "--transport", "stdio", "sim-ys", "--", command, *args]
+    json_entry: dict[str, object] = {"command": command, "args": args, "cwd": cwd}
+    claude_parts = ["claude", "mcp", "add", "--transport", "stdio", "sim-ys"]
     toml_args = ", ".join(json.dumps(item) for item in args)
-    toml_block = "\n".join(
-        [
-            "[mcp_servers.sim-ys]",
-            f"command = {json.dumps(command)}",
-            f"args = [{toml_args}]",
-            f"cwd = {json.dumps(cwd)}",
-            "tool_timeout_sec = 900",
-        ]
-    )
+    toml_lines = [
+        "[mcp_servers.sim-ys]",
+        f"command = {json.dumps(command)}",
+        f"args = [{toml_args}]",
+        f"cwd = {json.dumps(cwd)}",
+        "tool_timeout_sec = 900",
+    ]
+    if profile == "core":
+        json_entry["env"] = {"SIM_YS_MCP_PROFILE": "core"}
+        claude_parts.extend(["-e", "SIM_YS_MCP_PROFILE=core"])
+        toml_lines.extend(["", "[mcp_servers.sim-ys.env]", 'SIM_YS_MCP_PROFILE = "core"'])
+    claude_parts.extend(["--", command, *args])
+    json_doc = {"mcpServers": {"sim-ys": json_entry}}
+    toml_block = "\n".join(toml_lines)
 
     return {
         "claude": {
@@ -410,6 +415,12 @@ def _build_client_configs(repo: Path, cmd_parts: list[str]) -> dict[str, dict[st
 def _cmd_config(args: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="sim-ys mcp config", description="Print MCP client configurations.")
     parser.add_argument("--client", choices=(*CLIENTS, "all"), default="all", help="Target AI client")
+    parser.add_argument(
+        "--profile",
+        choices=("full", "core"),
+        default="full",
+        help="MCP tool profile: 'full' (all tools) or 'core' (11 AI-native tools via SIM_YS_MCP_PROFILE=core)",
+    )
     parser.add_argument("--json", action="store_true", help="Output structured JSON")
     parser.add_argument("--exe", help="Override path to sim-ys executable")
     parser.add_argument("--repo", help="Override SIM_YS repository root")
@@ -419,13 +430,14 @@ def _cmd_config(args: list[str]) -> int:
 
     repo = _resolve_repo(ns.repo)
     cmd_parts = _resolve_mcp_command(repo, ns.exe)
-    all_configs = _build_client_configs(repo, cmd_parts)
+    all_configs = _build_client_configs(repo, cmd_parts, profile=ns.profile)
     selected_keys = list(CLIENTS) if ns.client == "all" else [ns.client]
     selected = {k: all_configs[k] for k in selected_keys}
 
     payload = {
         "api_key_required": False,
         "network_required": False,
+        "profile": ns.profile,
         "repo_root": str(repo),
         "command": cmd_parts[0],
         "args": cmd_parts[1:],
@@ -516,6 +528,8 @@ def _merge_codex_toml(existing_text: str | None, toml_block: str) -> tuple[str, 
             if section == "mcp_servers.sim-ys":
                 start_idx = idx
         else:
+            if section == "mcp_servers.sim-ys.env":
+                continue
             end_idx = idx
             break
     if start_idx is not None:
@@ -534,6 +548,12 @@ def _cmd_install(args: list[str]) -> int:
         description="Preview (default) or safely apply SIM_YS MCP registration into an AI client.",
     )
     parser.add_argument("--client", required=True, choices=CLIENTS, help="Target AI client")
+    parser.add_argument(
+        "--profile",
+        choices=("full", "core"),
+        default="full",
+        help="MCP tool profile: 'full' (all tools) or 'core' (11 AI-native tools via SIM_YS_MCP_PROFILE=core)",
+    )
     parser.add_argument("--scope", choices=("project", "user"), default="project", help="Cursor config scope")
     parser.add_argument("--target", help="Explicit target config file path")
     parser.add_argument("--apply", action="store_true", help="Write changes (omit for safe dry-run preview)")
@@ -547,7 +567,7 @@ def _cmd_install(args: list[str]) -> int:
 
     repo = _resolve_repo(ns.repo)
     cmd_parts = _resolve_mcp_command(repo, ns.exe)
-    configs = _build_client_configs(repo, cmd_parts)
+    configs = _build_client_configs(repo, cmd_parts, profile=ns.profile)
     do_apply = bool(ns.apply and not ns.dry_run)
 
     if ns.client == "claude":

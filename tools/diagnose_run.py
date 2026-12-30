@@ -18,7 +18,9 @@ import numpy as np
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tools.analyze_wfs import _channel_stats, _gate_pair_common_axis, _gate_report, _load_wfs
+from tools.analyze_wfs import (
+    _channel_stats, _gate_pair_common_axis, _gate_report, _load_wfs, _time_weighted_mean, _window_samples,
+)
 from tools.physics_eye import analyze_physics_eye
 from tools.validate_sim_spec import validate_diagnosis_dict, validate_sim_spec_dict, validate_sim_spec_file
 
@@ -217,6 +219,77 @@ def _assertion_result(assertion: dict, measured: float) -> dict:
         "target": target, "margin": max(-sys.float_info.max, min(sys.float_info.max, margin)) or 0,
         "passed": margin >= 0, "severity": assertion["severity"],
     }
+
+
+WINDOW_ASSERTION_METRICS = ("vout_min", "vout_max", "vout_p2p", "vout_steady_mean")
+
+
+def _window_assertion_measurement(assertion: dict, manifest: dict, axes: dict, signals: dict) -> tuple[dict | None, str]:
+    entries = {entry["id"]: entry for entry in manifest["signals"]}
+    channel = next((name for name in ("vout_v", "vout") if name in signals and name in entries), None)
+    if channel is None:
+        return None, "vout channel is missing"
+    entry = entries[channel]
+    axis_name = entry.get("axis")
+    if not isinstance(axis_name, str) or axis_name not in axes:
+        return None, f"{channel} time axis is missing"
+    t = axes[axis_name]
+    y = signals[channel]
+    lo, hi = (float(value) for value in assertion["window_s"])
+    if hi <= lo:
+        return None, "window_s must be ordered"
+    if lo < float(t[0]) or hi > float(t[-1]):
+        return None, (
+            f"window [{lo:g}, {hi:g}] exceeds {channel} coverage [{float(t[0]):g}, {float(t[-1]):g}]")
+    is_step = entry.get("kind") == "step" if "kind" in entry else bool(entry.get("is_step", False))
+    clipped = _window_samples(t, y.astype(np.float64, copy=False), lo, hi, is_step)
+    if clipped is None:
+        return None, "window contains no samples"
+    tw, yw = clipped
+    if len(yw) == 0 or not np.all(np.isfinite(yw)):
+        return None, "window contains non-finite samples"
+    metric = assertion["metric"]
+    extreme_t = None
+    if metric == "vout_min":
+        measured = float(np.min(yw))
+        extreme_t = float(tw[int(np.argmin(yw))])
+    elif metric == "vout_max":
+        measured = float(np.max(yw))
+        extreme_t = float(tw[int(np.argmax(yw))])
+    elif metric == "vout_p2p":
+        measured = float(np.max(yw) - np.min(yw))
+        extreme_t = float(tw[int(np.argmax(yw))])
+    elif metric == "vout_steady_mean":
+        measured = float(_time_weighted_mean(tw, yw, is_step))
+    else:
+        return None, f"unsupported window metric {metric!r}"
+    if not _finite(measured):
+        return None, "non-finite measurement"
+    return {
+        "value": measured, "channel": channel, "unit": str(entry.get("unit", "")),
+        "window_s": [lo, hi], "extreme_t_s": extreme_t, "tw": tw, "yw": yw,
+    }, ""
+
+
+def _first_violation_time(metric: str, assertion: dict, tw: np.ndarray, yw: np.ndarray,
+                          measured: float) -> float | None:
+    """Earliest instant a determinable window assertion is violated, never fabricated."""
+    op = assertion["op"]
+    if op == "between":
+        return None
+    limit = float(assertion["limit"])
+    if metric == "vout_min" and op in (">=", ">"):
+        mask = yw < limit if op == ">=" else yw <= limit
+    elif metric == "vout_max" and op in ("<=", "<"):
+        mask = yw > limit if op == "<=" else yw >= limit
+    elif metric == "vout_p2p" and op in ("<=", "<"):
+        running = np.maximum.accumulate(yw) - np.minimum.accumulate(yw)
+        mask = running > limit if op == "<=" else running >= limit
+    else:
+        return None
+    if not bool(np.any(mask)):
+        return None
+    return float(tw[int(np.flatnonzero(mask)[0])])
 
 
 def _finite(value: object) -> bool:
@@ -622,6 +695,34 @@ def diagnose_run(
         if scope and scenario_id not in scope:
             continue
         metric = assertion["metric"]
+        if "window_s" in assertion:
+            measurement, reason = _window_assertion_measurement(assertion, manifest, axes, signals)
+            if measurement is None:
+                hard_missing |= assertion["severity"] == "hard"
+                notes.append(f"Unavailable metric for {assertion['id']}: {reason}")
+                continue
+            limits = (assertion["min"], assertion["max"]) if assertion["op"] == "between" else (assertion["limit"],)
+            if not all(_finite(limit) for limit in limits):
+                hard_missing |= assertion["severity"] == "hard"
+                notes.append(f"Unrepresentable limit for {assertion['id']}")
+                continue
+            result = _assertion_result(assertion, measurement["value"])
+            result.update({
+                "window_s": measurement["window_s"],
+                "channel": measurement["channel"],
+                "unit": measurement["unit"],
+            })
+            if _finite(measurement["extreme_t_s"]) and measurement["extreme_t_s"] >= 0:
+                result["extreme_t_s"] = measurement["extreme_t_s"]
+            violation = None if result["passed"] else _first_violation_time(
+                metric, assertion, measurement["tw"], measurement["yw"], measurement["value"])
+            if violation is not None and _finite(violation) and violation >= 0:
+                result["first_violation_t_s"] = violation
+            results.append(result)
+            if not result["passed"] and result["severity"] == "hard":
+                failed_times.append(
+                    result.get("first_violation_t_s", result.get("extreme_t_s", measurement["window_s"][1])))
+            continue
         measured = metrics.get(metric)
         if not _finite(measured):
             hard_missing |= assertion["severity"] == "hard"

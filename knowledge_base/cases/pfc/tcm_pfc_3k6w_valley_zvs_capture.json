@@ -1,0 +1,39 @@
+{
+  "schema": "sim_ys.knowledge_case.v1",
+  "case_id": "tcm_pfc_3k6w_valley_zvs_capture",
+  "domain": "pfc",
+  "title": "3.6 kW 2-phase TCM Totem-Pole PFC independent phasing vs naive TBPHS sync",
+  "topology": "tcm_totem_pole_pfc_2ph",
+  "tags": ["pfc", "tcm", "zvs", "valley_capture", "interleaving", "coss", "tlv320"],
+  "problem": "Naive TBPHS synchronization between phases disturbs TCM valley/ZVS turn-on capture across variable switching frequency and nonlinear Coss(Vds).",
+  "project_ref": "user_config/projects/tcm_pfc_3k6w/sim_spec.json",
+  "hardware_params": {
+    "vac_rms_v": 230.0,
+    "vout_ref_v": 400.0,
+    "p_load_w": 3600.0,
+    "l_pfc_h": 6.8e-5,
+    "f_line_hz": 50.0,
+    "vloop_ts_s": 1.5151515151515152e-5
+  },
+  "failure_signature": {
+    "assertions": ["shoot_through == 0", "vout_mean_v in [390, 410]", "pf >= 0.98", "zvs_rate_pct >= 80"]
+  },
+  "fault_chain": [
+    "naive TBPHS sync forces phase reset independent of inductor ZCD valley",
+    "premature turn-on increases Coss loss and risks losing ZVS rate",
+    "valley/ZVS capture priority decouples turn-on safety from interleaving adjustment"
+  ],
+  "eliminated_hypotheses": [
+    "Line-frequency voltage loop saturation alone (66 kHz ISR + 10 kHz slow ZOH)"
+  ],
+  "root_cause": "Coupling rigid TBPHS sync ahead of physical valley/ZVS detection violates variable-frequency TCM turn-on timing.",
+  "fix_summary": "Prioritize valley/ZVS turn-on capture with nonlinear Coss(Vds) and TLV320 delay/LEB modeling; validate against grid dropout, phase reversal, and +200 V surge scenarios.",
+  "replay": {
+    "argv": ["python3", "tools/validate_sim_spec.py", "user_config/projects/tcm_pfc_3k6w/sim_spec.json"]
+  },
+  "evidence_grade": "INFERRED",
+  "unverified_scope": [
+    "Model/spec present in user_config/projects/tcm_pfc_3k6w/; full Tier-C Linux host benchmark and real bench correlation remain pending."
+  ],
+  "recorded_at": "2026-12-25T00:00:00+00:00"
+}

@@ -118,6 +118,28 @@ int dsp_ckt_add_halfbridge(SimCircuit *ckt, DspSubsystem *dsp, const char *name,
         hs_out, ls_out);
 }
 
+int dsp_ckt_driver_gate_eval(void *ctx, int gate_arg, double t_s)
+{
+    (void)t_s;
+    const DspBoardGateBridge *gb = (const DspBoardGateBridge *)ctx;
+    if (gb == NULL || gb->driver == NULL || gb->fallback_off) return 0;
+    return (gate_arg == 0) ? (gb->mna_h ? 1 : 0)
+                           : (gb->mna_l ? 1 : 0);
+}
+
+int dsp_ckt_add_halfbridge_with_driver(SimCircuit *ckt, const char *name,
+                                       int n_dc_pos, int n_sw, int n_dc_neg,
+                                       const SimCktMosfetParams *hs_params,
+                                       const SimCktMosfetParams *ls_params,
+                                       DspBoardGateBridge *gate_br,
+                                       int *hs_out, int *ls_out)
+{
+    if (ckt == NULL || gate_br == NULL || gate_br->driver == NULL) return -1;
+    return sim_ys_ckt_add_halfbridge(
+        ckt, name, n_dc_pos, n_sw, n_dc_neg, hs_params, ls_params,
+        dsp_ckt_driver_gate_eval, gate_br, 0, 1, hs_out, ls_out);
+}
+
 int dsp_ckt_add_ps_fullbridge(SimCircuit *ckt, DspSubsystem *dsp, const char *name,
                               int n_dc_pos, int n_sw_a, int n_sw_b, int n_dc_neg,
                               const SimCktMosfetParams *mos_params, uint32_t ps_mod_ch)
@@ -1063,6 +1085,9 @@ static int dispatch_one_bridge_event(BridgeRunState *rs, SimEventQueue *eq,
     }
 
     if (dsp->gate_dirty) {
+        if (br->on_gate_update != NULL) {
+            br->on_gate_update(dsp, t_now, br->user_ctx);
+        }
         uint64_t tag = (step_epoch << 40u) | compute_mod_gate_tag(dsp);
         if (!sim_ys_ckt_invalidate(ckt, tag, 0.0)) {
             return 0;
@@ -1139,6 +1164,9 @@ static int prepare_bridge_compile_and_queue(DspCircuitBridge *br, double t0,
             DspCompConfig cc = dsp->comps[c].cfg;
             dsp_comp_init(&dsp->comps[c], &cc, dsp->dacs, dsp->sig_bus, t0);
         }
+    }
+    if (br->on_gate_update != NULL) {
+        br->on_gate_update(dsp, t0, br->user_ctx);
     }
     (void)sim_ys_ckt_invalidate(ckt, compute_mod_gate_tag(dsp), 0.0);
     *eq_out = eq;
@@ -1905,6 +1933,995 @@ int dsp_ckt_flight_recorder_run(DspCircuitBridge *br, double t0, double t_stop,
     }
     flight_cleanup_ring(ring, cfg.ring_slots);
     return ok;
+}
+
+/* ---- Time-Travel Bundles (SYTT1), Interventions & Zero-I/O RAM Forks ---- */
+
+typedef struct {
+    DspIsrCallback adc_cb[DSP_MAX_ADC_INTS];
+    void *adc_ctx[DSP_MAX_ADC_INTS];
+    DspIsrCallback timer_cb[DSP_MAX_TIMERS];
+    void *timer_ctx[DSP_MAX_TIMERS];
+    DspIsrCallback tz_cb[DSP_MAX_MODULATORS];
+    void *tz_ctx[DSP_MAX_MODULATORS];
+} DspLiveCallbacks;
+
+struct DspRamSnapshot {
+    SimCktSnapshot *ckt_snap;
+    DspSubsystem dsp_snap;
+    uint64_t step_epoch;
+    uint64_t prng_state;
+    double time_s;
+    size_t event_count;
+    SimEvent events[SIM_EVENT_QUEUE_CAP];
+    size_t fw_bytes;
+    uint8_t *fw_buf;
+    size_t board_bytes;
+    uint8_t *board_buf;
+};
+
+static uint32_t tt_crc32_update(uint32_t crc, const void *data, size_t len)
+{
+    const uint8_t *p = (const uint8_t *)data;
+    uint32_t c = crc;
+    for (size_t i = 0u; i < len; ++i) {
+        c ^= (uint32_t)p[i];
+        for (int b = 0; b < 8; ++b) {
+            c = (c & 1u) ? ((c >> 1u) ^ 0xEDB88320u) : (c >> 1u);
+        }
+    }
+    return c;
+}
+
+static void tt_save_callbacks(const DspSubsystem *dsp, DspLiveCallbacks *cb)
+{
+    for (uint32_t i = 0u; i < DSP_MAX_ADC_INTS; ++i) {
+        cb->adc_cb[i] = dsp->adc_ints[i].cb;
+        cb->adc_ctx[i] = dsp->adc_ints[i].ctx;
+    }
+    for (uint32_t i = 0u; i < DSP_MAX_TIMERS; ++i) {
+        cb->timer_cb[i] = dsp->timers[i].cb;
+        cb->timer_ctx[i] = dsp->timers[i].ctx;
+    }
+    for (uint32_t i = 0u; i < DSP_MAX_MODULATORS; ++i) {
+        cb->tz_cb[i] = dsp->tz_ints[i].cb;
+        cb->tz_ctx[i] = dsp->tz_ints[i].ctx;
+    }
+}
+
+static void tt_restore_callbacks(DspSubsystem *dsp, const DspLiveCallbacks *cb)
+{
+    for (uint32_t i = 0u; i < DSP_MAX_ADC_INTS; ++i) {
+        dsp->adc_ints[i].cb = cb->adc_cb[i];
+        dsp->adc_ints[i].ctx = cb->adc_ctx[i];
+    }
+    for (uint32_t i = 0u; i < DSP_MAX_TIMERS; ++i) {
+        dsp->timers[i].cb = cb->timer_cb[i];
+        dsp->timers[i].ctx = cb->timer_ctx[i];
+    }
+    for (uint32_t i = 0u; i < DSP_MAX_MODULATORS; ++i) {
+        dsp->tz_ints[i].cb = cb->tz_cb[i];
+        dsp->tz_ints[i].ctx = cb->tz_ctx[i];
+    }
+}
+
+static void tt_scrub_dsp_pointers(DspSubsystem *dsp)
+{
+    dsp->eq = NULL;
+    for (uint32_t i = 0u; i < DSP_MAX_ADC_INTS; ++i) {
+        dsp->adc_ints[i].cb = NULL;
+        dsp->adc_ints[i].ctx = NULL;
+    }
+    for (uint32_t i = 0u; i < DSP_MAX_TIMERS; ++i) {
+        dsp->timers[i].cb = NULL;
+        dsp->timers[i].ctx = NULL;
+    }
+    for (uint32_t i = 0u; i < DSP_MAX_MODULATORS; ++i) {
+        dsp->tz_ints[i].cb = NULL;
+        dsp->tz_ints[i].ctx = NULL;
+    }
+}
+
+static int tt_write_u64(FILE *fp, uint64_t v, uint32_t *crc)
+{
+    uint8_t b[8];
+    for (int i = 0; i < 8; ++i) {
+        b[i] = (uint8_t)(v & 0xFFu);
+        v >>= 8u;
+    }
+    if (fwrite(b, 1u, 8u, fp) != 8u) return 0;
+    *crc = tt_crc32_update(*crc, b, 8u);
+    return 1;
+}
+
+static int tt_read_u64(FILE *fp, uint64_t *v_out, uint32_t *crc)
+{
+    uint8_t b[8];
+    if (fread(b, 1u, 8u, fp) != 8u) return 0;
+    *crc = tt_crc32_update(*crc, b, 8u);
+    uint64_t v = 0ULL;
+    for (int i = 7; i >= 0; --i) {
+        v = (v << 8u) | (uint64_t)b[i];
+    }
+    *v_out = v;
+    return 1;
+}
+
+static int tt_write_bytes(FILE *fp, const void *buf, size_t len, uint32_t *crc)
+{
+    if (len == 0u) return 1;
+    if (fwrite(buf, 1u, len, fp) != len) return 0;
+    *crc = tt_crc32_update(*crc, buf, len);
+    return 1;
+}
+
+static int tt_read_bytes(FILE *fp, void *buf, size_t len, uint32_t *crc)
+{
+    if (len == 0u) return 1;
+    if (fread(buf, 1u, len, fp) != len) return 0;
+    *crc = tt_crc32_update(*crc, buf, len);
+    return 1;
+}
+
+static int tt_read_file_all(const char *path, uint8_t **buf_out, size_t *len_out)
+{
+    FILE *fp = fopen(path, "rb");
+    if (fp == NULL) return 0;
+    if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return 0; }
+    long sz = ftell(fp);
+    if (sz < 0 || fseek(fp, 0, SEEK_SET) != 0) { fclose(fp); return 0; }
+    size_t len = (size_t)sz;
+    uint8_t *buf = (uint8_t *)malloc(len > 0u ? len : 1u);
+    if (buf == NULL) { fclose(fp); return 0; }
+    if (len > 0u && fread(buf, 1u, len, fp) != len) {
+        free(buf);
+        fclose(fp);
+        return 0;
+    }
+    fclose(fp);
+    *buf_out = buf;
+    *len_out = len;
+    return 1;
+}
+
+static void tt_snapshot_events(const SimEventQueue *eq, SimEvent *events_out, size_t *count_out)
+{
+    SimEvent raw_ev[SIM_EVENT_QUEUE_CAP];
+    size_t n_raw = (eq != NULL) ? sim_ys_eq_snapshot(eq, raw_ev, SIM_EVENT_QUEUE_CAP) : 0u;
+    size_t n_keep = 0u;
+    for (size_t i = 0u; i < n_raw; ++i) {
+        uint32_t cls = br_kind_class(raw_ev[i].kind);
+        if (cls == BR_EV_CLS_LOG_SAMPLE || cls == BR_EV_CLS_LOG_EDGE) {
+            continue;
+        }
+        raw_ev[i].user_ctx = NULL;
+        events_out[n_keep++] = raw_ev[i];
+    }
+    if (n_keep > 1u) {
+        qsort(events_out, n_keep, sizeof(SimEvent), flight_cmp_ev_seq);
+    }
+    *count_out = n_keep;
+}
+
+static int tt_rebuild_event_queue(const DspSubsystem *dsp, const SimEvent *events,
+                                  size_t count, SimEventQueue **eq_io)
+{
+    if (*eq_io != NULL) {
+        sim_ys_eq_destroy(*eq_io);
+        *eq_io = NULL;
+    }
+    SimEventQueue *eq = sim_ys_eq_create(1.0 / (dsp->clk_hz * 1000.0));
+    if (eq == NULL) return 0;
+    for (size_t i = 0u; i < count; ++i) {
+        const SimEvent *ev = &events[i];
+        int ok = (ev->tick >= 0)
+            ? sim_ys_eq_push_tick(eq, ev->tick, ev->period_ticks, ev->priority, ev->kind, ev->arg, NULL)
+            : sim_ys_eq_push_time(eq, ev->time_s, ev->priority, ev->kind, ev->arg, NULL);
+        if (!ok) {
+            sim_ys_eq_destroy(eq);
+            return 0;
+        }
+    }
+    *eq_io = eq;
+    return 1;
+}
+
+int dsp_ckt_tt_save(const DspCircuitBridge *br, const SimEventQueue *eq,
+                    uint64_t step_epoch, const void *fw_state, size_t fw_bytes,
+                    const void *board_state, size_t board_bytes,
+                    uint64_t prng_state, const char *bundle_path)
+{
+    if (br == NULL || br->dsp == NULL || br->ckt == NULL ||
+        bundle_path == NULL || bundle_path[0] == '\0') {
+        return 0;
+    }
+    if ((fw_bytes > 0u && fw_state == NULL) || (board_bytes > 0u && board_state == NULL)) {
+        return 0;
+    }
+    char ckt_tmp[600];
+    char stage_path[600];
+    int n1 = snprintf(ckt_tmp, sizeof(ckt_tmp), "%s.ckt.tmp", bundle_path);
+    int n2 = snprintf(stage_path, sizeof(stage_path), "%s.stage.tmp", bundle_path);
+    if (n1 <= 0 || (size_t)n1 >= sizeof(ckt_tmp) || n2 <= 0 || (size_t)n2 >= sizeof(stage_path)) {
+        return 0;
+    }
+    if (!sim_ys_ckt_save_checkpoint_ex(br->ckt, ckt_tmp)) {
+        return 0;
+    }
+    uint8_t *ckt_blob = NULL;
+    size_t ckt_len = 0u;
+    int ok = tt_read_file_all(ckt_tmp, &ckt_blob, &ckt_len);
+    (void)remove(ckt_tmp);
+    if (!ok) return 0;
+
+    DspSubsystem dsp_clean = *br->dsp;
+    tt_scrub_dsp_pointers(&dsp_clean);
+
+    SimEvent evs[SIM_EVENT_QUEUE_CAP];
+    size_t ev_cnt = 0u;
+    tt_snapshot_events(eq, evs, &ev_cnt);
+
+    FILE *fp = fopen(stage_path, "wb");
+    if (fp == NULL) {
+        free(ckt_blob);
+        return 0;
+    }
+    uint32_t crc = 0xFFFFFFFFu;
+    static const uint8_t k_tt_magic[8] = {'S', 'Y', 'T', 'T', '1', 0u, 0u, 0u};
+    double t_now = sim_ys_ckt_time(br->ckt);
+    uint64_t t_bits = 0ULL;
+    memcpy(&t_bits, &t_now, sizeof(t_bits));
+
+    ok = tt_write_bytes(fp, k_tt_magic, 8u, &crc) &&
+         tt_write_u64(fp, t_bits, &crc) &&
+         tt_write_u64(fp, step_epoch, &crc) &&
+         tt_write_u64(fp, prng_state, &crc) &&
+         tt_write_u64(fp, (uint64_t)sizeof(DspSubsystem), &crc) &&
+         tt_write_u64(fp, (uint64_t)ckt_len, &crc) &&
+         tt_write_u64(fp, (uint64_t)ev_cnt, &crc) &&
+         tt_write_u64(fp, (uint64_t)fw_bytes, &crc) &&
+         tt_write_u64(fp, (uint64_t)board_bytes, &crc) &&
+         tt_write_bytes(fp, ckt_blob, ckt_len, &crc) &&
+         tt_write_bytes(fp, &dsp_clean, sizeof(DspSubsystem), &crc) &&
+         tt_write_bytes(fp, evs, ev_cnt * sizeof(SimEvent), &crc) &&
+         tt_write_bytes(fp, fw_state, fw_bytes, &crc) &&
+         tt_write_bytes(fp, board_state, board_bytes, &crc);
+    if (ok) {
+        uint32_t final_crc = crc ^ 0xFFFFFFFFu;
+        uint8_t cb[4] = {
+            (uint8_t)(final_crc & 0xFFu),
+            (uint8_t)((final_crc >> 8u) & 0xFFu),
+            (uint8_t)((final_crc >> 16u) & 0xFFu),
+            (uint8_t)((final_crc >> 24u) & 0xFFu)
+        };
+        ok = (fwrite(cb, 1u, 4u, fp) == 4u);
+    }
+    free(ckt_blob);
+    if (fclose(fp) != 0) ok = 0;
+    if (ok) ok = (rename(stage_path, bundle_path) == 0);
+    if (!ok) (void)remove(stage_path);
+    return ok;
+}
+
+int dsp_ckt_tt_load(DspCircuitBridge *br, SimEventQueue **eq_io,
+                    uint64_t *step_epoch_out, void *fw_state, size_t fw_bytes,
+                    void *board_state, size_t board_bytes,
+                    uint64_t *prng_out, SimCktMutateMode mutate_mode,
+                    const char *bundle_path)
+{
+    if (br == NULL || br->dsp == NULL || br->ckt == NULL || eq_io == NULL ||
+        bundle_path == NULL || bundle_path[0] == '\0') {
+        return 0;
+    }
+    FILE *fp = fopen(bundle_path, "rb");
+    if (fp == NULL) return 0;
+
+    uint32_t crc = 0xFFFFFFFFu;
+    uint8_t magic[8] = {0};
+    static const uint8_t k_tt_magic[8] = {'S', 'Y', 'T', 'T', '1', 0u, 0u, 0u};
+    uint64_t t_bits = 0ULL, step_epoch = 0ULL, prng_state = 0ULL;
+    uint64_t dsp_sz = 0ULL, ckt_len = 0ULL, ev_cnt = 0ULL;
+    uint64_t file_fw = 0ULL, file_board = 0ULL;
+    int ok = tt_read_bytes(fp, magic, 8u, &crc) &&
+             memcmp(magic, k_tt_magic, 8u) == 0 &&
+             tt_read_u64(fp, &t_bits, &crc) &&
+             tt_read_u64(fp, &step_epoch, &crc) &&
+             tt_read_u64(fp, &prng_state, &crc) &&
+             tt_read_u64(fp, &dsp_sz, &crc) &&
+             dsp_sz == (uint64_t)sizeof(DspSubsystem) &&
+             tt_read_u64(fp, &ckt_len, &crc) &&
+             ckt_len > 0ULL && ckt_len < (64ULL * 1024ULL * 1024ULL) &&
+             tt_read_u64(fp, &ev_cnt, &crc) &&
+             ev_cnt <= (uint64_t)SIM_EVENT_QUEUE_CAP &&
+             tt_read_u64(fp, &file_fw, &crc) &&
+             file_fw <= (16ULL * 1024ULL * 1024ULL) &&
+             tt_read_u64(fp, &file_board, &crc) &&
+             file_board <= (16ULL * 1024ULL * 1024ULL);
+    if (!ok) {
+        fclose(fp);
+        return 0;
+    }
+
+    uint8_t *ckt_blob = (uint8_t *)malloc((size_t)ckt_len);
+    DspSubsystem *dsp_tmp = (DspSubsystem *)malloc(sizeof(DspSubsystem));
+    SimEvent *evs = (ev_cnt > 0ULL) ? (SimEvent *)malloc((size_t)ev_cnt * sizeof(SimEvent)) : NULL;
+    uint8_t *fw_tmp = (file_fw > 0ULL) ? (uint8_t *)malloc((size_t)file_fw) : NULL;
+    uint8_t *bd_tmp = (file_board > 0ULL) ? (uint8_t *)malloc((size_t)file_board) : NULL;
+
+    ok = (ckt_blob != NULL && dsp_tmp != NULL &&
+          (ev_cnt == 0ULL || evs != NULL) &&
+          (file_fw == 0ULL || fw_tmp != NULL) &&
+          (file_board == 0ULL || bd_tmp != NULL));
+    if (ok) {
+        ok = tt_read_bytes(fp, ckt_blob, (size_t)ckt_len, &crc) &&
+             tt_read_bytes(fp, dsp_tmp, sizeof(DspSubsystem), &crc) &&
+             tt_read_bytes(fp, evs, (size_t)ev_cnt * sizeof(SimEvent), &crc) &&
+             tt_read_bytes(fp, fw_tmp, (size_t)file_fw, &crc) &&
+             tt_read_bytes(fp, bd_tmp, (size_t)file_board, &crc);
+    }
+    if (ok) {
+        uint8_t cb[4];
+        if (fread(cb, 1u, 4u, fp) != 4u || fgetc(fp) != EOF) {
+            ok = 0;
+        } else {
+            uint32_t got_crc = (uint32_t)cb[0] | ((uint32_t)cb[1] << 8u) |
+                               ((uint32_t)cb[2] << 16u) | ((uint32_t)cb[3] << 24u);
+            if (got_crc != (crc ^ 0xFFFFFFFFu)) ok = 0;
+        }
+    }
+    fclose(fp);
+
+    if (ok && file_fw > 0ULL && (fw_state == NULL || fw_bytes != (size_t)file_fw)) {
+        ok = 0;
+    }
+    if (ok && file_board > 0ULL && (board_state == NULL || board_bytes != (size_t)file_board)) {
+        ok = 0;
+    }
+
+    if (ok) {
+        static unsigned long s_tt_ld_seq = 0UL;
+        char ckt_tmp[600];
+        int n = snprintf(ckt_tmp, sizeof(ckt_tmp), "%s.ld.%lu.%lu.tmp",
+                         bundle_path, (unsigned long)((size_t)br & 0xFFFFFUL), ++s_tt_ld_seq);
+        if (n <= 0 || (size_t)n >= sizeof(ckt_tmp)) {
+            ok = 0;
+        } else {
+            FILE *cf = fopen(ckt_tmp, "wb");
+            if (cf == NULL || fwrite(ckt_blob, 1u, (size_t)ckt_len, cf) != (size_t)ckt_len) {
+                ok = 0;
+            }
+            if (cf != NULL && fclose(cf) != 0) ok = 0;
+            if (ok) ok = sim_ys_ckt_load_checkpoint_compat(br->ckt, ckt_tmp, mutate_mode);
+            (void)remove(ckt_tmp);
+        }
+    }
+    if (ok) {
+        DspLiveCallbacks saved_cb;
+        tt_save_callbacks(br->dsp, &saved_cb);
+        *br->dsp = *dsp_tmp;
+        tt_restore_callbacks(br->dsp, &saved_cb);
+        ok = tt_rebuild_event_queue(br->dsp, evs, (size_t)ev_cnt, eq_io);
+        if (ok) {
+            br->dsp->eq = *eq_io;
+            if (file_fw > 0ULL) memcpy(fw_state, fw_tmp, (size_t)file_fw);
+            if (file_board > 0ULL) memcpy(board_state, bd_tmp, (size_t)file_board);
+            if (step_epoch_out != NULL) *step_epoch_out = step_epoch;
+            if (prng_out != NULL) *prng_out = prng_state;
+        }
+    }
+
+    free(ckt_blob);
+    free(dsp_tmp);
+    free(evs);
+    free(fw_tmp);
+    free(bd_tmp);
+    return ok;
+}
+
+int dsp_ckt_tt_apply_intervention(DspCircuitBridge *br, const DspTtIntervention *iv)
+{
+    if (br == NULL || br->dsp == NULL || br->ckt == NULL) return 0;
+    if (iv == NULL) return 1;
+    DspSubsystem *dsp = br->dsp;
+
+    if (iv->has_exec_delay_s) {
+        if (!isfinite(iv->exec_delay_s) || iv->exec_delay_s < 0.0) return 0;
+        for (uint32_t i = 0u; i < DSP_MAX_ADC_INTS; ++i) {
+            if (dsp->adc_ints[i].bound) {
+                dsp->adc_ints[i].exec_delay_s = iv->exec_delay_s;
+            }
+        }
+    }
+    if (iv->has_deadband) {
+        if (iv->mod_ch >= DSP_MAX_MODULATORS || !dsp->mods[iv->mod_ch].configured) return 0;
+        DspModulator *m = &dsp->mods[iv->mod_ch];
+        m->leg_a.red_shadow = iv->red_counts;
+        m->leg_a.fed_shadow = iv->fed_counts;
+        m->leg_a.red_counts = iv->red_counts;
+        m->leg_a.fed_counts = iv->fed_counts;
+        dsp->gate_dirty = 1;
+    }
+    if (iv->has_driver_delay_s) {
+        if (!isfinite(iv->driver_delay_s) || iv->driver_delay_s < 0.0) return 0;
+        uint32_t extra = (uint32_t)llround(iv->driver_delay_s * dsp->clk_hz);
+        for (uint32_t ch = 0u; ch < DSP_MAX_MODULATORS; ++ch) {
+            if (!dsp->mods[ch].configured) continue;
+            dsp->mods[ch].leg_a.red_counts += extra;
+            dsp->mods[ch].leg_a.red_shadow += extra;
+            dsp->mods[ch].leg_a.fed_counts += extra;
+            dsp->mods[ch].leg_a.fed_shadow += extra;
+            if (dsp->mods[ch].type == DSP_MOD_PHASE_SHIFT) {
+                dsp->mods[ch].leg_b.red_counts += extra;
+                dsp->mods[ch].leg_b.red_shadow += extra;
+                dsp->mods[ch].leg_b.fed_counts += extra;
+                dsp->mods[ch].leg_b.fed_shadow += extra;
+            }
+        }
+        dsp->gate_dirty = 1;
+    }
+    if (iv->has_pcmd_override) {
+        if (iv->pcmd_mod_ch >= DSP_MAX_MODULATORS || !dsp->mods[iv->pcmd_mod_ch].configured ||
+            !isfinite(iv->pcmd_override)) {
+            return 0;
+        }
+        DspModulator *m = &dsp->mods[iv->pcmd_mod_ch];
+        m->shadow_pcmd = iv->pcmd_override;
+        m->active_pcmd = iv->pcmd_override;
+        dsp->gate_dirty = 1;
+    }
+    if (iv->has_fault_config) {
+        dsp->fault_config = iv->fault_config;
+    }
+    for (size_t i = 0u; i < iv->num_elem_overrides && i < DSP_TT_MAX_ELEM_OVERRIDES; ++i) {
+        const DspTtElemOverride *ov = &iv->elem_overrides[i];
+        int eid = sim_ys_ckt_find_elem(br->ckt, ov->elem_name);
+        if (eid < 0) return 0;
+        if (!sim_ys_ckt_mutate_elem_param(br->ckt, eid, ov->param_slot, ov->value, ov->mode)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+DspRamSnapshot *dsp_ckt_ram_snap_capture(const DspCircuitBridge *br,
+                                         const SimEventQueue *eq,
+                                         uint64_t step_epoch,
+                                         const void *fw_state, size_t fw_bytes,
+                                         const void *board_state, size_t board_bytes,
+                                         uint64_t prng_state)
+{
+    if (br == NULL || br->dsp == NULL || br->ckt == NULL) return NULL;
+    if ((fw_bytes > 0u && fw_state == NULL) || (board_bytes > 0u && board_state == NULL)) {
+        return NULL;
+    }
+    DspRamSnapshot *snap = (DspRamSnapshot *)calloc(1u, sizeof(*snap));
+    if (snap == NULL) return NULL;
+    snap->ckt_snap = sim_ys_ckt_snapshot_create(br->ckt);
+    if (snap->ckt_snap == NULL) {
+        free(snap);
+        return NULL;
+    }
+    snap->dsp_snap = *br->dsp;
+    tt_scrub_dsp_pointers(&snap->dsp_snap);
+    snap->step_epoch = step_epoch;
+    snap->prng_state = prng_state;
+    snap->time_s = sim_ys_ckt_time(br->ckt);
+    tt_snapshot_events(eq, snap->events, &snap->event_count);
+    if (fw_bytes > 0u) {
+        snap->fw_buf = (uint8_t *)malloc(fw_bytes);
+        if (snap->fw_buf == NULL) {
+            dsp_ckt_ram_snap_destroy(snap);
+            return NULL;
+        }
+        memcpy(snap->fw_buf, fw_state, fw_bytes);
+        snap->fw_bytes = fw_bytes;
+    }
+    if (board_bytes > 0u) {
+        snap->board_buf = (uint8_t *)malloc(board_bytes);
+        if (snap->board_buf == NULL) {
+            dsp_ckt_ram_snap_destroy(snap);
+            return NULL;
+        }
+        memcpy(snap->board_buf, board_state, board_bytes);
+        snap->board_bytes = board_bytes;
+    }
+    return snap;
+}
+
+int dsp_ckt_ram_snap_restore(DspCircuitBridge *br, const DspRamSnapshot *snap,
+                             SimEventQueue **eq_io, uint64_t *step_epoch_out,
+                             void *fw_state, size_t fw_bytes,
+                             void *board_state, size_t board_bytes,
+                             uint64_t *prng_out)
+{
+    if (br == NULL || br->dsp == NULL || br->ckt == NULL || snap == NULL || eq_io == NULL) {
+        return 0;
+    }
+    if (snap->fw_bytes > 0u && (fw_state == NULL || fw_bytes != snap->fw_bytes)) return 0;
+    if (snap->board_bytes > 0u && (board_state == NULL || board_bytes != snap->board_bytes)) return 0;
+    if (!sim_ys_ckt_snapshot_restore(br->ckt, snap->ckt_snap)) return 0;
+
+    DspLiveCallbacks saved_cb;
+    tt_save_callbacks(br->dsp, &saved_cb);
+    *br->dsp = snap->dsp_snap;
+    tt_restore_callbacks(br->dsp, &saved_cb);
+    if (!tt_rebuild_event_queue(br->dsp, snap->events, snap->event_count, eq_io)) {
+        return 0;
+    }
+    br->dsp->eq = *eq_io;
+    if (snap->fw_bytes > 0u) memcpy(fw_state, snap->fw_buf, snap->fw_bytes);
+    if (snap->board_bytes > 0u) memcpy(board_state, snap->board_buf, snap->board_bytes);
+    if (step_epoch_out != NULL) *step_epoch_out = snap->step_epoch;
+    if (prng_out != NULL) *prng_out = snap->prng_state;
+    return 1;
+}
+
+void dsp_ckt_ram_snap_destroy(DspRamSnapshot *snap)
+{
+    if (snap == NULL) return;
+    sim_ys_ckt_snapshot_destroy(snap->ckt_snap);
+    free(snap->fw_buf);
+    free(snap->board_buf);
+    free(snap);
+}
+
+double dsp_ckt_ram_snap_time(const DspRamSnapshot *snap)
+{
+    return (snap != NULL) ? snap->time_s : 0.0;
+}
+
+int dsp_ckt_run_resumed_loop(DspCircuitBridge *br, SimEventQueue *eq,
+                             uint64_t step_epoch, double t_start, double t_stop,
+                             const char *wfs_title, const char *wfs_out)
+{
+    if (br == NULL || br->dsp == NULL || br->ckt == NULL || eq == NULL) return 0;
+    DspSubsystem *dsp = br->dsp;
+    SimCircuit *ckt = br->ckt;
+    if (t_stop < t_start) return 0;
+
+    if (dsp->gate_dirty) {
+        step_epoch++;
+        uint64_t tag = (step_epoch << 40u) | compute_mod_gate_tag(dsp);
+        if (!sim_ys_ckt_invalidate(ckt, tag, 0.0)) {
+            return 0;
+        }
+        dsp->gate_dirty = 0;
+    }
+
+    DspSubsystem *prev_bound_cpu = dsp_cpu_bind(dsp);
+    BridgeRunState rs;
+    memset(&rs, 0, sizeof(rs));
+    rs.br = br;
+    rs.ax_wave = -1;
+    rs.ax_diag = -1;
+    rs.t_stop = t_stop;
+    rs.enable_logging = 1;
+    rs.has_pie_probes = bridge_has_pie_probes(br);
+
+    if (wfs_out != NULL && !init_bridge_wfs(&rs, wfs_title, t_start, t_stop)) {
+        wfs_writer_destroy(rs.wfs);
+        dsp_cpu_bind(prev_bound_cpu);
+        return 0;
+    }
+
+    int sample_wave = (rs.wfs != NULL && br->num_probes > 0u) ||
+                      br->on_sample != NULL || br->on_wave_sample != NULL;
+    if (sample_wave) {
+        emit_bridge_sample(&rs, t_start, 0);
+        if (br->sample_period_s > 0.0) {
+            rs.sample_t0 = t_start;
+            rs.next_sample_idx = 1ULL;
+            rs.next_sample_t = t_start + br->sample_period_s;
+            rs.sample_grid_active = 1;
+        }
+    }
+    if (rs.sample_grid_active || rs.wfs != NULL) {
+        sim_ys_ckt_set_diag_callback(ckt, bridge_diag_cb, &rs);
+    }
+
+    int ok = 1;
+    while (ok) {
+        SimEvent ev;
+        double cur_t = sim_ys_ckt_time(ckt);
+        if (sim_ys_eq_peek(eq, &ev) && ev.time_s <= cur_t && ev.time_s <= t_stop) {
+            sim_ys_eq_pop(eq, &ev);
+            if (!dispatch_one_bridge_event(&rs, eq, &ev, step_epoch)) {
+                ok = 0;
+            }
+            continue;
+        }
+        if (cur_t >= t_stop) break;
+
+        double next_ev_t = sim_ys_eq_peek(eq, &ev) ? ev.time_s : t_stop;
+        double bp = sim_ys_ckt_next_breakpoint(ckt, cur_t);
+        double target = fmin(t_stop, fmin(next_ev_t, bp));
+        if (target <= cur_t) {
+            ok = 0;
+            break;
+        }
+        uint64_t gmask = 0ULL;
+        SimStepStatus st = sim_ys_ckt_advance(ckt, target, &gmask);
+        if (st == SIM_STEP_FAILED) {
+            ok = 0;
+            break;
+        }
+        if (sim_ys_ckt_time(ckt) == bp && bp < t_stop) {
+            step_epoch++;
+            uint64_t tag = (step_epoch << 40u) | compute_mod_gate_tag(dsp);
+            if (!sim_ys_ckt_invalidate(ckt, tag, 0.0)) {
+                ok = 0;
+                break;
+            }
+        }
+        if (st == SIM_STEP_EVENT) {
+            double te = sim_ys_ckt_time(ckt);
+            dsp->now_s = te;
+            dsp->gate_dirty = 0;
+            dsp->pie_dirty = 0;
+            eval_sig_bus_from_vec(br, NULL, te, dsp->sig_bus);
+            br_eval_comps(dsp, te);
+            if (dsp->gate_dirty || (rs.has_pie_probes && dsp->pie_dirty)) {
+                if (br->log_on_edges && !rs.edge_log_pending) {
+                    rs.edge_log_pending = 1;
+                    sim_ys_eq_push_time(eq, te, SIM_PRIO_SAMPLE_LOG,
+                                        br_encode_kind(BR_EV_CLS_LOG_EDGE, 0u), 0, NULL);
+                }
+            }
+            if (dsp->gate_dirty) {
+                uint64_t tag = (step_epoch << 40u) | compute_mod_gate_tag(dsp);
+                if (!sim_ys_ckt_invalidate(ckt, tag, 0.0)) {
+                    ok = 0;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (ok && sample_wave) {
+        emit_bridge_sample(&rs, sim_ys_ckt_time(ckt), 0);
+    }
+    if (rs.wfs != NULL) {
+        if (!ok || !dsp_attach_event_trace_wfs(dsp, rs.wfs) ||
+            !wfs_writer_finish(rs.wfs, wfs_out)) ok = 0;
+        wfs_writer_destroy(rs.wfs);
+    }
+    sim_ys_ckt_stats(ckt, &dsp->solver_stats);
+    sim_ys_ckt_set_diag_callback(ckt, NULL, NULL);
+    dsp_cpu_bind(prev_bound_cpu);
+    return ok;
+}
+
+int dsp_ckt_sim_run_with_timeline(DspCircuitBridge *br, double t0, double t_stop,
+                                  const DspTimelineConfig *tl_cfg,
+                                  const char *wfs_title, const char *wfs_out,
+                                  DspTimelineReport *rep_out)
+{
+    if (br == NULL || br->dsp == NULL || br->ckt == NULL || tl_cfg == NULL ||
+        tl_cfg->snapshot_dir == NULL || tl_cfg->snapshot_dir[0] == '\0' ||
+        !isfinite(tl_cfg->snapshot_interval_s) || tl_cfg->snapshot_interval_s <= 0.0 ||
+        !isfinite(t0) || !isfinite(t_stop) || t_stop < t0) {
+        return 0;
+    }
+    DspTimelineReport local_rep;
+    DspTimelineReport *rep = (rep_out != NULL) ? rep_out : &local_rep;
+    memset(rep, 0, sizeof(*rep));
+
+    size_t fw_cap = tl_cfg->fw_state_bytes;
+    uint8_t *fw_buf = NULL;
+    if (tl_cfg->save_fw_ctx != NULL) {
+        if (fw_cap < DSP_FLIGHT_DEFAULT_FW_CAP) fw_cap = DSP_FLIGHT_DEFAULT_FW_CAP;
+        fw_buf = (uint8_t *)calloc(fw_cap, 1u);
+        if (fw_buf == NULL) return 0;
+    }
+
+    DspSubsystem *dsp = br->dsp;
+    SimCircuit *ckt = br->ckt;
+    SimEventQueue *eq = NULL;
+    if (!prepare_bridge_compile_and_queue(br, t0, &eq)) {
+        free(fw_buf);
+        return 0;
+    }
+
+    DspSubsystem *prev_bound_cpu = dsp_cpu_bind(dsp);
+    BridgeRunState rs;
+    memset(&rs, 0, sizeof(rs));
+    rs.br = br;
+    rs.ax_wave = -1;
+    rs.ax_diag = -1;
+    rs.t_stop = t_stop;
+    rs.enable_logging = 1;
+    rs.has_pie_probes = bridge_has_pie_probes(br);
+
+    if (wfs_out != NULL && !init_bridge_wfs(&rs, wfs_title, t0, t_stop)) {
+        wfs_writer_destroy(rs.wfs);
+        dsp_cpu_bind(prev_bound_cpu);
+        dsp->eq = NULL;
+        sim_ys_eq_destroy(eq);
+        free(fw_buf);
+        return 0;
+    }
+    int sample_wave = (rs.wfs != NULL && br->num_probes > 0u) ||
+                      br->on_sample != NULL || br->on_wave_sample != NULL;
+    if (sample_wave) {
+        emit_bridge_sample(&rs, t0, 0);
+        if (br->sample_period_s > 0.0) {
+            rs.sample_t0 = t0;
+            rs.next_sample_idx = 1ULL;
+            rs.next_sample_t = t0 + br->sample_period_s;
+            rs.sample_grid_active = 1;
+        }
+    }
+    if (rs.sample_grid_active || rs.wfs != NULL) {
+        sim_ys_ckt_set_diag_callback(ckt, bridge_diag_cb, &rs);
+    }
+
+    int ok = 1;
+    uint64_t step_epoch = 0ULL;
+    double next_snap_t = t0;
+    while (ok) {
+        SimEvent ev;
+        double cur_t = sim_ys_ckt_time(ckt);
+        if (sim_ys_eq_peek(eq, &ev) && ev.time_s <= cur_t && ev.time_s <= t_stop) {
+            sim_ys_eq_pop(eq, &ev);
+            if (!dispatch_one_bridge_event(&rs, eq, &ev, step_epoch)) ok = 0;
+            continue;
+        }
+        if (cur_t >= next_snap_t - 1e-12 && rep->count < DSP_TT_MAX_TIMELINE_ENTRIES) {
+            DspTimelineEntry *ent = &rep->entries[rep->count];
+            int pn = snprintf(ent->bundle_path, sizeof(ent->bundle_path),
+                              "%s/snap_%03zu.sytt1", tl_cfg->snapshot_dir, rep->count);
+            const void *fw_ptr = tl_cfg->fw_state_ptr;
+            size_t fw_len = tl_cfg->fw_state_bytes;
+            if (tl_cfg->save_fw_ctx != NULL) {
+                fw_len = tl_cfg->save_fw_ctx(tl_cfg->fw_cb_user, fw_buf, fw_cap);
+                if (fw_len > fw_cap) {
+                    ok = 0;
+                    break;
+                }
+                fw_ptr = fw_buf;
+            }
+            if (pn <= 0 || (size_t)pn >= sizeof(ent->bundle_path) ||
+                !dsp_ckt_tt_save(br, eq, step_epoch, fw_ptr, fw_len,
+                                 tl_cfg->board_state_ptr, tl_cfg->board_state_bytes,
+                                 tl_cfg->prng_seed, ent->bundle_path)) {
+                ok = 0;
+                break;
+            }
+            ent->time_s = cur_t;
+            ent->step_epoch = step_epoch;
+            rep->count++;
+            while (next_snap_t <= cur_t + 1e-12) next_snap_t += tl_cfg->snapshot_interval_s;
+        }
+        if (cur_t >= t_stop) break;
+
+        double next_ev_t = sim_ys_eq_peek(eq, &ev) ? ev.time_s : t_stop;
+        double bp = sim_ys_ckt_next_breakpoint(ckt, cur_t);
+        double target = fmin(t_stop, fmin(next_ev_t, bp));
+        if (target <= cur_t) { ok = 0; break; }
+        uint64_t gmask = 0ULL;
+        SimStepStatus st = sim_ys_ckt_advance(ckt, target, &gmask);
+        if (st == SIM_STEP_FAILED) { ok = 0; break; }
+        if (sim_ys_ckt_time(ckt) == bp && bp < t_stop) {
+            step_epoch++;
+            uint64_t tag = (step_epoch << 40u) | compute_mod_gate_tag(dsp);
+            if (!sim_ys_ckt_invalidate(ckt, tag, 0.0)) { ok = 0; break; }
+        }
+        if (st == SIM_STEP_EVENT) {
+            double te = sim_ys_ckt_time(ckt);
+            dsp->now_s = te;
+            dsp->gate_dirty = 0;
+            dsp->pie_dirty = 0;
+            eval_sig_bus_from_vec(br, NULL, te, dsp->sig_bus);
+            br_eval_comps(dsp, te);
+            if (dsp->gate_dirty || (rs.has_pie_probes && dsp->pie_dirty)) {
+                if (br->log_on_edges && !rs.edge_log_pending) {
+                    rs.edge_log_pending = 1;
+                    sim_ys_eq_push_time(eq, te, SIM_PRIO_SAMPLE_LOG,
+                                        br_encode_kind(BR_EV_CLS_LOG_EDGE, 0u), 0, NULL);
+                }
+            }
+            if (dsp->gate_dirty) {
+                uint64_t tag = (step_epoch << 40u) | compute_mod_gate_tag(dsp);
+                if (!sim_ys_ckt_invalidate(ckt, tag, 0.0)) { ok = 0; break; }
+            }
+        }
+    }
+
+    if (ok && sample_wave) emit_bridge_sample(&rs, sim_ys_ckt_time(ckt), 0);
+    if (rs.wfs != NULL) {
+        if (!ok || !dsp_attach_event_trace_wfs(dsp, rs.wfs) ||
+            !wfs_writer_finish(rs.wfs, wfs_out)) ok = 0;
+        wfs_writer_destroy(rs.wfs);
+    }
+    sim_ys_ckt_stats(ckt, &dsp->solver_stats);
+    sim_ys_ckt_set_diag_callback(ckt, NULL, NULL);
+    dsp_cpu_bind(prev_bound_cpu);
+    dsp->eq = NULL;
+    sim_ys_eq_destroy(eq);
+    free(fw_buf);
+    return ok;
+}
+
+int dsp_ckt_sim_resume_from_tt(DspCircuitBridge *br, const char *bundle_path,
+                               double t_stop, SimCktMutateMode mutate_mode,
+                               void *fw_state, size_t fw_bytes,
+                               void *board_state, size_t board_bytes,
+                               const DspTtIntervention *iv,
+                               const char *wfs_title, const char *wfs_out)
+{
+    SimEventQueue *eq = NULL;
+    uint64_t step_epoch = 0ULL;
+    uint64_t prng = 0ULL;
+    if (!dsp_ckt_tt_load(br, &eq, &step_epoch, fw_state, fw_bytes,
+                         board_state, board_bytes, &prng, mutate_mode, bundle_path)) {
+        return 0;
+    }
+    double t_start = sim_ys_ckt_time(br->ckt);
+    int ok = dsp_ckt_tt_apply_intervention(br, iv);
+    if (ok) {
+        ok = dsp_ckt_run_resumed_loop(br, eq, step_epoch, t_start, t_stop, wfs_title, wfs_out);
+    }
+    br->dsp->eq = NULL;
+    if (eq != NULL) sim_ys_eq_destroy(eq);
+    return ok;
+}
+
+int dsp_ckt_sim_run_from_ram_snap(DspCircuitBridge *br, const DspRamSnapshot *snap,
+                                  double t_stop, void *fw_state, size_t fw_bytes,
+                                  void *board_state, size_t board_bytes,
+                                  const DspTtIntervention *iv,
+                                  const char *wfs_title, const char *wfs_out)
+{
+    SimEventQueue *eq = NULL;
+    uint64_t step_epoch = 0ULL;
+    uint64_t prng = 0ULL;
+    if (!dsp_ckt_ram_snap_restore(br, snap, &eq, &step_epoch, fw_state, fw_bytes,
+                                  board_state, board_bytes, &prng)) {
+        return 0;
+    }
+    double t_start = sim_ys_ckt_time(br->ckt);
+    int ok = dsp_ckt_tt_apply_intervention(br, iv);
+    if (ok) {
+        ok = dsp_ckt_run_resumed_loop(br, eq, step_epoch, t_start, t_stop, wfs_title, wfs_out);
+    }
+    br->dsp->eq = NULL;
+    if (eq != NULL) sim_ys_eq_destroy(eq);
+    return ok;
+}
+
+int dsp_ckt_sim_run_and_capture_ram(DspCircuitBridge *br, double t0, double t_stop,
+                                    const void *fw_state, size_t fw_bytes,
+                                    const void *board_state, size_t board_bytes,
+                                    uint64_t prng_state,
+                                    const char *wfs_title, const char *wfs_out,
+                                    const char *save_tt_path,
+                                    DspRamSnapshot **snap_out)
+{
+    if (br == NULL || br->dsp == NULL || br->ckt == NULL || snap_out == NULL ||
+        !isfinite(t0) || !isfinite(t_stop) || t_stop < t0) {
+        return 0;
+    }
+    *snap_out = NULL;
+    DspSubsystem *dsp = br->dsp;
+    SimCircuit *ckt = br->ckt;
+    SimEventQueue *eq = NULL;
+    if (!prepare_bridge_compile_and_queue(br, t0, &eq)) return 0;
+
+    DspSubsystem *prev_bound_cpu = dsp_cpu_bind(dsp);
+    BridgeRunState rs;
+    memset(&rs, 0, sizeof(rs));
+    rs.br = br;
+    rs.ax_wave = -1;
+    rs.ax_diag = -1;
+    rs.t_stop = t_stop;
+    rs.enable_logging = 1;
+    rs.has_pie_probes = bridge_has_pie_probes(br);
+
+    if (wfs_out != NULL && !init_bridge_wfs(&rs, wfs_title, t0, t_stop)) {
+        wfs_writer_destroy(rs.wfs);
+        dsp_cpu_bind(prev_bound_cpu);
+        dsp->eq = NULL;
+        sim_ys_eq_destroy(eq);
+        return 0;
+    }
+    int sample_wave = (rs.wfs != NULL && br->num_probes > 0u) ||
+                      br->on_sample != NULL || br->on_wave_sample != NULL;
+    if (sample_wave) {
+        emit_bridge_sample(&rs, t0, 0);
+        if (br->sample_period_s > 0.0) {
+            rs.sample_t0 = t0;
+            rs.next_sample_idx = 1ULL;
+            rs.next_sample_t = t0 + br->sample_period_s;
+            rs.sample_grid_active = 1;
+        }
+    }
+    if (rs.sample_grid_active || rs.wfs != NULL) {
+        sim_ys_ckt_set_diag_callback(ckt, bridge_diag_cb, &rs);
+    }
+
+    int ok = 1;
+    uint64_t step_epoch = 0ULL;
+    while (ok) {
+        SimEvent ev;
+        double cur_t = sim_ys_ckt_time(ckt);
+        if (sim_ys_eq_peek(eq, &ev) && ev.time_s <= cur_t && ev.time_s <= t_stop) {
+            sim_ys_eq_pop(eq, &ev);
+            if (!dispatch_one_bridge_event(&rs, eq, &ev, step_epoch)) ok = 0;
+            continue;
+        }
+        if (cur_t >= t_stop) break;
+
+        double next_ev_t = sim_ys_eq_peek(eq, &ev) ? ev.time_s : t_stop;
+        double bp = sim_ys_ckt_next_breakpoint(ckt, cur_t);
+        double target = fmin(t_stop, fmin(next_ev_t, bp));
+        if (target <= cur_t) { ok = 0; break; }
+        uint64_t gmask = 0ULL;
+        SimStepStatus st = sim_ys_ckt_advance(ckt, target, &gmask);
+        if (st == SIM_STEP_FAILED) { ok = 0; break; }
+        if (sim_ys_ckt_time(ckt) == bp && bp < t_stop) {
+            step_epoch++;
+            uint64_t tag = (step_epoch << 40u) | compute_mod_gate_tag(dsp);
+            if (!sim_ys_ckt_invalidate(ckt, tag, 0.0)) { ok = 0; break; }
+        }
+        if (st == SIM_STEP_EVENT) {
+            double te = sim_ys_ckt_time(ckt);
+            dsp->now_s = te;
+            dsp->gate_dirty = 0;
+            dsp->pie_dirty = 0;
+            eval_sig_bus_from_vec(br, NULL, te, dsp->sig_bus);
+            br_eval_comps(dsp, te);
+            if (dsp->gate_dirty || (rs.has_pie_probes && dsp->pie_dirty)) {
+                if (br->log_on_edges && !rs.edge_log_pending) {
+                    rs.edge_log_pending = 1;
+                    sim_ys_eq_push_time(eq, te, SIM_PRIO_SAMPLE_LOG,
+                                        br_encode_kind(BR_EV_CLS_LOG_EDGE, 0u), 0, NULL);
+                }
+            }
+            if (dsp->gate_dirty) {
+                uint64_t tag = (step_epoch << 40u) | compute_mod_gate_tag(dsp);
+                if (!sim_ys_ckt_invalidate(ckt, tag, 0.0)) { ok = 0; break; }
+            }
+        }
+    }
+
+    if (ok && sample_wave) emit_bridge_sample(&rs, sim_ys_ckt_time(ckt), 0);
+    if (rs.wfs != NULL) {
+        if (!ok || !dsp_attach_event_trace_wfs(dsp, rs.wfs) ||
+            !wfs_writer_finish(rs.wfs, wfs_out)) ok = 0;
+        wfs_writer_destroy(rs.wfs);
+    }
+    if (ok) {
+        *snap_out = dsp_ckt_ram_snap_capture(br, eq, step_epoch, fw_state, fw_bytes,
+                                             board_state, board_bytes, prng_state);
+        if (*snap_out == NULL) ok = 0;
+    }
+    if (ok && save_tt_path != NULL && save_tt_path[0] != '\0') {
+        if (!dsp_ckt_tt_save(br, eq, step_epoch, fw_state, fw_bytes,
+                             board_state, board_bytes, prng_state, save_tt_path)) {
+            ok = 0;
+        }
+    }
+    sim_ys_ckt_stats(ckt, &dsp->solver_stats);
+    sim_ys_ckt_set_diag_callback(ckt, NULL, NULL);
+    dsp_cpu_bind(prev_bound_cpu);
+    dsp->eq = NULL;
+    sim_ys_eq_destroy(eq);
+    return ok;
+}
+
+int dsp_ckt_register_comp_guards(DspCircuitBridge *br)
+{
+    if (br == NULL || br->dsp == NULL || br->ckt == NULL) return 0;
+    DspSubsystem *dsp = br->dsp;
+    SimCircuit *ckt = br->ckt;
+    for (uint32_t c = 0u; c < DSP_MAX_COMPS; ++c) {
+        if (dsp->comps[c].configured) {
+            if (sim_ys_ckt_add_custom_guard(ckt, bridge_comp_guard_cb, br, (int)c) < 0) {
+                return 0;
+            }
+        }
+    }
+    return 1;
 }
 
 /* ---- Declarative JSON Netlist Loader ---- */

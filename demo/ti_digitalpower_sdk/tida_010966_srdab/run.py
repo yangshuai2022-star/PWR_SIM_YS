@@ -30,7 +30,7 @@ def _netlist(scenario: str) -> dict:
         "schema": "sim_ys.mna_netlist.v1",
         "name": f"TIDA-010966 independent SRDAB {scenario}",
         "description": "Independent dual-half-bridge model from public design values.",
-        "simulation": {"t_stop_s": 0.001, "sample_period_s": 1e-7},
+        "simulation": {"t_stop_s": 0.001, "sample_period_s": 1e-7, "record_solver_steps": True},
         "dsp_bindings": {
             "clock_hz": 120_000_000,
             "modulators": [{
@@ -169,14 +169,18 @@ def _wave_metrics(wfs: Path, scenario: str) -> dict[str, float | str]:
 
     bus_i, port_times = steady("bus_current_a")
     battery_i, battery_times = steady("battery_current_a")
+    res_i, res_times = steady("resonant_current_a")
     pri_mid, energy_times = steady("pri_mid_v")
     sec_mid, sec_times = steady("sec_mid_v")
-    if not np.array_equal(port_times, battery_times) or not np.array_equal(energy_times, sec_times):
+    if (not np.array_equal(port_times, battery_times)
+            or not np.array_equal(energy_times, sec_times)
+            or not np.array_equal(energy_times, res_times)):
         raise ValueError("port/energy axes differ")
     bus_power = -24.0 * _time_mean(bus_i, port_times)
     battery_power = -48.0 * _time_mean(battery_i, battery_times)
-    stored = 0.5e-6 * ((24.0 - pri_mid) ** 2 + pri_mid ** 2 +
-                      (48.0 - sec_mid) ** 2 + sec_mid ** 2)
+    stored = (0.5e-6 * ((24.0 - pri_mid) ** 2 + pri_mid ** 2 +
+                        (48.0 - sec_mid) ** 2 + sec_mid ** 2)
+              + 0.5 * 2.1e-6 * res_i ** 2)
     storage_power = float((stored[-1] - stored[0]) / (energy_times[-1] - energy_times[0]))
     direction = ("bus_to_battery" if bus_power > 0.0 and battery_power < 0.0 else
                  "battery_to_bus" if battery_power > 0.0 and bus_power < 0.0 else

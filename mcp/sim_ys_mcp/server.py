@@ -63,6 +63,28 @@ def _complete(data, cached=False):
     return data
 
 
+CORE_MCP_TOOLS = (
+    "sim_validate",
+    "sim_run",
+    "sim_run_matrix",
+    "sim_fra",
+    "sim_brief",
+    "sim_inspect_roi",
+    "sim_slice",
+    "sim_diff",
+    "sim_render_card",
+    "sim_runs",
+    "sim_init_topology",
+)
+
+
+def _visible_tools():
+    profile = os.environ.get("SIM_YS_MCP_PROFILE", "").strip().lower()
+    if profile == "core":
+        return [TOOLS[name] for name in CORE_MCP_TOOLS if name in TOOLS]
+    return list(TOOLS.values())
+
+
 def _dispatch(method, params, state, cancel_event=None):
     if method == "notifications/cancelled":
         event = state["cancel"].get(params.get("requestId"))
@@ -87,7 +109,7 @@ def _dispatch(method, params, state, cancel_event=None):
             -32022, "Handshake or request metadata required", {"requested": None, "supported": [MODERN]}
         )
     if method == "tools/list":
-        data = {"tools": list(TOOLS.values())}
+        data = {"tools": _visible_tools()}
         return _complete(data, True) if version == MODERN else data
     name, args = params.get("name"), params.get("arguments", {})
     if not isinstance(name, str) or name not in TOOLS or not isinstance(args, dict):

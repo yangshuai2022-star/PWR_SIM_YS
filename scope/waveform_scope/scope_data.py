@@ -38,6 +38,7 @@ class Signal:
     column: str
     _time: np.ndarray | Callable[[], np.ndarray]
     _value: np.ndarray | Callable[[], np.ndarray]
+    _pyramid_cache: list = field(default_factory=list, init=False, repr=False, compare=False)
 
     @property
     def time(self):
@@ -80,6 +81,18 @@ class Signal:
         time = self.time
         return int(time.searchsorted(lower)), int(time.searchsorted(upper, side="right"))
 
+    def _get_pyramid(self, value):
+        from .pyramid import PYRAMID_MIN_SAMPLES, SignalPyramid
+
+        if len(value) < PYRAMID_MIN_SAMPLES:
+            return None
+        cached = self._pyramid_cache[0] if self._pyramid_cache else None
+        if cached is not None and cached.matches(value):
+            return cached
+        pyramid = SignalPyramid(value)
+        self._pyramid_cache[:] = [pyramid]
+        return pyramid
+
     def view(self, lower, upper, budget, context=0):
         """Return visible samples plus display metadata.
 
@@ -91,15 +104,25 @@ class Signal:
         time, value = self.time, self.value
         start, stop = int(time.searchsorted(lower)), int(time.searchsorted(upper, side="right"))
         samples = stop - start
-        exact = value[start:stop]
-        finite = exact[np.isfinite(exact)]
-        minimum = float(finite.min()) if finite.size else None
-        maximum = float(finite.max()) if finite.size else None
+        pyramid = self._get_pyramid(value)
+        if pyramid is not None:
+            minimum, maximum = pyramid.range_minmax(value, start, stop)
+        else:
+            exact = value[start:stop]
+            finite = exact[np.isfinite(exact)]
+            minimum = float(finite.min()) if finite.size else None
+            maximum = float(finite.max()) if finite.size else None
         if upper >= time[0] and lower <= time[-1]:
             start, stop = max(0, start - 1), min(len(time), stop + 1)
             if context and samples:
                 extra = max(0, int(context))
                 start, stop = max(0, start - extra), min(len(time), stop + extra)
+        if pyramid is not None and (stop - start) > budget:
+            if self.kind == "step":
+                keep = pyramid.step_indices(value, start, stop, budget)
+            else:
+                keep = pyramid.envelope_indices(value, start, stop, budget)
+            return time[keep], value[keep], samples, minimum, maximum
         time, value = time[start:stop], value[start:stop]
         if self.kind == "step" and len(time) > budget:
             changes = np.flatnonzero(value[1:] != value[:-1]) + 1

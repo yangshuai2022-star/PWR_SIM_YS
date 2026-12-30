@@ -1,0 +1,49 @@
+{
+  "schema": "sim_ys.knowledge_case.v1",
+  "case_id": "llc_400v48v_board_frontend_acqps_tpd",
+  "domain": "llc",
+  "title": "Half-Bridge LLC 400V->48V board frontend ACQPS kickback and driver t_pd mismatch",
+  "topology": "halfbridge_llc_pfm",
+  "tags": ["llc", "pfm", "board_frontend", "acqps", "kickback", "deadband", "tpd", "f28004x"],
+  "problem": "Short ADC ACQPS with C_sh kickback, divider drift (+10% R_top), gate-driver propagation mismatch (230 ns > 200 ns deadband), C_boot droop, and 15 V UVLO each corrupt closed-loop LLC regulation or trigger shoot-through/OST shutdown.",
+  "project_ref": "user_config/projects/llc_f28004x_e2e/board_frontend.json",
+  "hardware_params": {
+    "vin_v": 400.0,
+    "vout_v": 48.0,
+    "pout_w": 1000.0,
+    "fr_hz": 100000.0,
+    "lr_h": 1.806085928259172e-5,
+    "cr_f": 1.4024967203525862e-7,
+    "lm_h": 1.0836515569555031e-4,
+    "deadband_ns": 200.0
+  },
+  "failure_signature": {
+    "counterexamples": [
+      "divider_mismatch: Vout=52.463 V (+10% R_top)",
+      "acqps_kickback: Vout=13.857 V, settle_err=2.889 V, hw_latch=1",
+      "driver_tpd_mismatch: drv_st=72 shoot-through events",
+      "cboot_droop_uvlo: boot_uvlo=95 dropouts",
+      "aux_seq_hw_latch: Vout=20.825 V, drv_uvlo=1"
+    ]
+  },
+  "fault_chain": [
+    "board_scaling.h single-source header links divider & ADC full-scale",
+    "short ACQPS causes residual C_sh charge injection into control loop",
+    "HS/LS t_pd mismatch consumes programmed 200 ns deadband causing physical shoot-through"
+  ],
+  "eliminated_hypotheses": [
+    "2P2Z digital loop instability under ideal frontend (baseline PM=92.94 deg, GM=7.88 dB)"
+  ],
+  "root_cause": "Board-level analog sensing and gate-driver timing non-idealities violate ideal DSP assumptions.",
+  "fix_summary": "Model sensing chain, gate-driver t_pd/interlock/UVLO, aux sequencing, and hardware latch in board_frontend.v1; generate firmware board_scaling.h from the same JSON source.",
+  "replay": {
+    "netlist": "user_config/projects/llc_f28004x_e2e/netlist.json",
+    "t_stop_s": 0.003,
+    "overrides": {}
+  },
+  "evidence_grade": "VERIFIED",
+  "unverified_scope": [
+    "Host SIL only (DC/internal/BOARD_FRONTEND_AND_COMMS_ARCH.md); real silicon SCIA DMA, EMI/CMRR coupling, and gate-driver DESAT recovery require bench testing."
+  ],
+  "recorded_at": "2026-12-25T00:00:00+00:00"
+}

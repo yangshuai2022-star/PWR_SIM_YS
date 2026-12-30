@@ -154,14 +154,19 @@ def main() -> int:
         out.mkdir(parents=True, exist_ok=True)
         if any(out.iterdir()):
             raise ValueError("out-dir must be unique or empty")
-        cache_root = os.environ.get("SIM_YS_DEMO_BUILD_CACHE")
-        build = Path(cache_root).resolve() / "tidm_02013_obc" if cache_root else out / "build"
-        if not (build / "CMakeCache.txt").is_file():
-            invoke(["cmake", "-S", HERE, "-B", build, "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=OFF"],
-                   out / "build.log", 80)
-        invoke(["cmake", "--build", build, "--config", "Release", "--target", "obc_model",
-                "--parallel", "4"], out / "build.log", 100)
-        executable = build / "bin" / ("obc_model.exe" if os.name == "nt" else "obc_model")
+        prebuilt_dir = os.environ.get("SIM_YS_PREBUILT_BIN_DIR")
+        prebuilt = (Path(prebuilt_dir) / ("obc_model.exe" if os.name == "nt" else "obc_model")) if prebuilt_dir else None
+        if prebuilt and prebuilt.is_file():
+            executable = prebuilt.resolve()
+        else:
+            cache_root = os.environ.get("SIM_YS_DEMO_BUILD_CACHE")
+            build = Path(cache_root).resolve() / "tidm_02013_obc" if cache_root else out / "build"
+            if not (build / "CMakeCache.txt").is_file():
+                invoke(["cmake", "-S", HERE, "-B", build, "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=OFF"],
+                       out / "build.log", 80)
+            invoke(["cmake", "--build", build, "--config", "Release", "--target", "obc_model",
+                    "--parallel", "4"], out / "build.log", 100)
+            executable = build / "bin" / ("obc_model.exe" if os.name == "nt" else "obc_model")
         step = args.scenario == "charge_power_step"
         command = [executable, "--wfs-out", wfs]
         if step:

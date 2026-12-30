@@ -10,6 +10,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from hashlib import sha256
 import importlib.util
+import inspect
 import json
 import os
 from pathlib import Path
@@ -60,23 +61,33 @@ def _build_cmake(out_dir: Path, target: str) -> None:
     _run(configure, ROOT)
     _run(["cmake", "--build", out_dir, "--config", "Release", "--target", target], ROOT)
 
-def _compile_runner(spec: dict, out_dir: Path) -> tuple[Path, dict | None]:
+def _compile_runner(spec: dict, out_dir: Path, *, use_cache: bool = True, force_rebuild: bool = False,
+                    build_info: dict | None = None) -> tuple[Path, dict | None]:
     runner = spec["runner"]
     entry = (ROOT / runner["entrypoint"]).resolve()
+
+    def not_cached(reason: str) -> None:
+        if build_info is not None and not build_info:
+            build_info.update(cache_state="disabled", reason=reason, runner_kind=runner["kind"])
+
     if runner["kind"] == "ucc28180_c":
         for exe in (ROOT / "bin" / f"ucc28180_pfc{EXE}",
                     ROOT / "build_cmake" / "bin" / f"ucc28180_pfc{EXE}", entry):
             if exe.is_file() and os.access(exe, os.X_OK) and exe.suffix != ".c":
+                not_cached("prebuilt-cmake-runner")
                 return exe, None
         _build_cmake(out_dir, "ucc28180_pfc")
+        not_cached("prebuilt-cmake-runner")
         return out_dir / "bin" / f"ucc28180_pfc{EXE}", None
     if runner["kind"] == "mna_demo":
         for exe in (ROOT / "build_cmake" / "bin" / f"mna_netlist_runner{EXE}",
                     ROOT / "bin" / f"mna_netlist_runner{EXE}",
                     ROOT / "build" / f"mna_netlist_runner{EXE}", entry):
             if exe.is_file() and os.access(exe, os.X_OK) and exe.suffix != ".c":
+                not_cached("prebuilt-cmake-runner")
                 return exe, None
         _build_cmake(out_dir, "mna_netlist_runner")
+        not_cached("prebuilt-cmake-runner")
         return out_dir / "bin" / f"mna_netlist_runner{EXE}", None
     module_spec = importlib.util.spec_from_file_location("_sim_ys_project_runner", entry)
     if module_spec is None or module_spec.loader is None:
@@ -100,7 +111,16 @@ def _compile_runner(spec: dict, out_dir: Path) -> tuple[Path, dict | None]:
     module._find_core_lib = lambda _root: core_lib
     config = (ROOT / runner.get("config_path", entry.parent / "01_sim_config.json")).resolve()
     project = config.parent if (config.parent / "03_user_plant.c").is_file() else entry.parent
-    return module.compile_user_runner(project, out_dir / "bin"), module._sub_env(core_lib)
+    parameters = inspect.signature(module.compile_user_runner).parameters
+    if {"use_cache", "force_rebuild", "build_info"} <= set(parameters):
+        executable = module.compile_user_runner(
+            project, out_dir / "bin", use_cache=use_cache, force_rebuild=force_rebuild,
+            build_info=build_info,
+        )
+    else:
+        executable = module.compile_user_runner(project, out_dir / "bin")
+        not_cached("runner-without-cache-support")
+    return executable, module._sub_env(core_lib)
 
 
 def _override(config: dict, parts: tuple[str, ...], value: object) -> None:
@@ -180,6 +200,7 @@ def _run_scenario(spec: dict, scenario: dict, config: dict, run_id: str, out_dir
     scenario_dir.mkdir(parents=True, exist_ok=True)
     wfs_path = scenario_dir / "run.wfs"
     stdout_path = scenario_dir / "stdout.txt"
+    (scenario_dir / "effective_config.json").write_text(compact_json(config), encoding="utf-8")
     fra_csv = None
     convergence_status = "UNTESTED" if reference_rtol is None else "INCONCLUSIVE"
     if executable is None:
@@ -358,7 +379,8 @@ def _collect_provenance(spec_path: Path, spec: dict, config_path: str | Path | N
 def run_matrix(spec_path: Path, *, scenarios: list[str] | None = None, workers: int | None = None,
                out_dir: Path | None = None, ledger: Path = Path("runs/ledger.jsonl"),
                run_id: str | None = None, verify_convergence: bool = False,
-               generate_report: bool = False) -> dict:
+               generate_report: bool = False, use_cache: bool = True,
+               force_rebuild: bool = False) -> dict:
     """Validate, run the selected scenarios in spec order and record the overall result."""
     errors, _ = validate_sim_spec_file(spec_path)
     if errors:
@@ -425,11 +447,20 @@ def run_matrix(spec_path: Path, *, scenarios: list[str] | None = None, workers: 
 
     out_dir = out_dir.resolve()
     executable, env, build_error = None, None, ""
+    build_record: dict = {}
     try:
-        executable, env = _compile_runner(spec, out_dir)
+        executable, env = _compile_runner(spec, out_dir, use_cache=use_cache,
+                                          force_rebuild=force_rebuild, build_info=build_record)
     except (OSError, ValueError, AttributeError, RuntimeError, subprocess.SubprocessError) as exc:
         build_error = f"Runner build failed: {exc}"
         print(build_error, file=sys.stderr)
+    if build_record:
+        binary = build_record.get("binary") or {}
+        print(f"[build] cache={build_record.get('cache_state', '?')} "
+              f"reason={build_record.get('reason', '?')} key={str(build_record.get('key', ''))[:12]} "
+              f"sha256={str(binary.get('sha256', ''))[:12]} "
+              f"compile_ms={build_record.get('timings_ms', {}).get('compile', 'n/a')}",
+              file=sys.stderr)
 
     with ThreadPoolExecutor(max_workers=case_workers) as pool:
         futures = [pool.submit(_run_scenario, spec, case, config, run_id, out_dir,
@@ -467,6 +498,7 @@ def run_matrix(spec_path: Path, *, scenarios: list[str] | None = None, workers: 
         "convergence_candidate_count": len(convergence_candidates),
         "convergence_unchecked_scenarios": [r["scenario_id"] for r in convergence_candidates if not r.get("convergence_checked")],
         "provenance": _collect_provenance(spec_path, spec, config_path),
+        "build": build_record,
         "verdict": verdict,
         "passed_count": sum(result["verdict"] == "PASS" for result in results),
         "total_count": len(results),
@@ -602,6 +634,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run-id")
     parser.add_argument("--verify-convergence", action="store_true",
                         help="Replay the nominal transient (or first selected transient) at one tenth the relative tolerance")
+    parser.add_argument("--no-build-cache", action="store_true", help="Disable reuse of compiled runners.")
+    parser.add_argument("--force-rebuild", action="store_true", help="Rebuild even when a valid cached runner exists.")
     parser.add_argument("--report", action="store_true",
                         help="Also generate a self-contained glassbox_signoff.html evidence report in out-dir")
     parser.add_argument("--open", "--open-scope", dest="open_scope", action="store_true",
@@ -614,7 +648,8 @@ def main(argv: list[str] | None = None) -> int:
         summary = run_matrix(args.spec, scenarios=[item.strip() for item in args.scenarios.split(",")]
                              if args.scenarios is not None else None, workers=args.workers,
                              out_dir=args.out_dir, ledger=args.ledger, run_id=args.run_id,
-                             verify_convergence=args.verify_convergence, generate_report=args.report)
+                             verify_convergence=args.verify_convergence, generate_report=args.report,
+                             use_cache=not args.no_build_cache, force_rebuild=args.force_rebuild)
     except (OSError, ValueError, KeyError) as exc:
         print(f"Matrix failed: {exc}", file=sys.stderr)
         return 1

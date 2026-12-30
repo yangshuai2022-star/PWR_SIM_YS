@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include "c28x_host_compat.h"
 #include "dsp_subsystem.h"
+#include "dsp_virtual_uart.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -39,6 +40,13 @@ extern "C" {
 #define CPUTIMER0_BASE   0x00000C00U
 #define CPUTIMER1_BASE   0x00000C08U
 #define CPUTIMER2_BASE   0x00000C10U
+#define SCIA_BASE        0x00007200U
+
+#define SCI_CONFIG_WLEN_8     0x0007U
+#define SCI_CONFIG_STOP_ONE   0x0000U
+#define SCI_CONFIG_PAR_NONE   0x0000U
+#define SCI_FIFO_RX0          0x0000U
+#define SCI_FIFO_TX0          0x0000U
 
 typedef enum {
     EPWM_COUNTER_MODE_UP = 0, EPWM_COUNTER_MODE_UP_DOWN = 2
@@ -246,6 +254,8 @@ typedef struct {
     uint8_t xbar_or_low[SIM_F28004X_XBAR_TRIP_COUNT];
     uint8_t pie_preempt_enabled;
     uint8_t pie_auto_nest_eint;
+    DspVirtualUart scia;
+    uint8_t scia_enabled;
     const char *error;
     int ready;
 } SimF28004xContext;
@@ -339,6 +349,17 @@ bool Interrupt_enableMaster(void);
 bool Interrupt_disableMaster(void);
 void Interrupt_enablePIEGroup(uint16_t groupMask);
 void Interrupt_disablePIEGroup(uint16_t groupMask);
+
+/* SCIA DriverLib shim wired to DspVirtualUart (host-only bounded subset) */
+void SCI_setConfig(uint32_t base, uint32_t lspclkHz, uint32_t baud, uint32_t config);
+void SCI_enableModule(uint32_t base);
+void SCI_disableModule(uint32_t base);
+void SCI_enableFIFO(uint32_t base);
+void SCI_resetChannels(uint32_t base);
+uint16_t SCI_getRxFIFOStatus(uint32_t base);
+uint16_t SCI_getTxFIFOStatus(uint32_t base);
+uint16_t SCI_readCharNonBlocking(uint32_t base);
+void SCI_writeCharNonBlocking(uint32_t base, uint16_t data);
 
 #ifdef __cplusplus
 }

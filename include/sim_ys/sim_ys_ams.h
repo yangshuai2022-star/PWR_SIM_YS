@@ -85,6 +85,12 @@ typedef struct {
     int trig_irq_id;            /* Optional Virtual NVIC IRQ pended on edge (-1 = none) */
     int irq_on_rise;
     int irq_on_fall;
+    /* Optional AFE non-idealities (zero-init safe) */
+    double leb_s;               /* Leading-edge blanking window width (s); 0 = disabled */
+    double leb_jitter_s;        /* Signed LEB window jitter offset (s) */
+    int leb_trigger_on_l2e_rise;/* 1 = auto-arm LEB on l2e[leb_l2e_id] electrical rising edge */
+    int leb_l2e_id;             /* Triggering L2E channel ID when leb_trigger_on_l2e_rise == 1 */
+    double min_pulse_width_s;   /* Minimum pulse width (s); shorter pulses are swallowed */
 } SimAmsE2LConfig;
 
 /* ---- L2E: Logic-to-Electrical (MOSFET Gate or Finite-tr/tf Ramp Voltage Source) ---- */
@@ -323,6 +329,9 @@ typedef struct {
     uint64_t e2l_transitions;
     uint64_t l2e_transitions;
     uint64_t adc_conversions;
+    uint64_t e2l_leb_swallowed;
+    uint64_t e2l_narrow_swallowed;
+    uint64_t e2l_glitch_injections;
 } SimAmsStats;
 
 /* ---- Lifecycle & Assembly API (configure before sim_ams_compile) ---- */
@@ -359,6 +368,8 @@ void sim_ams_shared_write(SimAmsSession *ams, int var_id);
 /* Runtime / ISR signal accessors & actuator staging (auto-delayed to stretched ISR completion
    when called inside an active SimAmsIrqHandler; immediate otherwise) */
 int sim_ams_e2l_read(const SimAmsSession *ams, int e2l_id);
+int sim_ams_e2l_trigger_leb(SimAmsSession *ams, int e2l_id, double jitter_s);
+int sim_ams_e2l_inject_glitch(SimAmsSession *ams, int e2l_id, double glitch_v, double settle_s);
 int sim_ams_l2e_read(const SimAmsSession *ams, int l2e_id);
 void sim_ams_l2e_write(SimAmsSession *ams, int l2e_id, int level);
 int sim_ams_adc_trigger_soc(SimAmsSession *ams, int adc_id);

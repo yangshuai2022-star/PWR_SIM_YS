@@ -6,7 +6,7 @@
 
 上板前，让你的 AI 助手运行 C 控制代码、遍历工况，用波形和验收规则定位问题。
 
-[![Release](https://img.shields.io/badge/Release-v0.4.0-00b894?style=flat-square)](https://github.com/yangshuai2022-star/PWR_SIM_YS/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v0.5.0-00b894?style=flat-square)](https://github.com/yangshuai2022-star/PWR_SIM_YS/releases/latest)
 [![Gitee](https://img.shields.io/badge/Gitee-国内镜像同步-c71d23?style=flat-square)](https://gitee.com/maileyang/PWR_SIM_YS)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square)](DC/SETUP_GUIDE.md)
 [![Platform](https://img.shields.io/badge/Platform-macOS%20arm64%20%7C%20Windows%2011%20x64-1e293b?style=flat-square)](#平台支持与授权)
@@ -46,7 +46,7 @@
 | C 代码改错能被拦住吗？ | 固定验收条件，注入限幅，查看失败断言，再恢复重跑 | [控制器故障对照，需 C 编译器](DC/SETUP_GUIDE.md#fault) |
 | 整定会牺牲什么？ | 独立重扫 240 点，相位裕度提高，增益裕度下降 | [扫频与时域复验](DC/SETUP_GUIDE.md#fra) |
 
-以上为 v0.4.0 同版源码在 Linux 上的本地仿真记录。预编译示例与可编辑 C 工程使用不同控制器。公开预编译包面向下面两种平台，数值用于对照，不代表硬件验收。
+以上为 v0.5.0（基线沿用 v0.4.0 同源回归）在本地的仿真记录。预编译示例与可编辑 C 工程使用不同控制器。公开预编译包面向下面两种平台，数值用于对照，不代表硬件验收。
 
 <details>
 <summary><strong>不用 AI，手动跑第一次仿真</strong></summary>
@@ -82,14 +82,14 @@ cd PWR_SIM_YS
 
 [安装与排障](DC/SETUP_GUIDE.md) · [给 Agent 接入 MCP](DC/SETUP_GUIDE.md#mcp) · [反馈首跑问题（仅提交脱敏后的公开示例信息）](https://github.com/yangshuai2022-star/PWR_SIM_YS/issues/new?title=%5BFirst%20run%5D%20&body=OS%20%2F%20CPU%20%2F%20Python%3A%20%0AGit%20SHA%20or%20package%3A%20%0AAgent%20%2B%20CLI%20or%20MCP%3A%20%0ALast%20successful%20step%3A%20%0AFirst%20failed%20command%20and%20error%20%28redacted%29%3A%20%0ARetry%20result%20%2F%20elapsed%20time%3A%20%0A%0A%E8%AF%B7%E4%BB%85%E7%94%A8%E5%85%AC%E5%BC%80%E7%A4%BA%E4%BE%8B%E5%A4%8D%E7%8E%B0%EF%BC%8C%E5%88%A0%E9%99%A4%E7%A7%81%E6%9C%89%E8%B7%AF%E5%BE%84%E3%80%81%E5%AF%86%E9%92%A5%E5%92%8C%E5%AE%A2%E6%88%B7%E6%95%B0%E6%8D%AE%E3%80%82%20Public%20demo%20only.%20Remove%20secrets%20and%20private%20data.)
 
-## `v0.4.0` 核心亮点
+## `v0.5.0` 核心亮点
 
-| 维度 | `v0.4.0` 能力升级 | 入口 / 快捷键 |
+| 维度 | `v0.5.0` 能力升级 | 入口 / 快捷键 |
 | :--- | :--- | :--- |
-| **WFS 内存优先引擎** | 默认 **4 GiB RAM 缓冲**（可通过 `SIM_YS_MEM_BUDGET_MB` 调整），超额自动流式溢盘至匿名临时文件；示波器临时会话关闭即清缓存与内存，`Ctrl+S` 按需保存 | `wfs_writer` / `--ephemeral` |
-| **声明式示波器配置** | 通过 `--config <file.json>` 或同目录 `<stem>.scope.json` 自动定制页面、窗格、Y 轴锁定、数学通道、缩放窗与显示开关，隔离示波器内部源码 | `sim-ys-scope` / [scope_config.py](scope/waveform_scope/scope_config.py) |
-| **示波器 Pro 级交互** | 亮橙色高亮 Zoom 进度条（`Shift` 10× 精调、`F9` 隐藏）、隐藏目录栏（`F8`/`Ctrl+L`）、极简模式（`F11`）、窗格放大（`Z`/双击）、单窗格 Y 锁、水平游标 `Y1/Y2`（`H`）、悬浮 HUD（`F7`）、数学通道（`Ctrl+M`）、中英双语菜单与快捷键卡（`?`/`F1`） | `sim-ys scope` |
-| **一键跨平台环境安装** | `setup_env.sh` / `setup_env.ps1` 自动检测并安装 Python 3.12、支持 `--cn` / `-CN` 清华镜像、自动补齐 `setuptools/wheel` 与全栈自检 | [setup_env.sh](setup_env.sh) / [setup_env.ps1](setup_env.ps1) |
+| **AI-Native 低上下文协议** | CLI 与 MCP 统一 `run:<id>` / `run:latest` / `run:prev` 句柄与 SI 量纲防呆；按 **L0 `brief` (≤3.5 KB) → L1 `inspect` (≤4 KB + 无头 4 联 PNG 卡片) → L2 `slice` (≤6 KB 保峰抽稀) → `diff` (≤3 KB)** 渐进披露；MCP 支持 **`--profile core`（11 个核心工具）** | `sim-ys run --agent` / `SIM_YS_MCP_PROFILE=core` |
+| **C99 计算引擎提速 & 黑匣子** | Good Broyden 拟牛顿 POP 打靶、PWL `J_mode` 缓存（150 周期 Buck **3.7×** 提速）、CSR Sparse LU 行缩放；不收敛时自动写出 `*.wfs.crime_scene.json` 直击热节点与残差 | `libsim_ys_core` / `sim-ys brief <crime_scene>` |
+| **示波器金字塔 & 功率专题视图** | 惰性多级 **Min/Max 金字塔**（10M 采样 **167×** 缩放加速）；新增 **X-Y 开关轨迹与 SOA**、**周期叠加 / 余辉视图**、**逐周期趋势提取**（支持 `trend.*` 虚拟通道）；支持 `--roi <id> --cursors` 深度跳转且**默认关闭分析弹窗自动弹出** | `sim-ys scope run:latest --roi <id> --cursors` |
+| **WFS 内存优先 & Pro 交互** | 默认 **4 GiB RAM 缓冲**（`SIM_YS_MEM_BUDGET_MB`）超额自动溢盘、`scope_config.json` 声明式布局、亮橙色 Zoom 进度条（`F9`）、极简模式（`F11`）、窗格放大（`Z`）、水平游标 `Y1/Y2`（`H`）、HUD（`F7`）、数学通道（`Ctrl+M`）与一键安装器 | `setup_env.sh` / `setup_env.ps1` |
 
 ---
 
@@ -98,10 +98,10 @@ cd PWR_SIM_YS
 ```mermaid
 flowchart LR
     A["sim_spec.v1 契约<br/>工况矩阵 + 硬件红线"] --> B["C99 控制律 / C2000 SIL<br/>peripherals/ DSP 外设层"]
-    B --> C["libsim_ys_core (C99)<br/>TR-BDF2 · MNA-DAE · POP"]
-    C --> D["4 GiB RAM-First .wfs<br/>+ &lt;4 KB diagnosis.v1"]
-    D --> E["240 点 Virtual FRA<br/>自动 3P3Z 整定 &amp; 复验"]
-    D --> F["Scope Pro 示波器<br/>Math · HUD · Y1/Y2 · 3D 磁件"]
+    B --> C["libsim_ys_core (C99)<br/>TR-BDF2 · PWL J_mode · Broyden POP"]
+    C --> D["4 GiB RAM-First .wfs<br/>+ crime_scene.json"]
+    D --> E["L0/L1/L2 低上下文协议<br/>brief · inspect · slice · diff"]
+    D --> F["Scope Pro 示波器<br/>Pyramid · X-Y/Overlay/Trends · 3D 磁件"]
     E --> F
 ```
 

@@ -32,19 +32,21 @@ void sim_afe_comp_init(SimAfeComparator *c, const SimAfeComparatorCfg *cfg, int 
 
 void sim_afe_comp_trigger_leb(SimAfeComparator *c)
 {
-    if (c->cfg.blanking_s > 0.0) {
-        c->blank_rem_s = c->cfg.blanking_s;
+    sim_afe_comp_trigger_leb_ex(c, 0.0);
+}
+
+void sim_afe_comp_trigger_leb_ex(SimAfeComparator *c, double jitter_offset_s)
+{
+    double eff = c->cfg.blanking_s + jitter_offset_s;
+    if (eff > 0.0) {
+        c->blank_rem_s = eff;
+        c->leb_masked_active = 0;
     }
 }
 
 int sim_afe_comp_step(SimAfeComparator *c, double v_pos, double v_neg, double dt_s)
 {
     if (dt_s < 0.0) dt_s = 0.0;
-    if (c->blank_rem_s > 0.0) {
-        c->blank_rem_s -= dt_s;
-        if (c->blank_rem_s < 0.0) c->blank_rem_s = 0.0;
-        return 0; /* LEB forces output low during blanking */
-    }
     double diff = (v_pos - v_neg) + c->cfg.offset_v;
     double half_h = 0.5 * fabs(c->cfg.hysteresis_v);
     int next_raw = c->raw_state;
@@ -53,10 +55,34 @@ int sim_afe_comp_step(SimAfeComparator *c, double v_pos, double v_neg, double dt
     } else if (c->raw_state && diff <= -half_h) {
         next_raw = 0;
     }
+
+    if (c->blank_rem_s > 0.0) {
+        c->blank_rem_s -= dt_s;
+        if (c->blank_rem_s < 0.0) c->blank_rem_s = 0.0;
+        if (next_raw && !c->leb_masked_active) {
+            c->leb_masked_active = 1;
+            c->leb_swallowed_pulses++;
+        } else if (!next_raw) {
+            c->leb_masked_active = 0;
+        }
+        c->raw_state = 0;
+        c->pending_state = 0;
+        c->pending_timer_s = 0.0;
+        c->active_pulse_s = 0.0;
+        if (c->out_state != 0) {
+            c->out_state = 0;
+            c->chattering_edges++;
+        }
+        return 0; /* LEB forces output low during blanking */
+    }
+    c->leb_masked_active = 0;
     c->raw_state = next_raw;
 
     if (next_raw != c->out_state) {
         double need = next_raw ? c->cfg.rise_delay_s : c->cfg.fall_delay_s;
+        if (next_raw && c->cfg.min_pulse_width_s > need) {
+            need = c->cfg.min_pulse_width_s;
+        }
         if (c->pending_state != next_raw) {
             c->pending_state = next_raw;
             c->pending_timer_s = 0.0;
@@ -65,8 +91,13 @@ int sim_afe_comp_step(SimAfeComparator *c, double v_pos, double v_neg, double dt
         if (c->pending_timer_s + 1e-15 >= need) {
             c->out_state = next_raw;
             c->pending_timer_s = 0.0;
+            c->chattering_edges++;
         }
     } else {
+        /* Track narrow rising pulse swallowed before reaching output */
+        if (c->pending_state == 1 && !next_raw && c->out_state == 0 && c->pending_timer_s > 0.0) {
+            c->narrow_swallowed_pulses++;
+        }
         c->pending_state = c->out_state;
         c->pending_timer_s = 0.0;
     }
@@ -185,6 +216,12 @@ void sim_afe_ota_init(SimAfeOta *o, const SimAfeOtaCfg *cfg, double v_init)
     memset(o, 0, sizeof(*o));
     o->cfg = *cfg;
     o->v_out = clamp_val(v_init, cfg->v_min, cfg->v_max);
+    double margin = (cfg->sat_margin_v > 0.0) ? cfg->sat_margin_v : 1e-6;
+    if (o->v_out <= cfg->v_min + margin) {
+        o->sat_state = -1;
+    } else if (o->v_out >= cfg->v_max - margin) {
+        o->sat_state = 1;
+    }
 }
 
 double sim_afe_ota_step(SimAfeOta *o, double v_ref, double v_fb, double dt_s)
@@ -197,7 +234,45 @@ double sim_afe_ota_step(SimAfeOta *o, double v_ref, double v_fb, double dt_s)
         double max_dv = o->cfg.slew_v_per_s * dt_s;
         dv = clamp_val(dv, -max_dv, max_dv);
     }
-    o->v_out = clamp_val(o->v_out + dv, o->cfg.v_min, o->cfg.v_max);
+
+    double margin = (o->cfg.sat_margin_v > 0.0) ? o->cfg.sat_margin_v : 1e-6;
+    if (o->cfg.sat_recovery_s > 0.0 && o->sat_state != 0) {
+        int pulling_off = (o->sat_state > 0 && dv < 0.0) || (o->sat_state < 0 && dv > 0.0);
+        if (pulling_off) {
+            if (!o->recovering) {
+                o->recovering = 1;
+                o->rec_rem_s = o->cfg.sat_recovery_s;
+            }
+            if (o->rec_rem_s > 1e-15) {
+                double hold_dt = (dt_s < o->rec_rem_s) ? dt_s : o->rec_rem_s;
+                o->rec_rem_s -= hold_dt;
+                o->total_sat_deadtime_s += hold_dt;
+                if (o->rec_rem_s > 1e-15) {
+                    return o->v_out;
+                }
+            }
+            o->recovering = 0;
+            o->rec_rem_s = 0.0;
+            o->sat_state = 0;
+        } else {
+            /* Still pushed into the rail: reset recovery timer */
+            o->recovering = 0;
+            o->rec_rem_s = 0.0;
+        }
+    }
+
+    double next_v = clamp_val(o->v_out + dv, o->cfg.v_min, o->cfg.v_max);
+    int next_sat = 0;
+    if (next_v <= o->cfg.v_min + margin && dv <= 0.0) {
+        next_sat = -1;
+    } else if (next_v >= o->cfg.v_max - margin && dv >= 0.0) {
+        next_sat = 1;
+    }
+    if (next_sat != 0 && o->sat_state == 0) {
+        o->sat_events++;
+    }
+    o->sat_state = next_sat;
+    o->v_out = next_v;
     return o->v_out;
 }
 
@@ -318,4 +393,74 @@ double sim_afe_opto_step(SimAfeOpto *op, double i_led_a, double dt_s)
     }
     op->i_out_a = clamp_val(op->i_out_a, op->cfg.i_min_a, op->cfg.i_max_a);
     return op->i_out_a;
+}
+
+/* ---- 10. Single-Pin Time-Multiplexed Analog MUX ---- */
+
+void sim_afe_mux_init(SimAfePinMux *m, const SimAfePinMuxCfg *cfg, int init_ch, double v_init)
+{
+    memset(m, 0, sizeof(*m));
+    m->cfg = *cfg;
+    m->cur_ch = init_ch;
+    m->v_pin = (cfg->v_max > cfg->v_min) ? clamp_val(v_init, cfg->v_min, cfg->v_max) : v_init;
+}
+
+double sim_afe_mux_step(SimAfePinMux *m, int sel_ch, double v_ch_in, double dt_s,
+                        int *in_blind_zone_out)
+{
+    if (dt_s < 0.0) dt_s = 0.0;
+    if (sel_ch != m->cur_ch) {
+        double xtalk = clamp_val(m->cfg.crosstalk_ratio, 0.0, 1.0);
+        double v_kick = v_ch_in + m->cfg.glitch_v + xtalk * (m->v_pin - v_ch_in);
+        if (m->cfg.v_max > m->cfg.v_min) {
+            v_kick = clamp_val(v_kick, m->cfg.v_min, m->cfg.v_max);
+        }
+        double err_abs = fabs(v_kick - v_ch_in);
+        if (err_abs > m->peak_glitch_v) {
+            m->peak_glitch_v = err_abs;
+        }
+        m->v_pin = v_kick;
+        m->cur_ch = sel_ch;
+        m->switch_count++;
+        m->settle_rem_s = (m->cfg.settle_s > 0.0) ? m->cfg.settle_s : 0.0;
+    }
+
+    int blind = 0;
+    if (m->settle_rem_s > 0.0) {
+        blind = 1;
+        m->blind_zone_samples++;
+        double tau = m->cfg.settle_s / 3.0;
+        if (tau > 1e-15 && dt_s > 0.0) {
+            double alpha = 1.0 - exp(-dt_s / tau);
+            m->v_pin += alpha * (v_ch_in - m->v_pin);
+        } else {
+            m->v_pin = v_ch_in;
+        }
+        m->settle_rem_s -= dt_s;
+        if (m->settle_rem_s < 0.0) m->settle_rem_s = 0.0;
+    } else {
+        m->v_pin = v_ch_in;
+    }
+
+    if (m->cfg.v_max > m->cfg.v_min) {
+        m->v_pin = clamp_val(m->v_pin, m->cfg.v_min, m->cfg.v_max);
+    }
+    if (in_blind_zone_out != NULL) {
+        *in_blind_zone_out = blind;
+    }
+    return m->v_pin;
+}
+
+void sim_afe_nonideal_default(SimAfeNonIdealParams *p)
+{
+    if (p == NULL) return;
+    memset(p, 0, sizeof(*p));
+    p->mux_glitch_v = 0.35;
+    p->mux_settle_s = 200e-9;
+    p->mux_crosstalk_ratio = 0.15;
+    p->leb_s = 120e-9;
+    p->leb_edge_jitter_s = 15e-9;
+    p->min_pulse_width_s = 25e-9;
+    p->ota_sat_rec_s = 1.5e-6;
+    p->ota_rail_margin_v = 1e-3;
 }

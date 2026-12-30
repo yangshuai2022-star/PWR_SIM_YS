@@ -52,6 +52,7 @@ from .power_measurements import (
     switching_metrics,
     window_power_stats,
 )
+from .power_views import CycleOverlayDialog, CycleTrendDialog, XYTrajectoryDialog
 from .scope_data import FILE_SUFFIXES, Signal, Source, Store, export_csv, file_case, read_csv
 from .trace_render import MIN_SINC_PIXELS, SINC_HALF_WIDTH, build_display_trace
 from .vcd_loader import format_digital_value
@@ -349,6 +350,9 @@ class ScopeApplication(Qt.QApplication):
 
 
 class Scope(Qt.QMainWindow):
+    counterfactualRequested = QtCore.Signal(str, float, float)
+    timeTravelForkRequested = QtCore.Signal(float)
+
     def __init__(self, store, use_gl, title="波形示波器", detail_builder=None, detail_supported=None,
                  *, settings=None, directory=None, restore_previous=True, ephemeral_paths=None):
         super().__init__()
@@ -420,6 +424,7 @@ class Scope(Qt.QMainWindow):
         self._hud_enabled = self.settings.value("ui/hud", True, type=bool)
         self._zoom_bar_enabled = self.settings.value("ui/zoom_bar", True, type=bool)
         self._directory_bar_enabled = self.settings.value("ui/directory_bar", False, type=bool)
+        self._auto_popup_analysis = self.settings.value("ui/auto_popup_analysis", False, type=bool)
 
         file_menu = self.menuBar().addMenu("File / 文件")
         self.open_action = file_menu.addAction("Open Waveform… / 打开结果文件…", self.open_file)
@@ -460,6 +465,13 @@ class Scope(Qt.QMainWindow):
         self.show_hud_action.setChecked(self._hud_enabled)
         self.show_hud_action.setShortcut(QtGui.QKeySequence("F7"))
         self.show_hud_action.toggled.connect(self.toggle_hud)
+
+        self.auto_popup_analysis_action = self.view_menu.addAction(
+            "Auto-Popup Analysis Dialogs / 允许自动弹出分析弹窗"
+        )
+        self.auto_popup_analysis_action.setCheckable(True)
+        self.auto_popup_analysis_action.setChecked(self._auto_popup_analysis)
+        self.auto_popup_analysis_action.toggled.connect(self.toggle_auto_popup_analysis)
 
         self.zen_mode_action = self.view_menu.addAction("Zen Mode (Clean Canvas) / 极简看图模式")
         self.zen_mode_action.setCheckable(True)
@@ -506,6 +518,12 @@ class Scope(Qt.QMainWindow):
             "Power & Efficiency… / 功率 / 效率测量…", self.show_power_measurements)
         self.switching_loss_action = self.waveform_menu.addAction(
             "Switching Loss (V×I Edge)… / 开关损耗…", self.show_switching_loss)
+        self.xy_trajectory_action = self.waveform_menu.addAction(
+            "X-Y Trajectory & SOA… / X-Y 开关轨迹与 SOA…", self.show_xy_trajectory)
+        self.cycle_overlay_action = self.waveform_menu.addAction(
+            "Cycle Overlay / Persistence… / 周期叠加 / 余辉视图…", self.show_cycle_overlay)
+        self.cycle_trend_action = self.waveform_menu.addAction(
+            "Cycle-by-Cycle Trends… / 逐周期趋势提取…", self.show_cycle_trends)
         self.events_action = self.waveform_menu.addAction("Event List… / 事件列表…", self.show_events)
         self.waveform_menu.addAction("Overlay Reference (WFS/CSV)… / 叠加参考波形…", self.prompt_bench_overlay)
         self.clear_bench_action = self.waveform_menu.addAction("Clear Reference Overlay / 清除实测叠加", self.clear_bench_overlay)
@@ -513,6 +531,11 @@ class Scope(Qt.QMainWindow):
         self.waveform_menu.addAction("New Magnetic Analysis… / 新建磁场分析…", self.launch_magnetic_wizard)
         self.waveform_menu.addAction("Open Magnetic Binding… / 打开磁场绑定…", self.open_magnetic_binding)
         self.diagnosis_menu = self.waveform_menu.addMenu("Diagnosis Zoom Windows / 跳转诊断时间窗")
+        self.waveform_menu.addSeparator()
+        self.counterfactual_action = self.waveform_menu.addAction(
+            "反事实因果实验 (Counterfactual Lab)…", self._emit_counterfactual_request)
+        self.time_travel_fork_action = self.waveform_menu.addAction(
+            "从此处时间旅行分叉 (Time-Travel Fork)…", self._emit_time_travel_fork_request)
         self.waveform_menu.setEnabled(False)
 
         self.help_menu = self.menuBar().addMenu("Help / 帮助")
@@ -1723,6 +1746,105 @@ class Scope(Qt.QMainWindow):
         dialog.show()
         return dialog
 
+    def _active_cursor_bounds_s(self):
+        if self.ab.isChecked() and self.times is not None and len(self.times) >= 2:
+            t0, t1 = sorted((float(self.times[0]) / 1000.0, float(self.times[1]) / 1000.0))
+            if t1 > t0:
+                return (t0, t1)
+        return None
+
+    def _pick_default_power_signals(self):
+        keys = list(self.capture.signals.keys())
+        pane_keys = []
+        setup = self._active_pane_setup()
+        if setup is not None:
+            pane_keys = [k for k in setup.keys if k in self.capture.signals]
+        search = pane_keys + [k for k in keys if k not in pane_keys]
+        analog = [k for k in search if self.capture.signals[k].kind == "analog"]
+        steps = [k for k in search if self.capture.signals[k].kind == "step"]
+        default_sig = analog[0] if analog else (search[0] if search else None)
+        default_y = analog[1] if len(analog) > 1 else (search[1] if len(search) > 1 else default_sig)
+        default_trig = steps[0] if steps else default_sig
+        return default_sig, default_y, default_trig
+
+    def add_virtual_signals(self, signals, *, add_to_pane=True):
+        if self.capture is None or not signals:
+            return []
+        added_ids = []
+        for sig in signals:
+            self.capture.signals[sig.id] = sig
+            added_ids.append(sig.id)
+        if self.page is not None and added_ids:
+            if add_to_pane:
+                self.save_page()
+                self.page.panes.append(PaneSetup(added_ids))
+                self.page.selected = len(self.page.panes) - 1
+                self.page.maximized_pane = None
+                self.rebuild_panes()
+            elif 0 <= self.page.selected < len(self.page.panes):
+                setup = self.page.panes[self.page.selected]
+                for sid in added_ids:
+                    if sid not in setup.keys:
+                        setup.keys.append(sid)
+                self.set_traces(self.panes[self.page.selected], setup.keys, self.page.selected, setup)
+                self.refresh_measure_signal()
+                self.refresh_headers()
+                self.update_view()
+            self.statusBar().showMessage(f"已添加 {len(added_ids)} 条趋势通道到示波器")
+        return added_ids
+
+    def show_xy_trajectory(self):
+        if self.capture is None or self.active_bode_path is not None or not self.panes:
+            self.statusBar().showMessage("请先打开时域波形")
+            return None
+        lower, upper = self.time_range()
+        default_x, default_y, _ = self._pick_default_power_signals()
+        dialog = XYTrajectoryDialog(
+            self,
+            self.capture,
+            (lower / 1000.0, upper / 1000.0),
+            cursor_bounds=self._active_cursor_bounds_s(),
+            default_x=default_x,
+            default_y=default_y,
+        )
+        dialog.show()
+        return dialog
+
+    def show_cycle_overlay(self):
+        if self.capture is None or self.active_bode_path is not None or not self.panes:
+            self.statusBar().showMessage("请先打开时域波形")
+            return None
+        lower, upper = self.time_range()
+        default_sig, _, default_trig = self._pick_default_power_signals()
+        dialog = CycleOverlayDialog(
+            self,
+            self.capture,
+            (lower / 1000.0, upper / 1000.0),
+            cursor_bounds=self._active_cursor_bounds_s(),
+            default_sig=default_sig,
+            default_trig=default_trig,
+        )
+        dialog.show()
+        return dialog
+
+    def show_cycle_trends(self):
+        if self.capture is None or self.active_bode_path is not None or not self.panes:
+            self.statusBar().showMessage("请先打开时域波形")
+            return None
+        lower, upper = self.time_range()
+        default_sig, _, default_trig = self._pick_default_power_signals()
+        dialog = CycleTrendDialog(
+            self,
+            self.capture,
+            (lower / 1000.0, upper / 1000.0),
+            on_add_signals=self.add_virtual_signals,
+            cursor_bounds=self._active_cursor_bounds_s(),
+            default_sig=default_sig,
+            default_trig=default_trig,
+        )
+        dialog.show()
+        return dialog
+
     def _active_pane_setup(self):
         if self.active_bode_path is not None or not self.panes:
             raise ValueError("请先选择时域窗格")
@@ -1770,6 +1892,62 @@ class Scope(Qt.QMainWindow):
             raise ValueError(f"请选择实测 CSV 信号列（{available or '没有可用信号'}）")
         self._set_bench_overlay(signal)
         return True
+
+    def overlay_wfs_signal(self, wfs_path, signal_id=None):
+        """Overlay a signal from another WFS archive onto the active pane without replacing primary data."""
+        path = Path(wfs_path)
+        if not path.is_file():
+            return False
+        try:
+            self._active_pane_setup()
+            case = file_case(str(path))
+            capture = Store({case.id: case}).get(case.id)
+            channels = dict(capture.signals)
+            if not channels:
+                return False
+            chosen = None
+            if signal_id is not None:
+                for key, sig in channels.items():
+                    if key == signal_id or key.rsplit(".", 1)[-1] == signal_id:
+                        chosen = sig
+                        break
+            if chosen is None:
+                cur_key = self.measure_signal.currentData() if hasattr(self, "measure_signal") else None
+                if cur_key:
+                    short = cur_key.rsplit(".", 1)[-1]
+                    for key, sig in channels.items():
+                        if key == cur_key or key.rsplit(".", 1)[-1] == short:
+                            chosen = sig
+                            break
+            if chosen is None:
+                chosen = next(iter(channels.values()))
+            self._set_bench_overlay(chosen)
+            self.statusBar().showMessage(f"已叠加对比波形: {path.name} ({chosen.id})")
+            return True
+        except Exception as exc:
+            self.statusBar().showMessage(f"叠加波形失败: {exc}")
+            return False
+
+    def _emit_counterfactual_request(self):
+        try:
+            t0_s, t1_s, _ = self._measurement_window()
+        except Exception:
+            t0_s, t1_s = 0.0, 0.001
+        sig_id = ""
+        if self.page is not None and 0 <= self.page.selected < len(self.page.panes):
+            setup = self.page.panes[self.page.selected]
+            if setup.keys:
+                sig_id = str(setup.keys[0]).rsplit(".", 1)[-1]
+        if not sig_id and hasattr(self, "measure_signal") and self.measure_signal.currentData():
+            sig_id = str(self.measure_signal.currentData()).rsplit(".", 1)[-1]
+        self.counterfactualRequested.emit(sig_id or "vout_v", float(t0_s), float(t1_s))
+
+    def _emit_time_travel_fork_request(self):
+        try:
+            t0_s, _, _ = self._measurement_window()
+        except Exception:
+            t0_s = 0.0
+        self.timeTravelForkRequested.emit(float(t0_s))
 
     def envelope_changed(self):
         self.update_view()
@@ -1871,10 +2049,10 @@ class Scope(Qt.QMainWindow):
         return True
 
 
-    def apply_focus(self, diagnosis_path=None, zoom_range=None):
-        """Load diagnosis zoom windows and/or jump directly to a [t_start_s, t_stop_s] window."""
+    def apply_focus(self, diagnosis_path=None, zoom_range=None, focus_meta=None):
+        """Load diagnosis zoom windows, jump to [t_start_s, t_stop_s], and apply optional focus metadata."""
         if self.capture is None or not self.panes:
-            self._pending_focus = (diagnosis_path, zoom_range)
+            self._pending_focus = (diagnosis_path, zoom_range, focus_meta)
             return False
         self._pending_focus = None
         if diagnosis_path:
@@ -1886,16 +2064,73 @@ class Scope(Qt.QMainWindow):
                 windows = ()
         else:
             windows = ()
+        did_zoom = False
         if zoom_range is not None and self.capture is not None:
             lower, upper = float(zoom_range[0]), float(zoom_range[1])
             lower, upper = max(self.capture.lower, lower), min(self.capture.upper, upper)
             if lower < upper:
                 self.set_range(lower * 1000, upper * 1000)
                 self.refresh_zoom()
-                return True
+                did_zoom = True
         elif windows:
-            return self.jump_to_diagnosis_window(0)
-        return False
+            did_zoom = bool(self.jump_to_diagnosis_window(0))
+
+        if isinstance(focus_meta, dict) and self.capture is not None:
+            wanted_sigs = focus_meta.get("signals")
+            if isinstance(wanted_sigs, (list, tuple)) and wanted_sigs:
+                avail = list(self.capture.signals.keys())
+                resolved = []
+                for w in wanted_sigs:
+                    m = resolve_signal_key(str(w), avail)
+                    if m and m not in resolved:
+                        resolved.append(m)
+                if resolved and self.page is not None:
+                    matched_pane = next(
+                        (i for i, p in enumerate(self.page.panes) if resolved[0] in p.keys),
+                        None,
+                    )
+                    if matched_pane is not None:
+                        self.select_pane(matched_pane)
+                    else:
+                        self.save_page()
+                        self.page.panes.append(PaneSetup(resolved))
+                        self.page.selected = len(self.page.panes) - 1
+                        self.page.maximized_pane = None
+                        self.rebuild_panes()
+
+            cursors = focus_meta.get("cursors")
+            if isinstance(cursors, (list, tuple)) and len(cursors) == 2:
+                ta = max(self.capture.lower, min(self.capture.upper, float(cursors[0])))
+                tb = max(self.capture.lower, min(self.capture.upper, float(cursors[1])))
+                if tb < ta:
+                    ta, tb = tb, ta
+                self.ab.setChecked(True)
+                self.times = [ta * 1000.0, tb * 1000.0]
+                self.sync_cursors()
+                self.refresh_measurements()
+
+            annotation = focus_meta.get("annotation")
+            if annotation:
+                self.set_annotation(str(annotation))
+
+            open_view = str(focus_meta.get("open_view") or "").lower()
+            view_map = {
+                "xy": ("X-Y 开关轨迹与 SOA", self.show_xy_trajectory),
+                "overlay": ("周期叠加 / 余辉视图", self.show_cycle_overlay),
+                "trends": ("逐周期趋势提取", self.show_cycle_trends),
+            }
+            if open_view in view_map:
+                label, opener = view_map[open_view]
+                allow_popup = bool(focus_meta.get("allow_popup", False)) or self._auto_popup_analysis
+                if allow_popup:
+                    self._last_focus_dialog = opener()
+                else:
+                    self._last_focus_dialog = None
+                    self.statusBar().showMessage(
+                        f"已抑制自动弹出：可在 Measure / 波形测量 → {label} 中手动打开（可在 视图 菜单开启自动弹出）"
+                    )
+            return True
+        return did_zoom
 
     def apply_scope_config(self, config):
         """Apply a validated ScopeConfig (or path to JSON) without touching Scope internals."""
@@ -1995,6 +2230,10 @@ class Scope(Qt.QMainWindow):
 
     def _on_ipc_open_options(self, _path, diagnosis_path, zoom_range):
         self.apply_focus(diagnosis_path=diagnosis_path, zoom_range=zoom_range)
+
+    def _on_ipc_focus(self, _path, focus_meta):
+        if isinstance(focus_meta, dict):
+            self.apply_focus(focus_meta=focus_meta)
 
     @QtCore.Slot(str)
     def _on_ipc_config(self, config_path):
@@ -2202,7 +2441,8 @@ class Scope(Qt.QMainWindow):
         pending = getattr(self, "_pending_focus", None)
         if pending is not None:
             self._pending_focus = None
-            self.apply_focus(diagnosis_path=pending[0], zoom_range=pending[1])
+            fm = pending[2] if len(pending) > 2 else None
+            self.apply_focus(diagnosis_path=pending[0], zoom_range=pending[1], focus_meta=fm)
         warning = f" · {len(capture.warnings)} 个来源无法读取" if capture.warnings else ""
         if pending_cfg is None or self.last_config_result["ok"]:
             self.statusBar().showMessage(f"{len(capture.signals)} 个可用信号 · {capture.case.label}{warning}")
@@ -2235,6 +2475,24 @@ class Scope(Qt.QMainWindow):
             return None
         try:
             data = json.loads(raw)
+        except (TypeError, ValueError):
+            return None
+        return self._workspace_layout_from_data(data, capture)
+
+    def apply_workspace_data(self, data):
+        """Apply a saved layout snapshot to the currently loaded capture."""
+        if self.capture is None or not isinstance(data, dict):
+            return False
+        workspace = self._workspace_layout_from_data(data, self.capture)
+        if workspace is None:
+            return False
+        self.workspaces[self.capture.case.id] = workspace
+        self.workspace = workspace
+        self.refresh_tabs()
+        return True
+
+    def _workspace_layout_from_data(self, data, capture):
+        try:
             available = set(capture.signals)
             pages = []
             for entry in data.get("pages", []):
@@ -2297,6 +2555,78 @@ class Scope(Qt.QMainWindow):
             return workspace
         except (KeyError, TypeError, ValueError, OverflowError):
             return None
+
+    def configure_evidence_tracks(self, keys=("vout_v", "il_a", "pwm_h", "pwm_l")):
+        """Show the evidence channels as one track per signal."""
+        if self.capture is None:
+            return False
+        available = [key for key in keys if key in self.capture.signals]
+        if not available:
+            return False
+        panes = [PaneSetup([key]) for key in available]
+        page = Page("验收分轨", panes, self.full_range(), 1)
+        workspace = Workspace([page], 0)
+        self.workspaces[self.capture.case.id] = workspace
+        self.workspace = workspace
+        self.refresh_tabs()
+        return True
+
+    def focus_signal_window(self, signal_id, t_start_s=None, t_stop_s=None):
+        """Select a signal, zoom to a data-seconds window and place A/B cursors."""
+        if self.capture is None or self.workspace is None:
+            return False
+        if signal_id not in self.capture.signals:
+            return False
+        self._active_pane_setup()
+        page = self.page
+        if page is None or not page.panes:
+            return False
+        changed = False
+        found = False
+        for setup in page.panes:
+            if signal_id in setup.keys:
+                found = True
+                if signal_id in setup.hidden:
+                    setup.hidden.discard(signal_id)
+                    changed = True
+                break
+        if not found:
+            page.panes[0].keys.append(signal_id)
+            changed = True
+        if changed:
+            self.rebuild_panes()
+        index = self.measure_signal.findData(signal_id)
+        if index >= 0:
+            self.measure_signal.setCurrentIndex(index)
+        if t_start_s is not None and t_stop_s is not None:
+            lo = max(self.capture.lower, float(t_start_s))
+            hi = min(self.capture.upper, float(t_stop_s))
+            if lo < hi:
+                self.set_range(lo * 1000.0, hi * 1000.0)
+                self.refresh_zoom()
+                self.times = [lo * 1000.0, hi * 1000.0]
+                self.ab.setChecked(True)
+                self.toggle_cursors()
+                self.measure.setChecked(True)
+                self.toggle_measurements()
+        self.refresh_cursor_readout()
+        return True
+
+    def clear_document(self, message=""):
+        """Return Scope to its empty state without presenting stale waveforms."""
+        self.pending_documents.clear()
+        self.capture = None
+        self.workspace = None
+        self.page = None
+        self.panes = []
+        self.times = None
+        self.watched_file = None
+        self.display.setCurrentWidget(self.empty)
+        self.empty_button.setText("打开波形文件…")
+        self.empty_button.setEnabled(True)
+        self.cursor_readout.hide()
+        if message:
+            self.statusBar().showMessage(message)
 
     def workspace_to_json(self):
         if self.workspace is None:
@@ -2482,6 +2812,19 @@ class Scope(Qt.QMainWindow):
         self.settings.setValue("ui/hud", self._hud_enabled)
         self.settings.sync()
         self.refresh_hud()
+
+    def toggle_auto_popup_analysis(self, enabled):
+        self._auto_popup_analysis = bool(enabled)
+        if hasattr(self, "auto_popup_analysis_action"):
+            with QtCore.QSignalBlocker(self.auto_popup_analysis_action):
+                self.auto_popup_analysis_action.setChecked(self._auto_popup_analysis)
+        self.settings.setValue("ui/auto_popup_analysis", self._auto_popup_analysis)
+        self.settings.sync()
+        self.statusBar().showMessage(
+            "Auto-Popup Analysis Dialogs: Enabled / 自动弹出分析弹窗：已开启"
+            if self._auto_popup_analysis
+            else "Auto-Popup Analysis Dialogs: Disabled / 自动弹出分析弹窗：已关闭（默认）"
+        )
 
     def toggle_zen_mode(self, enabled):
         enabled = bool(enabled)
@@ -3069,6 +3412,8 @@ class Scope(Qt.QMainWindow):
         style_menu = menu.addMenu("Trace Style / 曲线样式")
         menu.addAction("Split by Unit (Sync) / 按单位拆分窗格", self.group_panes)
         menu.addAction("Add Math Channel… / 新建数学通道…", self.prompt_math_channel)
+        menu.addAction("反事实因果实验 (Counterfactual Lab)…", self._emit_counterfactual_request)
+        menu.addAction("从此处时间旅行分叉 (Time-Travel Fork)…", self._emit_time_travel_fork_request)
         up = menu.addAction("Move Pane Up / 窗格上移", partial(self.move_pane, -1))
         down = menu.addAction("Move Pane Down / 窗格下移", partial(self.move_pane, 1))
         menu.addSeparator()
@@ -4397,7 +4742,8 @@ th {{ background:#182536; color:#9fe7d8; }}
 def run_app(cases, cpu=False, title="波形示波器", detail_builder=None, detail_supported=None,
             *, settings_app="WaveformScope", directory=None, restore_previous=True,
             enable_ipc=True, ipc_server_name=None, new_window=False,
-            diagnosis_path=None, zoom_range=None, ephemeral_paths=None, config_path=None):
+            diagnosis_path=None, zoom_range=None, ephemeral_paths=None, config_path=None,
+            focus_meta=None):
     # Claim ownership of incoming session files BEFORE cleaning stale sessions so
     # an ephemeral session handed off by an already-exited simulator is never deleted.
     for p in (ephemeral_paths or ()):
@@ -4425,7 +4771,8 @@ def run_app(cases, cpu=False, title="波形示波器", detail_builder=None, deta
         if notify_running_scope(list(cases.keys()), server_name=ipc_server_name,
                                 diagnosis=diagnosis_path, zoom=zoom_range,
                                 ephemeral=bool(effective_ephemeral),
-                                config=resolved_config):
+                                config=resolved_config,
+                                focus_meta=focus_meta):
             return 0
     app = ScopeApplication(sys.argv[:1])
     app.setApplicationName(loaded_cfg.title if (loaded_cfg and loaded_cfg.title) else title)
@@ -4450,9 +4797,13 @@ def run_app(cases, cpu=False, title="波形示波器", detail_builder=None, deta
             server.config_requested.connect(window._on_ipc_config)
             server.open_requested.connect(window.reload_document)
             server.open_with_options.connect(window._on_ipc_open_options)
+            server.focus_requested.connect(window._on_ipc_focus)
             window.ipc_server = server
-    if diagnosis_path is not None or zoom_range is not None:
-        QtCore.QTimer.singleShot(0, lambda: window.apply_focus(diagnosis_path=diagnosis_path, zoom_range=zoom_range))
+    if diagnosis_path is not None or zoom_range is not None or focus_meta is not None:
+        QtCore.QTimer.singleShot(
+            0,
+            lambda: window.apply_focus(diagnosis_path=diagnosis_path, zoom_range=zoom_range, focus_meta=focus_meta),
+        )
     app.attach_scope(window)
     window.show()
     return app.exec()

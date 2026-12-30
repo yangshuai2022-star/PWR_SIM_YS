@@ -110,6 +110,8 @@ void sim_f28004x_init(SimF28004xContext *ctx, DspSubsystem *dsp)
             ctx->map.comp_input[i][side].pos_sig_id = DSP_MAX_SIGNALS;
         }
     }
+    dsp_uart_init(&ctx->scia, NULL);
+    ctx->scia_enabled = 0u;
 }
 
 SimF28004xContext *sim_f28004x_bind(SimF28004xContext *ctx)
@@ -1319,4 +1321,74 @@ void Interrupt_enablePIEGroup(uint16_t groupMask)
 void Interrupt_disablePIEGroup(uint16_t groupMask)
 {
     dsp_cpu_disable_ier_active(groupMask);
+}
+
+static int scia_valid(uint32_t base)
+{
+    if (bound == NULL) return 0;
+    if (base != SCIA_BASE) {
+        fail(bound, "unsupported SCI base");
+        return 0;
+    }
+    return 1;
+}
+
+void SCI_setConfig(uint32_t base, uint32_t lspclkHz, uint32_t baud, uint32_t config)
+{
+    (void)lspclkHz;
+    (void)config;
+    if (!scia_valid(base)) return;
+    dsp_uart_set_baud(&bound->scia, (double)(baud > 0u ? baud : 115200u), 10u);
+}
+
+void SCI_enableModule(uint32_t base)
+{
+    if (!scia_valid(base)) return;
+    bound->scia_enabled = 1u;
+}
+
+void SCI_disableModule(uint32_t base)
+{
+    if (!scia_valid(base)) return;
+    bound->scia_enabled = 0u;
+}
+
+void SCI_enableFIFO(uint32_t base)
+{
+    (void)scia_valid(base);
+}
+
+void SCI_resetChannels(uint32_t base)
+{
+    if (!scia_valid(base)) return;
+    DspVirtualUartCfg cfg = bound->scia.cfg;
+    dsp_uart_init(&bound->scia, &cfg);
+}
+
+uint16_t SCI_getRxFIFOStatus(uint32_t base)
+{
+    if (!scia_valid(base) || bound->scia_enabled == 0u) return 0u;
+    size_t n = dsp_uart_mcu_rx_count(&bound->scia);
+    return (n > 16u) ? 16u : (uint16_t)n;
+}
+
+uint16_t SCI_getTxFIFOStatus(uint32_t base)
+{
+    if (!scia_valid(base) || bound->scia_enabled == 0u) return 0u;
+    size_t n = bound->scia.tx_wire.count;
+    return (n > 16u) ? 16u : (uint16_t)n;
+}
+
+uint16_t SCI_readCharNonBlocking(uint32_t base)
+{
+    if (!scia_valid(base) || bound->scia_enabled == 0u) return 0u;
+    uint8_t b = 0u;
+    if (!dsp_uart_mcu_read_byte(&bound->scia, &b)) return 0u;
+    return (uint16_t)b;
+}
+
+void SCI_writeCharNonBlocking(uint32_t base, uint16_t data)
+{
+    if (!scia_valid(base) || bound->scia_enabled == 0u) return;
+    (void)dsp_uart_mcu_write_byte(&bound->scia, (uint8_t)(data & 0xFFu));
 }

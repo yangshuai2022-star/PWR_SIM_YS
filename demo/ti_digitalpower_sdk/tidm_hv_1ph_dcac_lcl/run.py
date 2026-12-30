@@ -198,15 +198,20 @@ def main() -> int:
         out.mkdir(parents=True, exist_ok=True)
         if any(out.iterdir()):
             raise ValueError("out-dir must be unique or empty")
-        cache_root = os.environ.get("SIM_YS_DEMO_BUILD_CACHE")
-        build = Path(cache_root).resolve() / "tidm_hv_1ph_dcac_lcl" if cache_root else out / "build"
-        if not (build / "CMakeCache.txt").is_file():
-            invoke(["cmake", "-S", HERE, "-B", build, "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=OFF"],
-                   out / "build.log", 80)
         target = "lcl_inverter_model"
-        invoke(["cmake", "--build", build, "--config", "Release", "--target", target, "--parallel", "4"],
-               out / "build.log", 100)
-        executable = build / "bin" / (target + (".exe" if os.name == "nt" else ""))
+        prebuilt_dir = os.environ.get("SIM_YS_PREBUILT_BIN_DIR")
+        prebuilt = (Path(prebuilt_dir) / (target + (".exe" if os.name == "nt" else ""))) if prebuilt_dir else None
+        if prebuilt and prebuilt.is_file():
+            executable = prebuilt.resolve()
+        else:
+            cache_root = os.environ.get("SIM_YS_DEMO_BUILD_CACHE")
+            build = Path(cache_root).resolve() / "tidm_hv_1ph_dcac_lcl" if cache_root else out / "build"
+            if not (build / "CMakeCache.txt").is_file():
+                invoke(["cmake", "-S", HERE, "-B", build, "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=OFF"],
+                       out / "build.log", 80)
+            invoke(["cmake", "--build", build, "--config", "Release", "--target", target, "--parallel", "4"],
+                   out / "build.log", 100)
+            executable = build / "bin" / (target + (".exe" if os.name == "nt" else ""))
         step = args.scenario == "power_step"
         command = [executable, "--power-step"] if step else [executable]
         native = json.loads(invoke([*command, "--wfs-out", wfs], out / "solver.log", 30))

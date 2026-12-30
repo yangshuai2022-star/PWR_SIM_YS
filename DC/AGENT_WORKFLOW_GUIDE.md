@@ -90,8 +90,18 @@ dsp_ps_config(&dsp, 0u, &ps);
 
 ## 4. `.wfs` 波形自动分析与排障指南
 
-### 4.1 无头命令行分析（Agent 必跑）
+### 4.1 无头命令行分析（Agent 必跑，优先使用渐进式低上下文协议）
 ```sh
+# 1. 带 SI 单位防呆并自动注册 run:latest（输出 <=3.5KB brief.v1）
+.venv/bin/sim-ys run user_config/projects/demo_buck_48v12v/sim_spec.json --agent
+# 2. L0 总览 → L1 局部精查（可选无头 4 联 PNG 卡片）→ L2 保峰波形钻取 → A/B 增量对比
+.venv/bin/sim-ys brief run:latest
+.venv/bin/sim-ys inspect run:latest --roi steady_state --render-card /tmp/card.png
+.venv/bin/sim-ys slice run:latest --roi steady_cycles --points 64
+.venv/bin/sim-ys diff run:prev run:latest
+# 3. 交付人工复核（默认不自动弹出分析弹窗；需要时显式加 --view overlay --popup）
+.venv/bin/sim-ys scope run:latest --roi steady_state --cursors
+# 4. 传统全量分析脚本（按需）
 python3 tools/analyze_wfs.py --gate-pair pwm_h,pwm_l build/buck_pcmc_demo.wfs
 python3 tools/analyze_wfs.py --json --t-start 0.008 --t-stop 0.010 build/buck_pcmc_demo.wfs
 ```
@@ -100,7 +110,7 @@ python3 tools/analyze_wfs.py --json --t-start 0.008 --t-stop 0.010 build/buck_pc
 
 | 现象 / 诊断指标 | 根因排查方向 | 建议处理 |
 | --- | --- | --- |
-| `sim_solver_advance` 返回 `SIM_STEP_FAILED` | `Coss` 开关节点 `atol` 过紧（如 `1e-6 V`）或刚性步长触底 | 将开关节点 `atol[vsw]` 放宽至 `1e-4`..`1e-3 V`，`rtol = 1e-5` |
+| `sim_solver_advance` 返回 `SIM_STEP_FAILED` | 先检查 `*.wfs.crime_scene.json`（运行 `sim-ys brief <path>`）确认热节点、残差与抖振；常见原因为 `Coss` 节点 `atol` 过紧或刚性步长触底 | 将开关节点 `atol[vsw]` 放宽至 `1e-4`..`1e-3 V`，`rtol = 1e-5` |
 | `dsp_adc_get_int_overruns() > 0` | `exec_delay_s`（默认 `5 us`）大于开关周期，导致本拍计算跨过下个 `ZERO` | 核对开关周期与 ISR 耗时；确认是否真实 CPU 算力不足或降低控制环分频 `prescale` |
 | PCMC 电流出现大小波（次谐波振荡） | `D > 0.5` 且 `DAC` 斜坡补偿斜率不足 | 增大 `slope_v_per_s` 至 $\ge 0.5 \cdot |m_2| \cdot \text{sense\_gain}$ |
 | 开关管开通瞬间立刻被 CBC 误关断 | 未设置前沿消隐 `leb_s` 或 `bind_leb_mod_id` 未绑到对应 PWM | 配置 `leb_s`（如 `100~200 ns`）并设置 `bind_leb_mod_id = mod_id` |
@@ -108,7 +118,7 @@ python3 tools/analyze_wfs.py --json --t-start 0.008 --t-stop 0.010 build/buck_pc
 
 ---
 
-## 7. 原生虚拟扫频 (Virtual FRA) 与统一示波器 Bode 视图
+## 5. 原生虚拟扫频 (Virtual FRA) 与统一示波器 Bode 视图
 
 1. **C99 在线扫频探头与热启动快照**：
    - `peripherals/dsp_fra_probe.[ch]` 零 `malloc`、$O(1)$ 内存，通过 3x3 `[1, cos, sin]` 最小二乘正交解调计算 `COMPLETE_LOOP` (`L = -DFT(a)/DFT(b)`) 或 `PLANT` (`G = DFT(y)/DFT(u)`)，避免占空比直流偏置导致的高频频谱泄漏。

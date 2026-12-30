@@ -2,6 +2,7 @@
 """Open archived PFC waveforms in the standalone scope."""
 
 import argparse
+import json
 from pathlib import Path
 import sys
 
@@ -39,6 +40,7 @@ def main():
     parser.add_argument("--diagnosis", type=Path, help="Optional diagnosis.json to load suggested_zoom_windows")
     parser.add_argument("--zoom", help="Optional initial zoom window 't_start_s,t_stop_s'")
     parser.add_argument("--config", type=Path, help="Optional scope_config.json to customize layout and display.")
+    parser.add_argument("--focus-json", help="Optional JSON focus payload (signals, cursors, annotation, open_view).")
     parser.add_argument("--ephemeral", action="store_true", help="Delete opened temporary waveform cache when Scope closes.")
     args = parser.parse_args()
     root = args.root.resolve()
@@ -46,6 +48,7 @@ def main():
         requested = {case.id: case for case in map(file_case, args.files)}
         cases = {**requested, **discover(root, args.case)}
         zoom_range = _parse_zoom(args.zoom)
+        focus_meta = json.loads(args.focus_json) if args.focus_json else None
     except (OSError, ValueError) as error:
         parser.error(str(error))
     default_dir = root / "build" if (root / "build").is_dir() else root
@@ -57,6 +60,7 @@ def main():
         zoom_range=zoom_range,
         ephemeral_paths=[Path(f).expanduser().resolve() for f in args.files] if args.ephemeral else None,
         config_path=args.config,
+        focus_meta=focus_meta,
     )
 
 if __name__ == "__main__":

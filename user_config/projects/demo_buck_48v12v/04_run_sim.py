@@ -53,7 +53,9 @@ def _find_core_lib(repo_root: Path) -> Path | None:
     return next((path for path in candidates if path.is_file()), None)
 
 
-def compile_user_runner(project_dir: Path, out_dir: Path, force_static: bool = False) -> Path:
+def compile_user_runner(project_dir: Path, out_dir: Path, force_static: bool = False, *,
+                        use_cache: bool = True, force_rebuild: bool = False,
+                        build_info: dict | None = None) -> Path:
     system = platform.system()
     out_exe = out_dir / ("user_sim.exe" if system == "Windows" else "user_sim")
     sources = [
@@ -80,7 +82,8 @@ def compile_user_runner(project_dir: Path, out_dir: Path, force_static: bool = F
         if compile_open_shell_exe is not None:
             return compile_open_shell_exe(
                 sources, out_exe, include_dirs=includes, libraries=[core_lib],
-                rpath_dirs=[core_lib.parent],
+                rpath_dirs=[core_lib.parent], cache_namespace=project_dir,
+                use_cache=use_cache, force_rebuild=force_rebuild, build_info=build_info,
             )
 
         # Older public-release manifests omit the compiler helper.
@@ -95,6 +98,9 @@ def compile_user_runner(project_dir: Path, out_dir: Path, force_static: bool = F
                    *inputs, f"-Wl,-rpath,{core_lib.parent}", f"-Wl,-rpath,{origin}/../lib",
                    "-lm", "-o", str(out_exe)]
         subprocess.run(cmd, cwd=REPO_ROOT, check=True, timeout=120)
+        if build_info is not None:
+            build_info.update(cache_state="disabled", reason="compiler-helper-missing",
+                              output_path=str(out_exe.resolve()))
         return out_exe
     if system == "Windows":
         raise RuntimeError("Missing lib/sim_ys_core.lib. Build CMake Release first.")
@@ -122,7 +128,8 @@ def compile_user_runner(project_dir: Path, out_dir: Path, force_static: bool = F
                     for module in ("linalg", "ode", "pwl", "mna", "wfs_writer"))
     return compile_open_shell_exe(
         [*sources, *private_core], out_exe, include_dirs=includes,
-        defines=["SIM_YS_STATIC"], link_flags=["-lz"],
+        defines=["SIM_YS_STATIC"], link_flags=["-lz"], cache_namespace=project_dir,
+        use_cache=use_cache, force_rebuild=force_rebuild, build_info=build_info,
     )
 
 
@@ -141,7 +148,8 @@ def _sub_env(core_lib: Path | None) -> dict[str, str]:
 
 def run_project(project_dir: Path, *, mode: str | None = None, run_fra: bool = False,
                 open_scope: bool = False, force_static: bool = False,
-                validate_only: bool = False, profile=None, window=None) -> dict:
+                validate_only: bool = False, profile=None, window=None,
+                use_cache: bool = True, force_rebuild: bool = False) -> dict:
     from tools.validate_user_config import validate_project_config
 
     cfg_path = project_dir / "01_sim_config.json"
@@ -160,7 +168,13 @@ def run_project(project_dir: Path, *, mode: str | None = None, run_fra: bool = F
     out_dir = project_dir / "out"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    exe = compile_user_runner(project_dir, out_dir, force_static=force_static)
+    build_info: dict = {}
+    exe = compile_user_runner(project_dir, out_dir, force_static=force_static,
+                              use_cache=use_cache, force_rebuild=force_rebuild, build_info=build_info)
+    if build_info:
+        print(f"[build] cache={build_info.get('cache_state')} reason={build_info.get('reason')} "
+              f"key={str(build_info.get('key', ''))[:12]} "
+              f"sha256={str(build_info.get('binary', {}).get('sha256', ''))[:12]}", file=sys.stderr)
     core_lib = _find_core_lib(REPO_ROOT)
     env = _sub_env(core_lib)
 
@@ -226,6 +240,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--open-scope", action="store_true", help="Launch Scope GUI on outputs.")
     parser.add_argument("--static-source", action="store_true", help="Link internal core/*.c (private repo only).")
     parser.add_argument("--validate-only", action="store_true", help="Validate 01_sim_config.json & 02_user_controller.h without compiling.")
+    parser.add_argument("--no-build-cache", action="store_true", help="Disable reuse of compiled runners.")
+    parser.add_argument("--force-rebuild", action="store_true", help="Rebuild even when a valid cached runner exists.")
     recording = parser.add_mutually_exclusive_group()
     recording.add_argument("--record", choices=("fast", "standard", "fine", "ultra"), help="500 ns, 50 ns, 5 ns or 1 ns (ultra) + solver steps")
     recording.add_argument("--detail-window", type=float, nargs=2, metavar=("START_S", "STOP_S"),
@@ -236,7 +252,8 @@ def main(argv: list[str] | None = None) -> int:
 
     summary = run_project(PROJECT_DIR, mode=args.mode, run_fra=args.fra,
                           open_scope=args.open_scope, force_static=args.static_source,
-                          validate_only=args.validate_only, profile=args.record, window=args.detail_window)
+                          validate_only=args.validate_only, profile=args.record, window=args.detail_window,
+                          use_cache=not args.no_build_cache, force_rebuild=args.force_rebuild)
     if args.validate_only:
         return 0
     vout = summary["analysis"]["channels"]["vout_v"]

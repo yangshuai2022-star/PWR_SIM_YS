@@ -124,14 +124,19 @@ def main() -> int:
         out.mkdir(parents=True, exist_ok=True)
         if any(out.iterdir()):
             raise ValueError("out-dir must be unique or empty")
-        cache_root = os.environ.get("SIM_YS_DEMO_BUILD_CACHE")
-        build = Path(cache_root).resolve() / "tida_010086_battery" if cache_root else out / "build"
-        if not (build / "CMakeCache.txt").is_file():
-            invoke(["cmake", "-S", HERE, "-B", build, "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=OFF"],
-                   out / "build.log", 80)
-        invoke(["cmake", "--build", build, "--config", "Release", "--target", "battery_formation_model",
-                "--parallel", "4"], out / "build.log", 100)
-        exe = build / "bin" / ("battery_formation_model.exe" if os.name == "nt" else "battery_formation_model")
+        prebuilt_dir = os.environ.get("SIM_YS_PREBUILT_BIN_DIR")
+        prebuilt = (Path(prebuilt_dir) / ("battery_formation_model.exe" if os.name == "nt" else "battery_formation_model")) if prebuilt_dir else None
+        if prebuilt and prebuilt.is_file():
+            exe = prebuilt.resolve()
+        else:
+            cache_root = os.environ.get("SIM_YS_DEMO_BUILD_CACHE")
+            build = Path(cache_root).resolve() / "tida_010086_battery" if cache_root else out / "build"
+            if not (build / "CMakeCache.txt").is_file():
+                invoke(["cmake", "-S", HERE, "-B", build, "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=OFF"],
+                       out / "build.log", 80)
+            invoke(["cmake", "--build", build, "--config", "Release", "--target", "battery_formation_model",
+                    "--parallel", "4"], out / "build.log", 100)
+            exe = build / "bin" / ("battery_formation_model.exe" if os.name == "nt" else "battery_formation_model")
         discharging = args.scenario == "discharge_current_step"
         command = [exe, "--wfs-out", wfs]
         if discharging:

@@ -12,9 +12,9 @@ extern "C" {
 
 enum {
     SIM_GND = 0,
-    SIM_CKT_MAX_NODES = 256,
-    SIM_CKT_MAX_VARS = 320,
-    SIM_CKT_MAX_ELEMS = 640,
+    SIM_CKT_MAX_NODES = 2048,
+    SIM_CKT_MAX_VARS = 4096,
+    SIM_CKT_MAX_ELEMS = 8192,
     SIM_CKT_MAX_GUARDS = 32,
     SIM_CKT_MAX_ABM_INPUTS = 16,
     SIM_CKT_NAME_CAP = 32
@@ -418,6 +418,50 @@ typedef struct {
 SIM_YS_API int SIM_YS_CALL sim_ys_ckt_pop_ac(
     const SimCircuit *ckt, double t0, const SimCktPacConfig *cfg,
     const double *freqs_hz, size_t freq_count, SimCktComplex *resp_out);
+
+/* ---- ABI v2: Piecewise-Linear Matrix-Exponential Propagator & Scale Stats ---- */
+typedef struct {
+    uint64_t pwl_steps;
+    uint64_t trbdf2_steps;
+    uint64_t pwl_cache_hits;
+    uint64_t pwl_cache_misses;
+    uint64_t pwl_guard_bisects;
+    uint64_t pwl_fallbacks;
+} SimCktPwlStats;
+
+typedef struct {
+    size_t num_nodes;
+    size_t num_vars;
+    size_t num_elems;
+    size_t csr_nnz;
+    size_t lu_nnz;
+    size_t btf_blocks;
+    size_t btf_max_block;
+    int using_sparse;
+} SimCktScaleStats;
+
+SIM_YS_API int SIM_YS_CALL sim_ys_ckt_set_pwl_accel(SimCircuit *ckt, int enable);
+SIM_YS_API int SIM_YS_CALL sim_ys_ckt_get_pwl_stats(const SimCircuit *ckt, SimCktPwlStats *out);
+SIM_YS_API int SIM_YS_CALL sim_ys_ckt_get_scale_stats(const SimCircuit *ckt, SimCktScaleStats *out);
+
+/* ---- ABI v2 (Additive): Time-Travel RAM Snapshots, Clone & Class B Mutation ---- */
+typedef struct SimCktSnapshot SimCktSnapshot;
+
+typedef enum {
+    SIM_CKT_MUTATE_KEEP_STATE = 0,
+    SIM_CKT_MUTATE_KEEP_FLUX_CHARGE = 1
+} SimCktMutateMode;
+
+SIM_YS_API SimCktSnapshot * SIM_YS_CALL sim_ys_ckt_snapshot_create(const SimCircuit *ckt);
+SIM_YS_API void SIM_YS_CALL sim_ys_ckt_snapshot_destroy(SimCktSnapshot *snap);
+SIM_YS_API int SIM_YS_CALL sim_ys_ckt_snapshot_restore(SimCircuit *ckt, const SimCktSnapshot *snap);
+SIM_YS_API double SIM_YS_CALL sim_ys_ckt_snapshot_time(const SimCktSnapshot *snap);
+SIM_YS_API SimCircuit * SIM_YS_CALL sim_ys_ckt_clone(const SimCircuit *ckt);
+SIM_YS_API int SIM_YS_CALL sim_ys_ckt_mutate_elem_param(
+    SimCircuit *ckt, int elem_id, int param_slot, double new_val, SimCktMutateMode mode);
+SIM_YS_API int SIM_YS_CALL sim_ys_ckt_save_checkpoint_ex(const SimCircuit *ckt, const char *path);
+SIM_YS_API int SIM_YS_CALL sim_ys_ckt_load_checkpoint_compat(
+    SimCircuit *ckt, const char *path, SimCktMutateMode mode);
 
 #ifdef __cplusplus
 }

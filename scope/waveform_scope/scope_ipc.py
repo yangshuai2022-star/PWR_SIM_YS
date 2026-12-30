@@ -23,6 +23,7 @@ class ScopeIpcServer(QtCore.QObject):
 
     open_requested = QtCore.Signal(str)
     open_with_options = QtCore.Signal(str, object, object)
+    focus_requested = QtCore.Signal(str, object)
     ephemeral_registered = QtCore.Signal(str)
     config_requested = QtCore.Signal(str)
 
@@ -78,7 +79,8 @@ class ScopeIpcServer(QtCore.QObject):
                         zoom = None
                     ephemeral = bool(msg.get("ephemeral", False))
                     cfg_path = msg.get("config") if isinstance(msg.get("config"), str) else None
-                    requests.append((msg["path"], diag, tuple(zoom) if zoom else None, ephemeral, cfg_path))
+                    focus_meta = msg.get("focus") if isinstance(msg.get("focus"), dict) else None
+                    requests.append((msg["path"], diag, tuple(zoom) if zoom else None, ephemeral, cfg_path, focus_meta))
             sock.write(b"OK\n" if requests else b"ERR\n")
             sock.flush()
             if sock.bytesToWrite() > 0 and sock.state() == QtNetwork.QLocalSocket.LocalSocketState.ConnectedState:
@@ -91,8 +93,8 @@ class ScopeIpcServer(QtCore.QObject):
             if requests:
                 QtCore.QTimer.singleShot(0, lambda queued=tuple(requests): self._emit_open_requests(queued))
 
-    def _emit_open_requests(self, requests: tuple[tuple[str, str | None, tuple[float, float] | None, bool, str | None], ...]) -> None:
-        for path, diag, zoom, ephemeral, cfg_path in requests:
+    def _emit_open_requests(self, requests: tuple[tuple[str, str | None, tuple[float, float] | None, bool, str | None, dict | None], ...]) -> None:
+        for path, diag, zoom, ephemeral, cfg_path, focus_meta in requests:
             if ephemeral:
                 self.ephemeral_registered.emit(path)
             self.open_requested.emit(path)
@@ -100,6 +102,8 @@ class ScopeIpcServer(QtCore.QObject):
                 self.config_requested.emit(cfg_path)
             if diag is not None or zoom is not None:
                 self.open_with_options.emit(path, diag, zoom)
+            if focus_meta is not None:
+                self.focus_requested.emit(path, focus_meta)
 
 def notify_running_scope(
     paths: Iterable[str | Path],
@@ -110,6 +114,7 @@ def notify_running_scope(
     zoom: tuple[float, float] | None = None,
     ephemeral: bool = False,
     config: str | Path | None = None,
+    focus_meta: dict | None = None,
 ) -> bool:
     """Send open/reload request(s) to an active Scope instance. Returns True if acknowledged."""
     name = resolve_ipc_name(server_name)
@@ -134,6 +139,8 @@ def notify_running_scope(
             msg["config"] = cfg_str
         if zoom_list is not None:
             msg["zoom"] = zoom_list
+        if focus_meta:
+            msg["focus"] = focus_meta
         if ephemeral:
             msg["ephemeral"] = True
         messages.append(json.dumps(msg) + "\n")
@@ -162,10 +169,19 @@ def open_or_reload_scope(
     zoom: tuple[float, float] | None = None,
     ephemeral: bool = False,
     config: str | Path | None = None,
+    focus_meta: dict | None = None,
 ) -> str:
     """Reload an open Scope if running, otherwise launch Scope detached in the background."""
     target = Path(wfs_path).expanduser().resolve()
-    if notify_running_scope([target], server_name=server_name, diagnosis=diagnosis, zoom=zoom, ephemeral=ephemeral, config=config):
+    if notify_running_scope(
+        [target],
+        server_name=server_name,
+        diagnosis=diagnosis,
+        zoom=zoom,
+        ephemeral=ephemeral,
+        config=config,
+        focus_meta=focus_meta,
+    ):
         return "reloaded"
 
     if os.environ.get("QT_QPA_PLATFORM") == "offscreen" or os.environ.get("SIMYS_NO_AUTO_SCOPE") == "1":
@@ -194,6 +210,8 @@ def open_or_reload_scope(
         cmd.extend(["--zoom", f"{zoom[0]},{zoom[1]}"])
     if config is not None:
         cmd.extend(["--config", str(Path(config).expanduser().resolve())])
+    if focus_meta:
+        cmd.extend(["--focus-json", json.dumps(focus_meta, ensure_ascii=False)])
     if ephemeral:
         cmd.append("--ephemeral")
     subprocess.Popen(

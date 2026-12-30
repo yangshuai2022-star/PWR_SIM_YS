@@ -3,8 +3,8 @@
 
 #include <stdint.h>
 
-#define SIM_YS_ABI_VERSION 1U
-#define SIM_YS_VERSION_STR "0.4.0"
+#define SIM_YS_ABI_VERSION 2U
+#define SIM_YS_VERSION_STR "0.5.0"
 
 #if defined(_WIN32) || defined(__CYGWIN__)
 #  if defined(SIM_YS_STATIC)

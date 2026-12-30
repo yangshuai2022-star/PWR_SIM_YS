@@ -19,11 +19,12 @@ newline-delimited JSON-RPC and Content-Length frames.
 .venv/bin/sim-ys mcp doctor
 
 # 2. Print exact ready-to-paste configs for Claude / Cursor / Codex / Antigravity
-.venv/bin/sim-ys mcp config --client all
+#    Add --profile core to emit the lean 11-tool AI-native MCP profile (SIM_YS_MCP_PROFILE=core)
+.venv/bin/sim-ys mcp config --client all --profile core
 
 # 3. Preview (default dry-run) or safely merge into a client config
-.venv/bin/sim-ys mcp install --client cursor
-.venv/bin/sim-ys mcp install --client cursor --apply
+.venv/bin/sim-ys mcp install --client cursor --profile core
+.venv/bin/sim-ys mcp install --client cursor --profile core --apply
 ```
 
 Bare `sim-ys mcp` with no arguments starts the local stdio server directly.
@@ -63,29 +64,43 @@ tool_timeout_sec = 900
     "sim-ys": {
       "command": "/absolute/path/to/sim-ys",
       "args": ["mcp"],
-      "cwd": "/absolute/path/to/SIM_YS"
+      "cwd": "/absolute/path/to/SIM_YS",
+      "env": {
+        "SIM_YS_MCP_PROFILE": "core"
+      }
     }
   }
 }
 ```
+
+Set `"SIM_YS_MCP_PROFILE": "core"` to expose only the 11 core AI-native tools
+(`sim_validate`, `sim_run`, `sim_run_matrix`, `sim_fra`, `sim_brief`,
+`sim_inspect_roi`, `sim_slice`, `sim_diff`, `sim_render_card`, `sim_runs`,
+`sim_init_topology`). Omit `env` to expose the full tool catalog.
 
 For System SIL, start with `sim_capabilities({})`, match the user-specified
 firmware alias, and on `outcome=OK`, copy `data.intake.arguments`, fill the
 listed `needs` and call `data.intake.tool` (or use
 `tools.sil_service.client.next_call(response, **answers)` in Python). See
 [System SIL R19](../../DC/SYSTEM_SIL_R19.md) for workspace setup, evidence
-limits, and fallback (`SIM_YS_DISABLE_SIL=1` is only for testing the legacy
-eight-tool route).
+limits, and fallback (`SIM_YS_DISABLE_SIL=1` is only for testing the non-SIL
+tool route).
 
 ## Tools
 
 | Tool | Result |
 | --- | --- |
 | `sim_validate` | Spec validation and, for a user-config project, config and controller-header checks. |
-| `sim_run` | One scenario and its compact `diagnosis.v1` result. |
-| `sim_run_matrix` | Parallel scenario results, a ledger record, and session budget status. |
+| `sim_run` | One scenario and its compact `diagnosis.v1` result (also registers `run:latest`). |
+| `sim_run_matrix` | Parallel scenario results, a ledger record, and session budget status (also registers `run:latest`). |
 | `sim_fra` | Complete-loop margins or plant response, the Bode CSV, and optional controller JSON and C header. The default sweep has 60 points. For complete-loop auto-design, pass the controller JSON used for de-embedding. |
-| `sim_inspect_window` | Window statistics, finite sample-to-sample slew per second, gate edges, deadband, and DSP events. |
+| `sim_brief` | L0 progressive context (`<= 3.5 KB`): verdict, solver trust, `crime_scene`, ranked ROIs, and next queries. Accepts `run:<id>`, `run:latest`, `run:prev`, `.wfs`, or run dir. |
+| `sim_inspect_roi` | L1 progressive context (`<= 4 KB`): ROI stats, deadband/shoot-through summary, cycle trends, sparkline sketches, and `<= 16` events. Optional PNG card via `render_card_path`. |
+| `sim_slice` | L2 progressive context (`<= 6 KB`): peak-preserving downsampled columnar samples (`8..256` points) via pyramid/extrema indexing. |
+| `sim_diff` | Delta-only comparison (`<= 3 KB`) between two runs, handles (`run:prev`, `run:latest`), or `.wfs` archives. |
+| `sim_render_card` | Headlessly render a 4-panel dark PNG diagnostic card in a dedicated Qt subprocess (safe inside stdio MCP). |
+| `sim_runs` | List registered `run:<id>` handles (newest first; aliases: `run:latest`, `run:prev`). |
+| `sim_inspect_window` | Window statistics, finite sample-to-sample slew per second, gate edges, deadband, and DSP events (accepts `run:<id>` or file path). |
 | `sim_compare` | Verdict and margin changes from A to B. Accepts matrix summaries, diagnoses, or IDs in an explicit ledger. |
 | `sim_pack_review` | Standalone HTML with scenario verdicts, assertion margins, solver trust, failure events, and artifact links. |
 | `sim_compare_bench` | Time-domain (`kind: "time"`) or Bode (`kind: "bode"`) errors against a bench CSV. |
@@ -96,11 +111,15 @@ eight-tool route).
 
 Start with `sim_validate` and pass the absolute path to
 `user_config/projects/demo_buck_48v12v` as `project_dir`. Then call
-`sim_run` with the same directory and `scenario_id: "nominal_load_step"`.
-Use the diagnosis's `artifacts.wfs_path` with `sim_inspect_window`, for example
-with `t_start_s: 0.007`, `t_stop_s: 0.00705`, and `signals: ["vout_v"]`.
-Times are in seconds. Explicit relative `spec_path` and `ctrl_json` paths
-are relative to the project directory.
+`sim_run` with the same directory and `scenario_id: "nominal_load_step"`. It
+registers the result as `run:latest`, so continue with
+`sim_brief(target="run:latest")` and
+`sim_inspect_roi(target="run:latest", roi="steady_state")` (or
+`sim_diff(baseline="run:prev", candidate="run:latest")` after a parameter
+change). You can still call `sim_inspect_window` with `run:latest` or
+`artifacts.wfs_path`, e.g. `t_start_s: 0.007`, `t_stop_s: 0.00705`, and
+`signals: ["vout_v"]`. Times are in seconds. Explicit relative `spec_path`
+and `ctrl_json` paths are relative to the project directory.
 
 ## Guardrails and rollback
 

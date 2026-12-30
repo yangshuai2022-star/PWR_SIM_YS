@@ -91,6 +91,28 @@ int main(int argc, char **argv)
         sim_ys_ckt_destroy(circuit);
         return 1;
     }
+    const SimJsonValue *sim_json = sim_json_get(root, "simulation");
+    if (sim_json != NULL && sim_json->type == SIM_JSON_OBJECT) {
+        double sample_period = bridge.sample_period_s;
+        if (sim_json_get_double(sim_json, "sample_period_s", &sample_period) < 0 ||
+            !isfinite(sample_period) || sample_period <= 0.0) {
+            fprintf(stderr, "invalid simulation.sample_period_s\n");
+            sim_json_free(root);
+            sim_ys_ckt_destroy(circuit);
+            return 2;
+        }
+        bridge.sample_period_s = sample_period;
+        int record_steps = 0;
+        if (sim_json_get_bool(sim_json, "record_solver_steps", &record_steps) < 0) {
+            fprintf(stderr, "invalid simulation.record_solver_steps\n");
+            sim_json_free(root);
+            sim_ys_ckt_destroy(circuit);
+            return 2;
+        }
+        if (record_steps) {
+            bridge.log_on_edges = DSP_LOG_EDGES_AND_STEPS;
+        }
+    }
 
     AdcController ctrl = {
         .current_min = INFINITY,

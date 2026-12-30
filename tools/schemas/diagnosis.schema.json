@@ -74,7 +74,17 @@
         "target": {"type": ["number", "string", "object", "array"]},
         "margin": {"type": "number"},
         "passed": {"type": "boolean"},
-        "severity": {"enum": ["hard", "soft"]}
+        "severity": {"enum": ["hard", "soft"]},
+        "window_s": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {"type": "number", "minimum": 0}
+        },
+        "unit": {"type": "string"},
+        "channel": {"type": "string", "minLength": 1},
+        "extreme_t_s": {"$ref": "#/definitions/time_s"},
+        "first_violation_t_s": {"$ref": "#/definitions/time_s"}
       }
     },
     "event": {

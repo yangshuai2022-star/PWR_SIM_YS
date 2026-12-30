@@ -259,12 +259,34 @@ def validate_sim_spec_dict(spec: dict) -> tuple[list[str], list[str]]:
                         errors.append(f"{label}: must be numeric and within the bounds of {name!r}")
 
     _unique_ids(spec["assertions"], "assertions", errors)
+    scenario_stops = {scenario["id"]: scenario.get("t_stop_s") for scenario in spec["scenarios"]}
+    window_metrics = {"vout_min", "vout_max", "vout_p2p", "vout_steady_mean"}
     for index, assertion in enumerate(spec["assertions"]):
         if assertion["op"] == "between" and assertion["min"] > assertion["max"]:
             errors.append(f"assertions[{index}]: between requires min <= max")
         for scenario_id in assertion.get("scenarios", []):
             if scenario_id not in scenario_ids:
                 errors.append(f"assertions[{index}].scenarios: unknown scenario ID {scenario_id!r}")
+        if "window_s" in assertion:
+            window = assertion["window_s"]
+            start, stop = window
+            if not (_is_number(start) and _is_number(stop)
+                    and math.isfinite(start) and math.isfinite(stop)):
+                errors.append(f"assertions[{index}].window_s: endpoints must be finite numbers")
+                continue
+            if start >= stop:
+                errors.append(f"assertions[{index}].window_s: start must be < stop")
+            if assertion["metric"] not in window_metrics:
+                errors.append(
+                    f"assertions[{index}].window_s: unsupported metric {assertion['metric']!r} "
+                    f"(expected one of {', '.join(sorted(window_metrics))})")
+            applicable = assertion.get("scenarios") or list(scenario_stops)
+            for scenario_id in applicable:
+                stop_limit = scenario_stops.get(scenario_id)
+                if _is_number(stop_limit) and stop > stop_limit:
+                    errors.append(
+                        f"assertions[{index}].window_s: stop {stop:g} exceeds scenario "
+                        f"{scenario_id!r} t_stop_s {stop_limit:g}")
     return errors, []
 
 
@@ -277,6 +299,9 @@ def validate_diagnosis_dict(diag: dict, max_bytes: int = 4096) -> tuple[list[str
     for index, window in enumerate(diag["suggested_zoom_windows"]):
         if window["t_start_s"] >= window["t_stop_s"]:
             errors.append(f"suggested_zoom_windows[{index}]: t_start_s must be < t_stop_s")
+    for index, assertion in enumerate(diag["assertions"]):
+        if "window_s" in assertion and assertion["window_s"][0] >= assertion["window_s"][1]:
+            errors.append(f"assertions[{index}].window_s: start must be < stop")
     try:
         size = len(json.dumps(diag, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
     except (ValueError, RecursionError) as exc:

@@ -146,10 +146,33 @@ def compile_open_shell_exe(
     c_flags: Sequence[str] = (),
     link_flags: Sequence[str] = (),
     compiler: CCompiler | None = None,
+    cache_namespace: str | Path | None = None,
+    use_cache: bool = True,
+    force_rebuild: bool = False,
+    build_info: dict | None = None,
 ) -> Path:
     compiler = compiler or detect_c_compiler()
-    command = build_compile_command(
-        compiler, sources, output, include_dirs=include_dirs, defines=defines,
-        libraries=libraries, rpath_dirs=rpath_dirs, c_flags=c_flags, link_flags=link_flags,
+
+    def command_builder(destination: Path) -> list[str]:
+        return build_compile_command(
+            compiler, sources, destination, include_dirs=include_dirs, defines=defines,
+            libraries=libraries, rpath_dirs=rpath_dirs, c_flags=c_flags, link_flags=link_flags,
+        )
+
+    if cache_namespace is None:
+        command = command_builder(output)
+        path = _compile(compiler, command, output)
+        if build_info is not None:
+            build_info.update(cache_state="disabled", reason="no-cache-namespace",
+                              output_path=str(Path(path).resolve()))
+        return path
+    from tools import build_cache
+
+    return build_cache.compile_cached(
+        compiler_command=compiler.command, msvc=compiler.msvc, output=output,
+        command_builder=command_builder,
+        sources=sources, include_dirs=include_dirs, libraries=libraries,
+        defines=defines, c_flags=c_flags, link_flags=link_flags,
+        rpath_dirs=rpath_dirs, namespace=cache_namespace,
+        use_cache=use_cache, force_rebuild=force_rebuild, build_info=build_info,
     )
-    return _compile(compiler, command, output)

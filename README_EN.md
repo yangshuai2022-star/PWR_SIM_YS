@@ -6,7 +6,7 @@
 
 Let your coding assistant run C control code, test operating conditions and trace failures to waveforms before board bring-up.
 
-[![Release](https://img.shields.io/badge/Release-v0.4.0-00b894?style=flat-square)](https://github.com/yangshuai2022-star/PWR_SIM_YS/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v0.5.0-00b894?style=flat-square)](https://github.com/yangshuai2022-star/PWR_SIM_YS/releases/latest)
 [![Gitee Mirror](https://img.shields.io/badge/Gitee-China%20Mirror-c71d23?style=flat-square)](https://gitee.com/maileyang/PWR_SIM_YS)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square)](DC/SETUP_GUIDE.md)
 [![Platform](https://img.shields.io/badge/Platform-macOS%20arm64%20%7C%20Windows%2011%20x64-1e293b?style=flat-square)](#platforms--licensing)
@@ -46,7 +46,7 @@ An ideal Buck needs about 12 / 48 = 25% duty. The fault trace shows `duty_cmd` p
 | Can a regression test catch a C change? | Inject a duty cap, check the failed assertion, restore and rerun. | [Fault injection, C compiler required](DC/SETUP_GUIDE.md#fault) |
 | What does tuning cost? | An independent 240-point sweep shows higher phase margin and lower gain margin. | [FRA and transient replay](DC/SETUP_GUIDE.md#fra) |
 
-These simulations used a local Linux build of the v0.4.0 sources. The prebuilt example and editable C project use different controllers. Public binaries target the two platforms below. These observations do not establish hardware readiness.
+These baseline records come from the same regression suite carried forward into v0.5.0. The prebuilt example and editable C project use different controllers. Public binaries target the two platforms below. These observations do not establish hardware readiness.
 
 <details>
 <summary><strong>Run manually without an assistant</strong></summary>
@@ -82,14 +82,14 @@ Review the setup script first. Choose your platform and use a new filename if `s
 
 [Setup and troubleshooting (Chinese)](DC/SETUP_GUIDE.md) · [MCP](DC/SETUP_GUIDE.md#mcp) · [Report a first-run issue using redacted public demo data only](https://github.com/yangshuai2022-star/PWR_SIM_YS/issues/new?title=%5BFirst%20run%5D%20&body=OS%20%2F%20CPU%20%2F%20Python%3A%20%0AGit%20SHA%20or%20package%3A%20%0AAgent%20%2B%20CLI%20or%20MCP%3A%20%0ALast%20successful%20step%3A%20%0AFirst%20failed%20command%20and%20error%20%28redacted%29%3A%20%0ARetry%20result%20%2F%20elapsed%20time%3A%20%0A%0A%E8%AF%B7%E4%BB%85%E7%94%A8%E5%85%AC%E5%BC%80%E7%A4%BA%E4%BE%8B%E5%A4%8D%E7%8E%B0%EF%BC%8C%E5%88%A0%E9%99%A4%E7%A7%81%E6%9C%89%E8%B7%AF%E5%BE%84%E3%80%81%E5%AF%86%E9%92%A5%E5%92%8C%E5%AE%A2%E6%88%B7%E6%95%B0%E6%8D%AE%E3%80%82%20Public%20demo%20only.%20Remove%20secrets%20and%20private%20data.)
 
-## What's New in `v0.4.0`
+## What's New in `v0.5.0`
 
-| Area | `v0.4.0` Highlights | Entry / Shortcut |
+| Area | `v0.5.0` Highlights | Entry / Shortcut |
 | :--- | :--- | :--- |
-| **4 GiB RAM-First WFS** | Buffers waveforms in RAM up to **4 GiB** (`SIM_YS_MEM_BUDGET_MB`), spilling seamlessly to anonymous temp storage only if exceeded; ephemeral Scope sessions auto-clean RAM & disk on close | `wfs_writer` / `--ephemeral` |
-| **Declarative Scope Config** | Customize pages, panes, Y-axis bounds, math channels, zoom windows, and display flags via `--config <file.json>` or sidecar `<stem>.scope.json` | `sim-ys-scope` / [scope_config.py](scope/waveform_scope/scope_config.py) |
-| **Pro Scope UX** | Amber Zoom progress bar (`Shift` 10× fine pan, `F9` toggle), hidden directory bar (`F8`/`Ctrl+L`), Zen Mode (`F11`), Pane Maximize (`Z`/double-click), Per-Pane Y Lock, Horizontal `Y1/Y2` Cursors (`H`), Floating HUD (`F7`), AST Math Channels (`Ctrl+M`), Bilingual Menus & Shortcut Guide (`?`/`F1`) | `sim-ys scope` |
-| **One-Click Env Installer** | `setup_env.sh` / `setup_env.ps1` auto-installs Python 3.12 if missing, installs `setuptools/wheel` + deps + editable `sim-ys` / `sim-ys-scope`, with `--cn` / `-CN` mirror support | [setup_env.sh](setup_env.sh) / [setup_env.ps1](setup_env.ps1) |
+| **AI-Native Low-Context Protocol** | Unified CLI & MCP `run:<id>` / `run:latest` / `run:prev` handles and SI-unit sanity guardrails; progressive **L0 `brief` (≤3.5 KB) → L1 `inspect` (≤4 KB + headless 4-panel PNG card) → L2 `slice` (≤6 KB peak-preserving) → `diff` (≤3 KB)**; lean MCP **`--profile core` (11 tools)** | `sim-ys run --agent` / `SIM_YS_MCP_PROFILE=core` |
+| **C99 Core Speedup & Crime Scene** | Good Broyden quasi-Newton POP shooting, PWL `J_mode` caching (**3.7×** speedup on 150-cycle Buck), CSR Sparse LU row scaling; emits `*.wfs.crime_scene.json` (hot node, residual, chatter, step collapse) on `SIM_STEP_FAILED` | `libsim_ys_core` / `sim-ys brief <crime_scene>` |
+| **Scope Pyramid & Power Views** | Lazy multi-level **Min/Max pyramid** (**167×** zoom speedup on 10M samples); **X-Y Trajectory & SOA**, **Cycle Overlay / Persistence**, **Cycle-by-Cycle Trends** (push-to-scope `trend.*` channels); `--roi <id> --cursors` deep-link focus with **auto-popup dialogs OFF by default** | `sim-ys scope run:latest --roi <id> --cursors` |
+| **4 GiB RAM-First WFS & Pro UX** | Buffers up to **4 GiB RAM** (`SIM_YS_MEM_BUDGET_MB`) spilling automatically to temp storage; declarative `scope_config.json`, amber Zoom bar (`F9`), Zen Mode (`F11`), Pane Maximize (`Z`), `Y1/Y2` cursors (`H`), HUD (`F7`), Math (`Ctrl+M`), and one-click installers | `setup_env.sh` / `setup_env.ps1` |
 
 ---
 
@@ -98,10 +98,10 @@ Review the setup script first. Choose your platform and use a new filename if `s
 ```mermaid
 flowchart LR
     A["sim_spec.v1 Contract<br/>Scenarios + Hardware Locks"] --> B["C99 Control / C2000 SIL<br/>peripherals/ DSP Layer"]
-    B --> C["libsim_ys_core (C99)<br/>TR-BDF2 · MNA-DAE · POP"]
-    C --> D["4 GiB RAM-First .wfs<br/>+ &lt;4 KB diagnosis.v1"]
-    D --> E["240-pt Virtual FRA<br/>Auto 3P3Z Tuning &amp; Replay"]
-    D --> F["Scope Pro<br/>Math · HUD · Y1/Y2 · 3D Mag"]
+    B --> C["libsim_ys_core (C99)<br/>TR-BDF2 · PWL J_mode · Broyden POP"]
+    C --> D["4 GiB RAM-First .wfs<br/>+ crime_scene.json"]
+    D --> E["L0/L1/L2 Progressive Protocol<br/>brief · inspect · slice · diff"]
+    D --> F["Scope Pro<br/>Pyramid · X-Y/Overlay/Trends · 3D Mag"]
     E --> F
 ```
 

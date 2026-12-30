@@ -1,0 +1,45 @@
+{
+  "schema": "sim_ys.knowledge_case.v1",
+  "case_id": "buck_48v12v_load_step_droop",
+  "domain": "buck",
+  "title": "Sync Buck 48V->12V load-step undershoot masked by startup full_min",
+  "topology": "sync_buck_vmc",
+  "tags": ["buck", "vmc", "load_step", "window_assertion", "droop", "ep_004"],
+  "problem": "Global full_min reported startup 0 V instead of the 5-7 ms load-step dip, masking controller overshoot/droop comparisons during 4 ohm -> 2 ohm load steps.",
+  "project_ref": "user_config/projects/demo_buck_48v12v/sim_spec_r1.json",
+  "hardware_params": {
+    "vin_v": 48.0,
+    "vout_v": 12.0,
+    "f_sw_hz": 100000.0,
+    "l_h": 2.2e-5,
+    "c_f": 2.2e-4,
+    "r_init_ohm": 4.0,
+    "r_step_ohm": 2.0,
+    "t_step_s": 0.005
+  },
+  "failure_signature": {
+    "metric": "vout_min",
+    "window_s": [0.005, 0.007],
+    "symptom": "Startup 0 V conflated with load-step dip; ripple evaluated over transient"
+  },
+  "fault_chain": [
+    "diagnosis computed full_min over [0, t_stop]",
+    "cold startup sample at 0 V dominated global minimum",
+    "windowed assertions separated step dip [5, 7] ms from steady ripple [7, 8] ms"
+  ],
+  "eliminated_hypotheses": [
+    "Power-stage shoot-through (verified shoot_through_samples == 0)"
+  ],
+  "root_cause": "Unwindowed assertion metric conflated startup transient with load-step response.",
+  "fix_summary": "Enforce explicit window_s assertions (5-7 ms step min, 7-8 ms steady mean/p2p) and track first_violation_t_s separately from extreme_t_s.",
+  "replay": {
+    "netlist": "configs/buck_mna_netlist.json",
+    "t_stop_s": 0.004,
+    "overrides": {}
+  },
+  "evidence_grade": "VERIFIED",
+  "unverified_scope": [
+    "Recorded in DC/internal/SIM_YS_STUDIO_P0_HANDOFF.md from offscreen host run; bench hardware verification remains separate."
+  ],
+  "recorded_at": "2026-12-23T00:00:00+00:00"
+}

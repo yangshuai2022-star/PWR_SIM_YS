@@ -43,8 +43,20 @@ def cmake_build_dir(cache_key: str, output: Path) -> Path:
     return output / "build"
 
 
+def find_prebuilt(target: str) -> Path | None:
+    prebuilt_dir = os.environ.get("SIM_YS_PREBUILT_BIN_DIR")
+    if not prebuilt_dir:
+        return None
+    name = target + (".exe" if os.name == "nt" else "")
+    candidate = Path(prebuilt_dir) / name
+    return candidate.resolve() if candidate.is_file() else None
+
+
 def build_cmake_target(source_dir: Path, target: str, output: Path, *, cache_key: str,
                        configure_timeout: int = 90, build_timeout: int = 180) -> Path:
+    prebuilt = find_prebuilt(target)
+    if prebuilt is not None:
+        return prebuilt
     build_dir = cmake_build_dir(cache_key, output)
     log = output / "build.log"
     if not (build_dir / "CMakeCache.txt").is_file():

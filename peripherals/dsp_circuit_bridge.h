@@ -1,6 +1,7 @@
 #ifndef SIM_PERIPHERALS_DSP_CIRCUIT_BRIDGE_H
 #define SIM_PERIPHERALS_DSP_CIRCUIT_BRIDGE_H
 
+#include "dsp_board_frontend.h"
 #include "dsp_subsystem.h"
 #include "sim_ys/sim_ys_circuit.h"
 #include "sim_ys/sim_ys_wfs.h"
@@ -80,6 +81,9 @@ typedef struct {
     /* Probe values in declaration order at the WFS sample times, even without WFS. */
     void (*on_wave_sample)(double time_s, const double *values, size_t count,
                            void *user_ctx);
+
+    /* Optional hook invoked at discrete event boundaries before sim_ys_ckt_invalidate */
+    void (*on_gate_update)(DspSubsystem *dsp, double time_s, void *user_ctx);
 } DspCircuitBridge;
 
 /* Rolling Black-Box Flight-Recorder trigger flags */
@@ -162,6 +166,22 @@ int dsp_ckt_add_halfbridge(SimCircuit *ckt, DspSubsystem *dsp, const char *name,
                            const SimCktMosfetParams *ls_params,
                            uint32_t mod_ch, int *hs_out, int *ls_out);
 
+/* Zero-malloc wrapper binding DspBoardGateDriver outputs directly to MNA MOSFET gates */
+typedef struct {
+    DspBoardGateDriver *driver;
+    int mna_h;
+    int mna_l;
+    int fallback_off;
+} DspBoardGateBridge;
+
+int dsp_ckt_driver_gate_eval(void *ctx, int gate_arg, double t_s);
+int dsp_ckt_add_halfbridge_with_driver(SimCircuit *ckt, const char *name,
+                                       int n_dc_pos, int n_sw, int n_dc_neg,
+                                       const SimCktMosfetParams *hs_params,
+                                       const SimCktMosfetParams *ls_params,
+                                       DspBoardGateBridge *gate_br,
+                                       int *hs_out, int *ls_out);
+
 int dsp_ckt_add_ps_fullbridge(SimCircuit *ckt, DspSubsystem *dsp, const char *name,
                               int n_dc_pos, int n_sw_a, int n_sw_b, int n_dc_neg,
                               const SimCktMosfetParams *mos_params, uint32_t ps_mod_ch);
@@ -214,6 +234,135 @@ int dsp_ckt_flight_recorder_run(DspCircuitBridge *br, double t0, double t_stop,
    If assembly fails, discard the partially assembled circuit and bridge. */
 int dsp_ckt_load_netlist_json(DspCircuitBridge *br, const char *json_path,
                               char *err_buf, size_t err_cap);
+
+/* ---- Time-Travel Snapshots (SYTT1), Interventions & Zero-I/O RAM Forks ---- */
+enum {
+    DSP_TT_MAX_ELEM_OVERRIDES = 16,
+    DSP_TT_MAX_TIMELINE_ENTRIES = 64
+};
+
+typedef struct {
+    char elem_name[SIM_CKT_NAME_CAP];
+    int param_slot;
+    double value;
+    SimCktMutateMode mode;
+} DspTtElemOverride;
+
+typedef struct {
+    int has_exec_delay_s;
+    double exec_delay_s;
+    int has_deadband;
+    uint32_t mod_ch;
+    uint32_t red_counts;
+    uint32_t fed_counts;
+    int has_adc_fault;
+    uint32_t adc_soc;
+    double adc_offset_v;
+    double adc_gain_scale;
+    double adc_noise_rms_v;
+    int has_adc_filter_tau_s;
+    double adc_filter_tau_s;
+    int has_driver_delay_s;
+    double driver_delay_s;
+    int has_freeze_ctrl;
+    int freeze_ctrl;
+    int has_pcmd_override;
+    uint32_t pcmd_mod_ch;
+    double pcmd_override;
+    int has_fault_config;
+    DspFaultConfig fault_config;
+    size_t num_elem_overrides;
+    DspTtElemOverride elem_overrides[DSP_TT_MAX_ELEM_OVERRIDES];
+} DspTtIntervention;
+
+typedef struct {
+    double snapshot_interval_s;
+    const char *snapshot_dir;
+    void *fw_state_ptr;
+    size_t fw_state_bytes;
+    void *fw_cb_user;
+    size_t (*save_fw_ctx)(void *user, void *buf, size_t cap);
+    uint64_t prng_seed;
+    const void *board_state_ptr;
+    size_t board_state_bytes;
+} DspTimelineConfig;
+
+typedef struct {
+    double time_s;
+    uint64_t step_epoch;
+    char bundle_path[512];
+} DspTimelineEntry;
+
+typedef struct {
+    size_t count;
+    DspTimelineEntry entries[DSP_TT_MAX_TIMELINE_ENTRIES];
+} DspTimelineReport;
+
+typedef struct DspRamSnapshot DspRamSnapshot;
+
+int dsp_ckt_tt_save(const DspCircuitBridge *br, const SimEventQueue *eq,
+                    uint64_t step_epoch, const void *fw_state, size_t fw_bytes,
+                    const void *board_state, size_t board_bytes,
+                    uint64_t prng_state, const char *bundle_path);
+
+int dsp_ckt_tt_load(DspCircuitBridge *br, SimEventQueue **eq_io,
+                    uint64_t *step_epoch_out, void *fw_state, size_t fw_bytes,
+                    void *board_state, size_t board_bytes,
+                    uint64_t *prng_out, SimCktMutateMode mutate_mode,
+                    const char *bundle_path);
+
+int dsp_ckt_tt_apply_intervention(DspCircuitBridge *br, const DspTtIntervention *iv);
+
+int dsp_ckt_run_resumed_loop(DspCircuitBridge *br, SimEventQueue *eq,
+                             uint64_t step_epoch, double t_start, double t_stop,
+                             const char *wfs_title, const char *wfs_out);
+
+int dsp_ckt_sim_run_with_timeline(DspCircuitBridge *br, double t0, double t_stop,
+                                  const DspTimelineConfig *tl_cfg,
+                                  const char *wfs_title, const char *wfs_out,
+                                  DspTimelineReport *rep_out);
+
+int dsp_ckt_sim_resume_from_tt(DspCircuitBridge *br, const char *bundle_path,
+                               double t_stop, SimCktMutateMode mutate_mode,
+                               void *fw_state, size_t fw_bytes,
+                               void *board_state, size_t board_bytes,
+                               const DspTtIntervention *iv,
+                               const char *wfs_title, const char *wfs_out);
+
+DspRamSnapshot *dsp_ckt_ram_snap_capture(const DspCircuitBridge *br,
+                                         const SimEventQueue *eq,
+                                         uint64_t step_epoch,
+                                         const void *fw_state, size_t fw_bytes,
+                                         const void *board_state, size_t board_bytes,
+                                         uint64_t prng_state);
+
+int dsp_ckt_ram_snap_restore(DspCircuitBridge *br, const DspRamSnapshot *snap,
+                             SimEventQueue **eq_io, uint64_t *step_epoch_out,
+                             void *fw_state, size_t fw_bytes,
+                             void *board_state, size_t board_bytes,
+                             uint64_t *prng_out);
+
+void dsp_ckt_ram_snap_destroy(DspRamSnapshot *snap);
+
+double dsp_ckt_ram_snap_time(const DspRamSnapshot *snap);
+
+int dsp_ckt_sim_run_from_ram_snap(DspCircuitBridge *br, const DspRamSnapshot *snap,
+                                  double t_stop, void *fw_state, size_t fw_bytes,
+                                  void *board_state, size_t board_bytes,
+                                  const DspTtIntervention *iv,
+                                  const char *wfs_title, const char *wfs_out);
+
+/* Capture an in-RAM snapshot directly at t_stop after running [t0, t_stop]. */
+int dsp_ckt_sim_run_and_capture_ram(DspCircuitBridge *br, double t0, double t_stop,
+                                    const void *fw_state, size_t fw_bytes,
+                                    const void *board_state, size_t board_bytes,
+                                    uint64_t prng_state,
+                                    const char *wfs_title, const char *wfs_out,
+                                    const char *save_tt_path,
+                                    DspRamSnapshot **snap_out);
+
+/* Register DspSubsystem comparator guards onto ckt before loading a SYTT1 bundle cold. */
+int dsp_ckt_register_comp_guards(DspCircuitBridge *br);
 
 #ifdef __cplusplus
 }

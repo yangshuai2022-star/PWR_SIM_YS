@@ -1,0 +1,60 @@
+{
+  "schema": "sim_ys.knowledge_index.v1",
+  "cases": [
+    {
+      "case_id": "buck_48v12v_load_step_droop",
+      "domain": "buck",
+      "title": "Sync Buck 48V->12V load-step undershoot masked by startup full_min",
+      "topology": "sync_buck_vmc",
+      "tags": [
+        "buck",
+        "vmc",
+        "load_step",
+        "window_assertion",
+        "droop",
+        "ep_004"
+      ],
+      "evidence_grade": "VERIFIED",
+      "path": "cases/buck/buck_48v12v_load_step_droop.json",
+      "sha256": "049c9ad4f7771d6e"
+    },
+    {
+      "case_id": "llc_400v48v_board_frontend_acqps_tpd",
+      "domain": "llc",
+      "title": "Half-Bridge LLC 400V->48V board frontend ACQPS kickback and driver t_pd mismatch",
+      "topology": "halfbridge_llc_pfm",
+      "tags": [
+        "llc",
+        "pfm",
+        "board_frontend",
+        "acqps",
+        "kickback",
+        "deadband",
+        "tpd",
+        "f28004x"
+      ],
+      "evidence_grade": "VERIFIED",
+      "path": "cases/llc/llc_400v48v_board_frontend_acqps_tpd.json",
+      "sha256": "68ae11edafeba628"
+    },
+    {
+      "case_id": "tcm_pfc_3k6w_valley_zvs_capture",
+      "domain": "pfc",
+      "title": "3.6 kW 2-phase TCM Totem-Pole PFC independent phasing vs naive TBPHS sync",
+      "topology": "tcm_totem_pole_pfc_2ph",
+      "tags": [
+        "pfc",
+        "tcm",
+        "zvs",
+        "valley_capture",
+        "interleaving",
+        "coss",
+        "tlv320"
+      ],
+      "evidence_grade": "INFERRED",
+      "path": "cases/pfc/tcm_pfc_3k6w_valley_zvs_capture.json",
+      "sha256": "22ba50123133e8d5"
+    }
+  ],
+  "updated_at": "2026-12-26T15:48:27+00:00"
+}

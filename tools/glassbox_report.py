@@ -519,9 +519,15 @@ def generate_glassbox_report(
             trust.get("notes", ""),
         ))
         for a in diag.get("assertions", []):
+            window = a.get("window_s")
+            window_text = f"{window[0]:g}–{window[1]:g}" if isinstance(window, list) and len(window) == 2 else "—"
+            event_t = a.get("first_violation_t_s", a.get("extreme_t_s"))
+            event_text = f"{event_t:.6g}" if isinstance(event_t, (int, float)) else "—"
             margin_rows.append((
                 sc, a["id"], a["metric"], a["measured"], a["target"],
                 f"{a['margin']:.6g}", a["severity"], "PASS" if a["passed"] else "FAIL",
+                window_text, a.get("channel", "—"), event_text,
+                f"{a['extreme_t_s']:.6g}" if isinstance(a.get("extreme_t_s"), (int, float)) else "—",
             ))
 
         overview_svg = ""
@@ -663,7 +669,7 @@ code {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 
 <h2>Layer 2 — Solver trust &amp; Numerical Health</h2>
 {_html_table(("Scenario", "Verdict", "Solver trust", "Min Step (s)", "Max Newton", "Rejects", "Shoot-Through", "ISR Overruns", "Notes"), solver_rows)}
 <h3>Assertion margins</h3>
-{_html_table(("Scenario", "Assertion", "Metric", "Measured", "Target", "Margin", "Severity", "Result"), margin_rows) if margin_rows else "<p>No assertions evaluated.</p>"}
+{_html_table(("Scenario", "Assertion", "Metric", "Measured", "Target", "Margin", "Severity", "Result", "Window (s)", "Channel", "First Violation (s)", "Extreme (s)"), margin_rows) if margin_rows else "<p>No assertions evaluated.</p>"}
 </div>
 
 <h2>Layer 3 — Waveform Evidence &amp; 1-Click Scope Jump</h2>

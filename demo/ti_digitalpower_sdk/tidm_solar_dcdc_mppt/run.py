@@ -136,14 +136,19 @@ def main() -> int:
         out.mkdir(parents=True, exist_ok=True)
         if any(out.iterdir()):
             raise ValueError("out-dir must be unique or empty")
-        cache_root = os.environ.get("SIM_YS_DEMO_BUILD_CACHE")
-        build = Path(cache_root).resolve() / "tidm_solar_dcdc_mppt" if cache_root else out / "build"
-        if not (build / "CMakeCache.txt").is_file():
-            invoke(["cmake", "-S", str(HERE), "-B", str(build), "-DCMAKE_BUILD_TYPE=Release",
-                    "-DBUILD_TESTING=OFF"], out / "build.log", 80)
-        invoke(["cmake", "--build", str(build), "--config", "Release", "--target", "solar_mppt_model",
-                "--parallel", "4"], out / "build.log", 100)
-        exe = build / "bin" / ("solar_mppt_model.exe" if os.name == "nt" else "solar_mppt_model")
+        prebuilt_dir = os.environ.get("SIM_YS_PREBUILT_BIN_DIR")
+        prebuilt = (Path(prebuilt_dir) / ("solar_mppt_model.exe" if os.name == "nt" else "solar_mppt_model")) if prebuilt_dir else None
+        if prebuilt and prebuilt.is_file():
+            exe = prebuilt.resolve()
+        else:
+            cache_root = os.environ.get("SIM_YS_DEMO_BUILD_CACHE")
+            build = Path(cache_root).resolve() / "tidm_solar_dcdc_mppt" if cache_root else out / "build"
+            if not (build / "CMakeCache.txt").is_file():
+                invoke(["cmake", "-S", str(HERE), "-B", str(build), "-DCMAKE_BUILD_TYPE=Release",
+                        "-DBUILD_TESTING=OFF"], out / "build.log", 80)
+            invoke(["cmake", "--build", str(build), "--config", "Release", "--target", "solar_mppt_model",
+                    "--parallel", "4"], out / "build.log", 100)
+            exe = build / "bin" / ("solar_mppt_model.exe" if os.name == "nt" else "solar_mppt_model")
         run = [str(exe)]
         step = args.scenario == "irradiance_step"
         if step:
